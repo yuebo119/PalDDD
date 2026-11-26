@@ -121,7 +121,18 @@
        69 处已最新（含预发布口径），4 处既有裁决排除（MediatR 12.5.0 / Verify.TUnit 32.0.1
        商业许可禁令、Confluent.Kafka 2.16.0 不入 4.4.0-alpha.1 跨两主版本 alpha、
        Unsafe 6.1.2 不入 2022 废弃预览 7.0.0-preview.2.22152.2）；dotnet tools
-       reportgenerator 5.6.1 / Stryker 5.1.0 与 SDK 11.0.100 均最新 -->
+       reportgenerator 5.6.1 / Stryker 5.1.0 与 SDK 11.0.100 均最新；
+       2026-11-26 PalORM 定向升级（用户令「palorm 升级到最新版本，并适配」，flatcontainer 实测）：
+       PalORM ×5 6.9.0 → 7.0.0（跨主版本）。可安装最新即 7.0.0——上游 CHANGELOG 顶部已是
+       7.1.0（2026-11-26 当日条目）但 NuGet 未发布（flatcontainer 五包均止于 7.0.0）。
+       7.0.0 三条破坏性/行为变更逐条核查对本仓零触及：①Select+ToPageAsync 抛异常——本仓
+       `ToPageAsync`/`WithCache`/`AsSplitQuery` grep 零命中，`.Select(` 命中全为 LINQ to
+       Objects（ToDomain 映射、测试并发扫描），非 QueryBuilder 投影；②UPDATE 拒绝
+       Select/WithCache/AsSplitQuery——同为零命中；③PG 批分页连接故障后自愈——纯行为改善，
+       无需适配。其余为内部修复（元数据缓存原子化、熔断写读序、共享连接所有权、首行读同步
+       分流、存储过程同步叶子判死、诊断版本头勘正），无公共 API 签名变更，编译 + 全量面板
+       （PalORM 144/144）实证。适配面=文档三处版本声明（release.md 依赖表 / aot.md /
+       palorm-adapter.md）。 -->
   <PropertyGroup>
     <ManagePackageVersionsCentrally>true</ManagePackageVersionsCentrally>
     <CentralPackageTransitivePinningEnabled>true</CentralPackageTransitivePinningEnabled>
@@ -177,12 +188,17 @@
          NotSupportedException）经源码与 release notes 逐条核实对本仓零触及——MySQL 批宽由
          调用方控制且事务内入事务（MySqlBulkCopyInserter 源码实证）、模型全 DateTimeOffset、
          后两组 API 本仓 grep 零调用；新增迁移漂移检测/PALORM054/TimeoutException 归一/
-         四项生命周期 API 均不触及本仓调用面（Migrate/SaveAsync 零调用、无专捕 catch） -->
-    <PackageVersion Include="PalORM.Core" Version="6.9.0" />
-    <PackageVersion Include="PalORM.SourceGen" Version="6.9.0" />
-    <PackageVersion Include="PalORM.Sqlite" Version="6.9.0" />
-    <PackageVersion Include="PalORM.PostgreSql" Version="6.9.0" />
-    <PackageVersion Include="PalORM.MySql" Version="6.9.0" />
+         四项生命周期 API 均不触及本仓调用面（Migrate/SaveAsync 零调用、无专捕 catch）；
+         7.0.0（2026-11-26 升位，跨主版本）：三条破坏面（Select+ToPageAsync 抛错 / UPDATE 拒绝
+         Select 与 WithCache 与 AsSplitQuery / PG 批分页连接故障自愈）经 grep 与读码核查
+         对本仓零触及（本仓不构造 QueryBuilder 链，PalORM 调用面只用 Session 的
+         ScalarAsync/ExecuteAsync/QueryAsync 与 FormattableString 参数化语句），详见文件头
+         2026-11-26 条目与 CHANGELOG -->
+    <PackageVersion Include="PalORM.Core" Version="7.0.0" />
+    <PackageVersion Include="PalORM.SourceGen" Version="7.0.0" />
+    <PackageVersion Include="PalORM.Sqlite" Version="7.0.0" />
+    <PackageVersion Include="PalORM.PostgreSql" Version="7.0.0" />
+    <PackageVersion Include="PalORM.MySql" Version="7.0.0" />
     <!-- MemoryPack 二进制序列化（AOT 兼容） -->
     <PackageVersion Include="MemoryPack" Version="1.22.0" />
     <!-- Dapper.FluentMap 已移除 — 改用 Dapper.DefaultTypeMap.MatchNamesWithUnderscores -->
