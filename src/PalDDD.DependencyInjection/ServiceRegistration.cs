@@ -32,7 +32,15 @@ public static class ServiceRegistration
         // 的可选 logger 构造从参数空构造切换到 PalLogger<T>，裸 ServiceCollection 解析失败。
         EnsureLoggerFacade(services);
         services.TryAddSingleton<CQRS.Dispatcher>();
-        services.TryAddScoped<Message.IDomainEventDispatcher, Message.IterativeDomainEventDispatcher>();
+        // P1（2026-11-26 性能轮）：分发器改工厂构造 + 惰性处理器源。修前按实现类型注册，
+        // 容器解析分发器时会立刻构造「全部已注册 IEventHandler」及其 Scoped 依赖图——
+        // 任何解析了分发器的 scope 都付这笔成本（处理器越多越贵，且依赖数据库会话的
+        // 处理器会顺带借出连接）。LazyEventHandlers 把 GetServices<IEventHandler>() 推迟到
+        // 首次派发，未派发的 scope 零构造。
+        services.TryAddScoped<Message.IDomainEventDispatcher>(static sp => new Message.IterativeDomainEventDispatcher(
+            new LazyEventHandlers(sp),
+            sp.GetService<Message.DomainEventDispatcherOptions>(),
+            sp.GetService<Core.Logging.IPalLogger<Message.IterativeDomainEventDispatcher>>()));
         services.TryAddSingleton<Message.IMessageBroker, Message.NullMessageBroker>();
         services.TryAddSingleton<Message.DomainEventDispatcherOptions>();
 
@@ -626,3 +634,20 @@ internal sealed class PalLoggingMarker
 {
 }
 #pragma warning restore S2094
+
+/// <summary>
+/// 惰性处理器源（P1，2026-11-26 性能轮）——首次枚举时才向容器解析
+/// <see cref="Message.IEventHandler"/> 集合，避免「解析分发器即构造全部处理器」。
+/// </summary>
+/// <remarks>
+/// <see cref="Message.IterativeDomainEventDispatcher"/> 在首次派发时把本序列分组冻结一次
+/// （<c>GetHandlers</c>），因此解析只发生一次；未派发事件的 scope 一次都不解析。
+/// 与直接注入 <c>IEnumerable&lt;IEventHandler&gt;</c> 的区别仅在于时机，枚举语义不变。
+/// </remarks>
+internal sealed class LazyEventHandlers(IServiceProvider services) : IEnumerable<Message.IEventHandler>
+{
+    public IEnumerator<Message.IEventHandler> GetEnumerator()
+        => services.GetServices<Message.IEventHandler>().GetEnumerator();
+
+    System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator();
+}

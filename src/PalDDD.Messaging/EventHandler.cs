@@ -34,26 +34,21 @@ public interface IEventHandler<in TEvent> : IEventHandler
     /// <remarks>
     /// 同步完成路径零分配（跳过 async 状态机），异步路径按需分配。
     /// <para>
-    /// ITM-168 声明（ValueTask 源语义）：桥接的 <c>AwaitAndForget</c> 对传入 ValueTask
-    /// 仅做 <c>await</c> 消费，不调用 <c>GetAwaiter().GetResult()</c> 也不访问
-    /// <c>IValueTaskSource</c> 专属成员——异常/取消/结果传播与常规 async ValueTask
-    /// 完全一致。若实现者返回由自定义 IValueTaskSource 支撑的 ValueTask（非常规 async
-    /// 方法返回值），本桥接不消费其源（不调用 OnCompleted 之外的源成员），这属于刻意
-    /// 简化：领域事件 Handler 契约约定返回常规 async ValueTask，不承诺支持自定义源。
+    /// ITM-168 声明（ValueTask 源语义）：桥接只对传入 ValueTask 做一次 <c>await</c> 消费，
+    /// 不调用 <c>GetAwaiter().GetResult()</c> 也不访问 <c>IValueTaskSource</c> 专属成员——
+    /// 异常/取消/结果传播与常规 async ValueTask 完全一致。若实现者返回由自定义
+    /// IValueTaskSource 支撑的 ValueTask（非常规 async 方法返回值），本桥接同样只消费一次，
+    /// 这属于刻意简化：领域事件 Handler 契约约定返回常规 async ValueTask。
+    /// </para>
+    /// <para>
+    /// 2026-11-26 性能轮：直接返回 handler 的 ValueTask。原实现为「同步完成时丢弃、异步时
+    /// 再包一层 <c>AwaitAndForget</c> 状态机」——那层状态机只为转发一个 ValueTask，异步
+    /// handler 每个事件多一个 box。调用方（<c>DispatchSingleAsync</c>）本就只 await 一次，
+    /// 单次消费规则不变。
     /// </para>
     /// </remarks>
     ValueTask IEventHandler.HandleAsync(Core.DomainEvent @event, CancellationToken ct)
-    {
-        var task = HandleAsync((TEvent)@event, ct);
-        if (task.IsCompletedSuccessfully)
-            return ValueTask.CompletedTask;
-        return AwaitAndForget(task);
-
-        static async ValueTask AwaitAndForget(ValueTask vt)
-        {
-            await vt.ConfigureAwait(false);
-        }
-    }
+        => HandleAsync((TEvent)@event, ct);
 
     /// <summary>AOT 安全事件类型标识 — typeof(TEvent) 是编译时常量</summary>
     Type IEventHandler.EventType => typeof(TEvent);

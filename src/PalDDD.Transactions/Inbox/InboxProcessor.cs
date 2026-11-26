@@ -99,8 +99,12 @@ public sealed class InboxProcessor
             PalMetrics.InboxSkipped.Add(1);
             // EPSL 地毯审计 2026-10-11 A-2：插值字符串在调用前求值，Information 关闭时守卫
             // 免每消息的字符串分配（IsEnabled 的文档化用途，见 IPalLogger）
-            if (_logger.IsEnabled(LogLevel.Information))
-                _logger.Information(PalLogEventIds.InboxMessageSkipped,
+            // 2026-11-26 性能轮：降为 Debug——本事件每消息一条（重复投递路径的高频形态），
+            // Information 阈值下实测每条多付 0.8~1.4 µs 与约 500 B。逐消息可观测性由
+            // PalMetrics.InboxSkipped 计数器承担（零 tag、零分配），EventId 保留供
+            // 需要逐条诊断时临时提升级别。
+            if (_logger.IsEnabled(LogLevel.Debug))
+                _logger.Debug(PalLogEventIds.InboxMessageSkipped,
                     "Inbox: message {MessageId} is already processed or processing, skipping", messageId);
             return false;
         }
@@ -144,8 +148,10 @@ public sealed class InboxProcessor
             activity?.SetTag("pal.inbox.result", "processed");
             PalMetrics.InboxProcessed.Add(1);
             // A-2 同款守卫（成功路径与跳过路径同为每消息热路径）
-            if (_logger.IsEnabled(LogLevel.Information))
-                _logger.Information(PalLogEventIds.InboxMessageProcessed,
+            // 2026-11-26 性能轮：降为 Debug，理由同跳过路径（逐消息计数由
+            // PalMetrics.InboxProcessed 承担）。
+            if (_logger.IsEnabled(LogLevel.Debug))
+                _logger.Debug(PalLogEventIds.InboxMessageProcessed,
                     "Inbox: message {MessageId} processed successfully", messageId);
             return true;
         }

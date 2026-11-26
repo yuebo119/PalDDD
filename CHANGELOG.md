@@ -12,9 +12,37 @@
 
 ## [Unreleased]
 
-停发 OutboxHealth 包、NuGet 凭证迁至 Trusted Publishing，新增两道门禁并勘正 ADR-036 时点。
+停发 OutboxHealth 包、NuGet 凭证迁至 Trusted Publishing，新增两道门禁并勘正 ADR-036 时点；本轮追加一批热路径性能修复（消费循环吞吐、续租开销、内存栈积压成本）。
+
+### 行为变更
+
+- **Inbox 逐消息日志降为 Debug**：升级后请注意——收件箱「已处理」与「已跳过」两条逐条日志从 Information 级降到 Debug 级，默认日志级别下不再逐条输出。逐消息观测改由 `paldd.inbox.processed` / `paldd.inbox.skipped` 计数器承担（零分配、零 tag）；需要逐条排查时把日志级别临时调到 Debug 即可恢复原文案，EventId（1001/1002）保持不变。
+
+- **PG 通知器退化为信号源**：升级后请注意——注册了 `AddPalOutbox()` 的宿主，LISTEN/NOTIFY 收到通知后不再由通知器自己再跑一条批处理循环，而是唤醒后台轮询循环立即执行（经 `IOutboxWakeUpSignal`）。效果是消除轮询周期延迟，且同一时刻只有一条投递循环在跑；未调用 `AddPalOutbox()` 时回退为原形态。
 
 ### 变更要点
+
+- **Kafka 消费循环恢复事件唤醒**：修前消费线程在有界通道写满后固定睡 100ms 且无人唤醒，默认并发下单个订阅吞吐被钉在「每 100ms 一条」量级（与 handler 快慢无关）；现由取走消息的 worker 立即释放唤醒位，并保留 100ms 兜底以防 ack 排空饿死。
+
+- **RabbitMQ 批量订阅按批宽抬升 prefetch**：修前批量订阅批宽默认 64 而 prefetch 固定 10，批凑不满只能等满时间界，吞吐上限约每秒 200 条/订阅；现在 `SubscribeBatchAsync` 把 prefetch 抬到 `max(配置值, 批宽)`（在途未确认上限仍为有界值）。
+
+- **投影续租改为进程级调度**：修前每条消息都新建取消源与定时器并跑一次 LINQ 去重，本机实测 50.8 µs / 13.9 KB 每条；现改为进程级单一扫描循环加在飞租约表，逐条只付注册/注销，实测 2.2 µs / 457 B 每条，续期节奏与失败告警语义不变。
+
+- **内存 Outbox 成本与积压解耦**：修前租约与批量标记随积压线性增长（积压 50 万时 69.8 ms / 79 MB 每批）；现以「主存储 + 到期优先队列」重写，同一场景 0.27 ms / 30 KB，单批端到端从 134 µs/条降到 4 µs/条。
+
+- **Kafka 批量确认聚合**：批量订阅结算从「每条命令单独入队并各等一轮」改为整批一次入队、共享一个完成信号；顺序与门控（自动存储模式下为空操作、Seek 逆序）与逐条路径一致。
+
+- **批量泵窗口化**：组批等待从「每条消息一个 `Task.Delay` 加 `WhenAny`」改为每批一个窗口取消源，超时时数据留在通道，不再需要悬空读补偿。
+
+- **事件分发器延迟解析处理器**：解析分发器的 scope 不再立即构造全部已注册事件处理器及其依赖图，改为首次派发时才解析；未派发事件的 scope 零构造。
+
+- **EF Saga 提交少一次全量变更检测**：`SaveChanges` 记录版本递增前已触发一次变更检测，基础提交期间临时关闭自动检测并在 `finally` 恢复，每次提交的变更检测从两次降为一次。
+
+- **流式读缓冲惰性增长**：每个 run 的环形缓冲从「创建即按上限满额分配」改为从 128 槽起按需翻倍（上限不变、溢出丢最旧与 gap 判定语义不变），短 run 不再付固定的 32 KB 级分配。
+
+- **若干热路径去开销**：RabbitMQ raw 发布传入零拷贝 body owner（省一次整载荷拷贝）；事件处理器非泛型桥接直接转发 handler 的 `ValueTask`（异步路径少一层状态机）；Kafka offset 水正确认走顺序快路径（顺序确认不再进出有序集合）。〔内部〕
+
+### 变更要点（前置批次）
 
 - **停发 OutboxHealth 包**：`PalDDD.Hosting.AspNetCore.OutboxHealth` 改 `<IsPackable>false</IsPackable>` 停止发新包（源码与 `AddPalOutboxHealthCheck()` 入口保留）。其"避免 Hosting 传递引用 Transactions"的目标未兑现（主包仍因内置同款检查引用 Transactions），拆依赖判为不做，独立发布面无收益。可打包包数 36→35，README、`docs/features.md`、`docs/release.md`、`release.yml` 的 `EXPECTED` 已同步。
 

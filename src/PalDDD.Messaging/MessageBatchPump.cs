@@ -41,6 +41,28 @@ internal static class MessageBatchPump
             onHandlerError,
             ct);
 
+    /// <summary>
+    /// 无 ack 的批量订阅（订阅工厂重载，2026-11-26）——让 broker 把批宽透传到订阅参数
+    /// （如 RabbitMQ prefetch）后再建订阅，同时保持「不收集确认器」的原语义。
+    /// </summary>
+    public static ValueTask<IAsyncDisposable> StartAsync<TMessage>(
+        IMessageBroker broker,
+        Func<Func<TMessage, MessageConsumeContext?, CancellationToken, ValueTask>, CancellationToken, ValueTask<IAsyncDisposable>> subscribeWithoutAck,
+        Func<IReadOnlyList<ConsumedMessage<TMessage>>, CancellationToken, ValueTask> handler,
+        int maxBatchSize,
+        TimeSpan? maxDelay,
+        Action<Exception> onHandlerError,
+        CancellationToken ct)
+        => StartCoreAsync<TMessage>(
+            broker,
+            (batch, _, token) => handler(batch, token),
+            propagateAcks: false,
+            maxBatchSize,
+            maxDelay,
+            onHandlerError,
+            ct,
+            subscribeWithoutAck: subscribeWithoutAck);
+
     /// <summary>含批次级确认器的批量订阅（批次 A 重载）。</summary>
     public static ValueTask<IAsyncDisposable> StartAsync<TMessage>(
         IMessageBroker broker,
@@ -50,6 +72,28 @@ internal static class MessageBatchPump
         Action<Exception> onHandlerError,
         CancellationToken ct)
         => StartCoreAsync(broker, handler, propagateAcks: true, maxBatchSize, maxDelay, onHandlerError, ct);
+
+    /// <summary>
+    /// 含批次级确认器的批量订阅（订阅工厂重载，2026-11-26 性能轮）——让 broker 能把批宽
+    /// 透传到自己的订阅参数（如 RabbitMQ 的 prefetch）后再建订阅。
+    /// </summary>
+    /// <remarks>
+    /// P0-2：RabbitMQ 的 prefetch 默认 10，而泵的批宽默认 64——批永远凑不满，只能等满
+    /// 50ms 时间界，吞吐被钉在「每 50ms 至多 10 条」。经本重载由 broker 把批宽映射为
+    /// prefetch 后，批能在时间界内凑满。默认实现（<see cref="MessageBrokerBase"/>）仍走
+    /// 原路径，行为不变。
+    /// </remarks>
+    public static ValueTask<IAsyncDisposable> StartAsync<TMessage>(
+        IMessageBroker broker,
+        Func<Func<TMessage, MessageConsumeContext?, IMessageAck, CancellationToken, ValueTask>, CancellationToken, ValueTask<IAsyncDisposable>> subscribeWithAck,
+        Func<IReadOnlyList<ConsumedMessage<TMessage>>, IMessageAck, CancellationToken, ValueTask> handler,
+        int maxBatchSize,
+        TimeSpan? maxDelay,
+        Action<Exception> onHandlerError,
+        CancellationToken ct)
+        => StartCoreAsync(
+            broker, handler, propagateAcks: true, maxBatchSize, maxDelay, onHandlerError, ct, subscribeWithAck);
+
     private static async ValueTask<IAsyncDisposable> StartCoreAsync<TMessage>(
         IMessageBroker broker,
         Func<IReadOnlyList<ConsumedMessage<TMessage>>, IMessageAck, CancellationToken, ValueTask> handler,
@@ -57,7 +101,9 @@ internal static class MessageBatchPump
         int maxBatchSize,
         TimeSpan? maxDelay,
         Action<Exception> onHandlerError,
-        CancellationToken ct)
+        CancellationToken ct,
+        Func<Func<TMessage, MessageConsumeContext?, IMessageAck, CancellationToken, ValueTask>, CancellationToken, ValueTask<IAsyncDisposable>>? subscribeWithAck = null,
+        Func<Func<TMessage, MessageConsumeContext?, CancellationToken, ValueTask>, CancellationToken, ValueTask<IAsyncDisposable>>? subscribeWithoutAck = null)
     {
         ArgumentNullException.ThrowIfNull(broker);
         ArgumentNullException.ThrowIfNull(handler);
@@ -97,12 +143,18 @@ internal static class MessageBatchPump
         }
 
         var inner = propagateAcks
-            ? await broker.SubscribeAsync<TMessage>(
-                (message, context, ack, token) => EnqueueAsync(message, context, ack, token),
-                ct).ConfigureAwait(false)
-            : await broker.SubscribeAsync<TMessage>(
-                (message, context, token) => EnqueueAsync(message, context, null, token),
-                ct).ConfigureAwait(false);
+            ? subscribeWithAck is not null
+                ? await subscribeWithAck(
+                    (message, context, ack, token) => EnqueueAsync(message, context, ack, token), ct).ConfigureAwait(false)
+                : await broker.SubscribeAsync<TMessage>(
+                    (message, context, ack, token) => EnqueueAsync(message, context, ack, token),
+                    ct).ConfigureAwait(false)
+            : subscribeWithoutAck is not null
+                ? await subscribeWithoutAck(
+                    (message, context, token) => EnqueueAsync(message, context, null, token), ct).ConfigureAwait(false)
+                : await broker.SubscribeAsync<TMessage>(
+                    (message, context, token) => EnqueueAsync(message, context, null, token),
+                    ct).ConfigureAwait(false);
 
         var pumpCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
         var pump = Task.Run(
@@ -125,56 +177,69 @@ internal static class MessageBatchPump
         // 两者在每轮 finally 中清空复用，不随批数增长。
         var batch = new List<ConsumedMessage<TMessage>>(maxBatchSize);
         var batchAcks = new List<IMessageAck>(maxBatchSize);
-        Task<PumpItem<TMessage>>? pendingRead = null;
+        // 窗口长度换算成 Stopwatch tick（每批一次，不进消息循环）。
+        var windowTicks = (long)(maxDelay.TotalSeconds * Stopwatch.Frequency);
         try
         {
             while (!ct.IsCancellationRequested)
             {
                 PumpItem<TMessage> first;
-                if (pendingRead is not null)
+                try
                 {
-                    first = await pendingRead.ConfigureAwait(false);
-                    pendingRead = null;
+                    // P2-4（2026-11-26 性能轮）：WaitToReadAsync 替代「ReadAsync + WhenAny 竞速」。
+                    // 修前每条经等待到达的消息新建 Task.Delay + WhenAny 承诺 + AsTask 包装
+                    // （约 5 个堆对象 + 1 次定时器注册）；修后每批只有一个窗口 CTS。
+                    // 关键差别：超时时数据留在通道、不取走，因此不再需要 pendingRead 悬空读。
+                    if (!await reader.WaitToReadAsync(ct).ConfigureAwait(false))
+                        break; // 通道已关闭：正常收尾
+                    if (!reader.TryRead(out first))
+                        continue;
                 }
-                else
+                catch (ChannelClosedException)
                 {
-                    try
-                    {
-                        first = await reader.ReadAsync(ct).ConfigureAwait(false);
-                    }
-                    catch (ChannelClosedException)
-                    {
-                        break;
-                    }
+                    break;
                 }
 
                 Add(first, batch, batchAcks);
                 // 单调时间戳而非墙钟：组批窗口只度量相对间隔，不受系统时钟调整影响。
-                var deadline = Stopwatch.GetTimestamp() + (long)(maxDelay.TotalSeconds * Stopwatch.Frequency);
-                while (batch.Count < maxBatchSize)
+                var deadline = Stopwatch.GetTimestamp() + windowTicks;
+                using (var windowCts = CancellationTokenSource.CreateLinkedTokenSource(ct))
                 {
-                    if (reader.TryRead(out var next))
+                    windowCts.CancelAfter(maxDelay);
+                    while (batch.Count < maxBatchSize)
                     {
-                        Add(next, batch, batchAcks);
-                        continue;
+                        if (reader.TryRead(out var next))
+                        {
+                            Add(next, batch, batchAcks);
+                            continue;
+                        }
+
+                        if (deadline - Stopwatch.GetTimestamp() <= 0)
+                            break;
+
+                        bool readable;
+                        try
+                        {
+                            readable = await reader.WaitToReadAsync(windowCts.Token).ConfigureAwait(false);
+                        }
+                        catch (ChannelClosedException)
+                        {
+                            readable = false;
+                        }
+                        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+                        {
+                            break; // 窗口到期（非关停）
+                        }
+
+                        if (!readable)
+                        {
+                            // 通道关闭：本批照常结算，外层循环下一轮退出。
+                            goto BatchReady;
+                        }
                     }
-
-                    // 单读者语义：挂起读只能有一个。时间界先到时保留 pendingRead，
-                    // 下一轮作为首条消费，避免遗留读任务吞掉下一条消息。
-                    pendingRead = reader.ReadAsync(ct).AsTask();
-                    var remainingTicks = deadline - Stopwatch.GetTimestamp();
-                    if (remainingTicks <= 0)
-                        break;
-
-                    var remaining = TimeSpan.FromSeconds((double)remainingTicks / Stopwatch.Frequency);
-                    var delayTask = Task.Delay(remaining, ct);
-                    var completed = await Task.WhenAny(pendingRead, delayTask).ConfigureAwait(false);
-                    if (completed != pendingRead)
-                        break;
-
-                    Add(await pendingRead.ConfigureAwait(false), batch, batchAcks);
-                    pendingRead = null;
                 }
+
+            BatchReady:
 
                 var batchAck = batchAcks.Count == 0
                     ? MessageBatchAck.Empty
@@ -238,8 +303,10 @@ internal static class MessageBatchPump
         }
         finally
         {
-            // FIX-010（2026-11-08）：关停时通道内可能有多条 item 未结算（修前只结算
-            // pendingRead 一条）——全部排空并弃置，与逐条关停语义一致（requeue:false）。
+            // FIX-010（2026-11-08）：关停时通道内可能有多条 item 未结算——全部排空并弃置，
+            // 与逐条关停语义一致（requeue:false）。
+            // P2-4（2026-11-26）：WaitToReadAsync 形态下不会有「已取走但未入批」的悬空读，
+            // 通道内未消费的条目就是全部剩余，原 pendingRead 补偿分支随之删除。
             while (reader.TryRead(out var item))
             {
                 if (item.Ack is null)
@@ -251,23 +318,6 @@ internal static class MessageBatchPump
                 catch (Exception ex) when (ex is OperationCanceledException or ChannelClosedException or ObjectDisposedException)
                 {
                     // 关停路径：结算失败不阻止订阅释放。
-                }
-            }
-            if (pendingRead is not null)
-            {
-                try
-                {
-                    var leftover = await pendingRead.ConfigureAwait(false);
-                    // v4 批 A 收口（悬空窗口）：关停时 pendingRead 可能已完成并读到一条 item，
-                    // 但外层循环已退出、它从未进入任何批次——其 ack 已 MarkDeferred（broker 侧
-                    // 成功兜底已跳过），若不结算则恒 unacked 直到连接关闭。补一次弃置，
-                    // 与逐条关停语义一致（requeue:false）。
-                    if (leftover.Ack is not null)
-                        await leftover.Ack.RejectAsync(requeue: false, ct: CancellationToken.None).ConfigureAwait(false);
-                }
-                catch (Exception ex) when (ex is OperationCanceledException or ChannelClosedException or ObjectDisposedException)
-                {
-                    // 关停路径：待读任务的取消/通道关闭不阻止订阅释放。
                 }
             }
         }

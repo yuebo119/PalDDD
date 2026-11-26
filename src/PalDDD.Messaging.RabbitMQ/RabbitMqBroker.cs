@@ -333,6 +333,12 @@ public sealed class RabbitMqBroker : MessageBrokerBase, IAsyncDisposable, IMessa
                 mandatory: true,
                 basicProperties: CreateProperties(descriptor, messageId, context),
                 body: payload,
+                // P3（2026-11-26 性能轮）：7.3.0 的 bodyOwner——为 null 时客户端把 body 复制进
+                // 内部池化缓冲（每条一次整载荷 memcpy）。raw 路径的 payload 由调用方持有且
+                // 只读（Outbox 持久化字节，不可变），发布完成前生命周期有保证，故传共享
+                // 空所有者让客户端直接引用、跳过拷贝。对象路径已用同机制（PooledBodyWriter
+                // 负责归还池缓冲，见 :235-260）。
+                bodyOwner: NoOpBodyOwner.Instance,
                 cancellationToken: ct).ConfigureAwait(false);
         }
         catch (PublishReturnException ex)
@@ -469,6 +475,61 @@ public sealed class RabbitMqBroker : MessageBrokerBase, IAsyncDisposable, IMessa
     /// </remarks>
     public override async ValueTask<IAsyncDisposable> SubscribeAsync<TMessage>(
         Func<TMessage, MessageConsumeContext?, IMessageAck, CancellationToken, ValueTask> handler, CancellationToken ct = default)
+        => await SubscribeWithPrefetchAsync<TMessage>(handler, prefetchOverride: null, ct).ConfigureAwait(false);
+
+    /// <summary>
+    /// 批量订阅（P0-2，2026-11-26 性能轮）——把批宽映射为 prefetch 后建订阅。
+    /// </summary>
+    /// <remarks>
+    /// 修前走基类默认实现：泵按 64 条组批，而订阅的 prefetch 固定 10——manual-ack 下
+    /// broker 在 10 条未确认后停推，批永远凑不满，只能等满 50ms 时间界才 flush，
+    /// 吞吐被钉在「每 50ms 至多 10 条」。此处把 prefetch 提到 max(配置值, 批宽)，
+    /// 批能在时间界内凑满。在途未确认消息上限同比放宽（仍是有界值，非无界推送）。
+    /// </remarks>
+    public override ValueTask<IAsyncDisposable> SubscribeBatchAsync<TMessage>(
+        Func<IReadOnlyList<ConsumedMessage<TMessage>>, CancellationToken, ValueTask> handler,
+        int maxBatchSize = 64,
+        TimeSpan? maxDelay = null,
+        CancellationToken ct = default)
+        => MessageBatchPump.StartAsync<TMessage>(
+            this,
+            (h, token) => SubscribeWithPrefetchAsync<TMessage>(
+                (message, context, _, t) => h(message, context, t), BatchPrefetch(maxBatchSize), token),
+            handler,
+            maxBatchSize,
+            maxDelay,
+            OnBatchHandlerFailed,
+            ct);
+
+    /// <inheritdoc cref="SubscribeBatchAsync{TMessage}(Func{IReadOnlyList{ConsumedMessage{TMessage}}, CancellationToken, ValueTask}, int, TimeSpan?, CancellationToken)"/>
+    public override ValueTask<IAsyncDisposable> SubscribeBatchAsync<TMessage>(
+        Func<IReadOnlyList<ConsumedMessage<TMessage>>, IMessageAck, CancellationToken, ValueTask> handler,
+        int maxBatchSize = 64,
+        TimeSpan? maxDelay = null,
+        CancellationToken ct = default)
+        => MessageBatchPump.StartAsync<TMessage>(
+            this,
+            (h, token) => SubscribeWithPrefetchAsync<TMessage>(h, BatchPrefetch(maxBatchSize), token),
+            handler,
+            maxBatchSize,
+            maxDelay,
+            OnBatchHandlerFailed,
+            ct);
+
+    /// <summary>
+    /// 批量订阅的 prefetch：取配置值与批宽的较大者，上限 <see cref="ushort.MaxValue"/>。
+    /// </summary>
+    /// <remarks>
+    /// 有界性不变（这是原声明「默认 10 防无界推送」的目的）：prefetch 仍是有限值，
+    /// 只是把上界对齐到调用方声明的批宽——泵侧已校验批宽 ≤ 10000。
+    /// </remarks>
+    private ushort BatchPrefetch(int maxBatchSize)
+        => Math.Max(_prefetchCount, (ushort)Math.Min(maxBatchSize, ushort.MaxValue));
+
+    private async ValueTask<IAsyncDisposable> SubscribeWithPrefetchAsync<TMessage>(
+        Func<TMessage, MessageConsumeContext?, IMessageAck, CancellationToken, ValueTask> handler,
+        ushort? prefetchOverride,
+        CancellationToken ct)
     {
         // v25 P3 守卫族：订阅侧 _disposed 守卫（descriptor 解析前，对齐 KafkaBroker 订阅侧
         // P3-SRC-402 守卫）——Broker 释放后订阅会在已 DisposeAsync 的 channel 上声明
@@ -729,7 +790,8 @@ public sealed class RabbitMqBroker : MessageBrokerBase, IAsyncDisposable, IMessa
         CancellationTokenRegistration tokenReg = default;
         try
         {
-            await consumerChannel.BasicQosAsync(0, _prefetchCount, false, ct).ConfigureAwait(false);
+            // P0-2（2026-11-26）：批量订阅时用调用方批宽抬升 prefetch（见 BatchPrefetch）。
+            await consumerChannel.BasicQosAsync(0, prefetchOverride ?? _prefetchCount, false, ct).ConfigureAwait(false);
             consumerTag = await consumerChannel.BasicConsumeAsync(queueName, autoAck: false, consumer, cancellationToken: ct).ConfigureAwait(false);
 
             // FIX-020（2026-11-08）：健康态恢复——新订阅成功即清除粘滞的故障标志。
@@ -1144,6 +1206,24 @@ public sealed class RabbitMqBroker : MessageBrokerBase, IAsyncDisposable, IMessa
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             _logger.Warning($"Consumer channel dispose failed: {queueName}: {ex.Message}");
+        }
+    }
+
+    /// <summary>
+    /// raw 发布路径的共享空所有者（P3，2026-11-26 性能轮）——仅用于向客户端声明
+    /// 「body 由调用方持有，无需拷贝、无需归还」，Dispose 无动作。
+    /// </summary>
+    internal sealed class NoOpBodyOwner : IDisposable
+    {
+        public static readonly NoOpBodyOwner Instance = new();
+
+        private NoOpBodyOwner()
+        {
+        }
+
+        public void Dispose()
+        {
+            // raw 路径的字节由调用方持有（Outbox 不可变持久化载荷），无资源需释放。
         }
     }
 

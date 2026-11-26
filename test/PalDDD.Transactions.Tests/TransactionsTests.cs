@@ -1749,13 +1749,16 @@ public sealed class InboxProcessorTests
         await Assert.That(calls).IsEqualTo(1);
     }
 
-    // EPSL 地毯审计 2026-10-11 A-2：Information 级日志关闭时，成功/跳过两条消费热路径
-    // 不得调用 Information（调用点插值字符串在调用前已求值，禁用态也挡不住每消息
+    // EPSL 地毯审计 2026-10-11 A-2：逐消息日志关闭时，成功/跳过两条消费热路径
+    // 不得调用日志方法（调用点插值字符串在调用前已求值，禁用态也挡不住每消息
     // ~150-250B 分配）——锁定 IsEnabled 守卫（旧码无守卫，本测试红）。
+    // 2026-11-26 性能轮：两条逐消息日志由 Information 降为 Debug（每条实测省 0.8~1.4 µs
+    // 与约 500 B）。本测试随之锁定 Debug 级守卫，并同步断言 Information 计数为零
+    // （降级后热路径不得再用 Information）。
     [Test]
-    public async Task TryProcessAsync_DisabledInformationLog_SkipsLogCallsOnHotPaths()
+    public async Task TryProcessAsync_DisabledPerMessageLog_SkipsLogCallsOnHotPaths()
     {
-        var logger = new LevelGatedLogger(informationEnabled: false);
+        var logger = new LevelGatedLogger(informationEnabled: false, debugEnabled: false);
         var store = new DuplicateAwareInboxStore();
         var processor = new InboxProcessor(
             store,
@@ -1767,14 +1770,16 @@ public sealed class InboxProcessorTests
         await processor.TryProcessAsync("orders", "message-1", static (_, _) => ValueTask.CompletedTask, "payload", CancellationToken.None);
         await processor.TryProcessAsync("orders", "message-1", static (_, _) => ValueTask.CompletedTask, "payload", CancellationToken.None);
 
+        await Assert.That(logger.DebugCount).IsEqualTo(0);
         await Assert.That(logger.InformationCount).IsEqualTo(0);
     }
 
     [Test]
-    public async Task TryProcessAsync_EnabledInformationLog_StillLogsBothPaths()
+    public async Task TryProcessAsync_EnabledDebugLog_StillLogsBothPaths()
     {
-        // 行为锁定对照：守卫不得吞掉启用态日志——成功与跳过各一条 Information
-        var logger = new LevelGatedLogger(informationEnabled: true);
+        // 行为锁定对照（2026-11-26）：逐消息日志降为 Debug 后，启用态仍成功与跳过各一条
+        // ——IsEnabled(Debug) 守卫不得吞掉启用态日志。
+        var logger = new LevelGatedLogger(debugEnabled: true);
         var store = new DuplicateAwareInboxStore();
         var processor = new InboxProcessor(
             store,
@@ -1785,7 +1790,7 @@ public sealed class InboxProcessorTests
         await processor.TryProcessAsync("orders", "message-1", static (_, _) => ValueTask.CompletedTask, "payload", CancellationToken.None);
         await processor.TryProcessAsync("orders", "message-1", static (_, _) => ValueTask.CompletedTask, "payload", CancellationToken.None);
 
-        await Assert.That(logger.InformationCount).IsEqualTo(2);
+        await Assert.That(logger.DebugCount).IsEqualTo(2);
     }
 
     private sealed class RecordingInboxStore : IInboxStore
@@ -1950,16 +1955,23 @@ public sealed class InboxProcessorTests
                 _message is not null && _message.Status == status ? [_message] : []);
     }
 
-    /// <summary>Information 级可开关的间谍日志器——A-2 守卫测试专用（其余级别恒启用不干扰）。</summary>
-    private sealed class LevelGatedLogger(bool informationEnabled) : IPalLogger<InboxProcessor>
+    /// <summary>级别可开关的间谍日志器——逐消息日志守卫测试专用（未显式关闭的级别恒启用）。</summary>
+    private sealed class LevelGatedLogger(bool informationEnabled = true, bool debugEnabled = true) : IPalLogger<InboxProcessor>
     {
         public int InformationCount { get; private set; }
 
-        public void Debug(string message) { }
+        public int DebugCount { get; private set; }
+
+        public void Debug(string message) => DebugCount++;
         public void Information(string message) => InformationCount++;
         public void Warning(string message) { }
         public void Error(Exception ex, string message) { }
-        public bool IsEnabled(LogLevel level) => level != LogLevel.Information || informationEnabled;
+        public bool IsEnabled(LogLevel level) => level switch
+        {
+            LogLevel.Information => informationEnabled,
+            LogLevel.Debug => debugEnabled,
+            _ => true,
+        };
     }
 
     /// <summary>可推送带消息 ID 的订阅探针——驱动 InboxBatchConsumer 的真实组批泵路径。</summary>

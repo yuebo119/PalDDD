@@ -139,7 +139,15 @@ internal readonly record struct BufferedStreamItem<TItem>(long Index, TItem Item
 internal sealed class StreamRun<TItem> : IStreamRun, IDisposable
 {
     private readonly Lock _gate = new();
-    private readonly BufferedStreamItem<TItem>[] _buffer;
+    // P3（2026-11-26 性能轮）：环形缓冲改为惰性倍增——修前 run 一创建就按
+    // MaxBufferedItems 满额分配并清零（引用类型元素 32B，默认 1024 项即 32KB/run，
+    // 短 run 也付全额）。现从 InitialBufferSlots 起，写满才翻倍（上限仍是
+    // MaxBufferedItems，溢出丢最旧的语义与 gap 判定不变）。
+    private BufferedStreamItem<TItem>[] _buffer;
+    private readonly int _maxBufferedItems;
+
+    /// <summary>环形缓冲的起始槽数（惰性倍增下限）——覆盖常见短 run，长 run 按需翻倍。</summary>
+    private const int InitialBufferSlots = 128;
     private readonly DetachedStreamOptions _options;
     private readonly TimeProvider _timeProvider;
     private readonly IServiceScope? _scope;
@@ -189,7 +197,8 @@ internal sealed class StreamRun<TItem> : IStreamRun, IDisposable
         _logger = logger;
         _hasCustomIdSelector = hasCustomIdSelector;
         _onTerminal = onTerminal;
-        _buffer = new BufferedStreamItem<TItem>[options.MaxBufferedItems];
+        _maxBufferedItems = options.MaxBufferedItems;
+        _buffer = new BufferedStreamItem<TItem>[Math.Min(_maxBufferedItems, InitialBufferSlots)];
         _cts = new CancellationTokenSource();
         // 预算边界：最长存活时长到时取消（pump 观测到 OCE 后进入 Cancelled 终态）
         _cts.CancelAfter(options.MaxRunDuration);
@@ -350,16 +359,35 @@ internal sealed class StreamRun<TItem> : IStreamRun, IDisposable
         {
             if (_count == _buffer.Length)
             {
-                // 溢出丢最旧（ADR-031 D2）；_oldestAvailable 前移供 gap 判定
-                _start = (_start + 1) % _buffer.Length;
-                _count--;
-                _oldestAvailable++;
+                if (_buffer.Length < _maxBufferedItems)
+                {
+                    // 未到上限：翻倍扩容（按逻辑顺序搬入，_start 归一）。
+                    GrowBufferLocked();
+                }
+                else
+                {
+                    // 溢出丢最旧（ADR-031 D2）；_oldestAvailable 前移供 gap 判定
+                    _start = (_start + 1) % _buffer.Length;
+                    _count--;
+                    _oldestAvailable++;
+                }
             }
             _buffer[(_start + _count) % _buffer.Length] = item;
             _count++;
             _nextIndex = item.Index + 1;
             SignalWaitersLocked();
         }
+    }
+
+    /// <summary>环形缓冲翻倍（须在 <see cref="_gate"/> 内）：按逻辑顺序搬入，<c>_start</c> 归零。</summary>
+    private void GrowBufferLocked()
+    {
+        var capacity = Math.Min(_buffer.Length * 2, _maxBufferedItems);
+        var grown = new BufferedStreamItem<TItem>[capacity];
+        for (var i = 0; i < _count; i++)
+            grown[i] = _buffer[(_start + i) % _buffer.Length];
+        _buffer = grown;
+        _start = 0;
     }
 
     /// <summary>唤醒附着等待者；调用方必须持有 <see cref="_gate"/>。</summary>
@@ -602,7 +630,8 @@ internal sealed class StreamRun<TItem> : IStreamRun, IDisposable
             ? (int)Math.Clamp(ka.TotalMilliseconds, 1, int.MaxValue)
             : -1;
         // 单次附着内复用批次缓冲：live 场景每项唤醒不再新建 List；回放大批次时复用同一数组。
-        var batch = new List<BufferedStreamItem<TItem>>(Math.Min(_buffer.Length, 256));
+        // P3（2026-11-26）：容量取自稳定的上限字段（缓冲本身会惰性增长，长度非恒定）。
+        var batch = new List<BufferedStreamItem<TItem>>(Math.Min(_maxBufferedItems, 256));
 
         try
         {

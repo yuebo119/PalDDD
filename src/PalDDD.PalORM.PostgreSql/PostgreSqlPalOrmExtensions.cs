@@ -203,7 +203,9 @@ public static class PostgreSqlPalOrmExtensions
                 connectionString,
                 sp.GetRequiredService<IServiceScopeFactory>(),
                 sp.GetRequiredService<IPalLogger<PalOrmPostgreSqlOutboxNotifier>>(),
-                channelName)));
+                channelName,
+                // P1（2026-11-26）：注入唤醒信号后退化为纯信号源（见 Dapper 版同款注释）。
+                sp.GetService<PalDDD.Transactions.IOutboxWakeUpSignal>())));
 
         return services;
     }

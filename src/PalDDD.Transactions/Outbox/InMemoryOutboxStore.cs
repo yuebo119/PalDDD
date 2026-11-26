@@ -13,6 +13,17 @@ namespace PalDDD.Transactions;
 // 💡 RetryCount 递增：
 //   ｜ ReleaseForRetry 内递增计数——确保与状态变更在同一逻辑操作中原子化。
 //   ｜ 调用方（OutboxBatchProcessor）无需单独维护计数。
+//
+// 💡 2026-11-26 性能轮（结构重写，行为逐条保持）：
+//   ｜ 原实现每次租约都对全表做「LINQ 排序 + 建全表引用索引表」，每次批量标记都建
+//   ｜ 「全表引用索引集合」再 RemoveAll——成本随积压线性增长。实测（本机 .NET 11）：
+//   ｜ 积压 1 千 7 µs / 53 KB，1 万 1,380 µs / 1.2 MB，10 万 12,761 µs / 17 MB，
+//   ｜ 50 万 69,829 µs / 79 MB（单批 Lease(100)+MarkProcessedBatch）。
+//   ｜ 现改为「主存储 Dictionary<Id, 当前实例> + 到期优先队列」：
+//   ｜ 租约 O(批大小 × log n)、批量标记 O(批大小)、单条标记 O(1)，与积压规模基本解耦。
+//   ｜ 优先队列按键 (到期时刻, 创建时刻, 序号) 排序，序号保证同键 FIFO（等价原 OrderBy 的稳定序）。
+//   ｜ 队列允许残留过期项（实例被 successor 替换/已终态/已移除），出队时按引用与状态校验丢弃；
+//   ｜ 残留超过阈值时整表重建，保证队列有界。
 // ─────────────────────────────────────────────────────────────
 
 /// <summary>内存发件箱存储 — 用于测试和单进程原型。</summary>
@@ -32,8 +43,15 @@ public sealed class InMemoryOutboxStore : IPalOutboxStore, IImmediateWriteOutbox
     /// <inheritdoc />
     public bool RequiresSaveAfterMark => false;
 
+    /// <summary>租约前的到期队列残留重建阈值（见类头「队列有界」）。</summary>
+    private const int QueueCompactionSlack = 64;
+
     private readonly Lock _lock = new();
-    private readonly List<OutboxMessage> _messages = [];
+    // 主存储：Id → 当前实例（successor 替换即改写此表，旧引用自此不再是持有者）。
+    private readonly Dictionary<PalUlid, OutboxMessage> _byId = [];
+    // 到期优先队列：键 (到期时刻, 创建时刻, 序号)；序号保证同键 FIFO（原 OrderBy 稳定序等价）。
+    private readonly PriorityQueue<OutboxMessage, (DateTimeOffset Due, DateTimeOffset Created, long Seq)> _dueQueue = new();
+    private long _seq;
     private readonly TimeProvider _timeProvider;
     private readonly IOutboxWakeUpSignal? _wakeUpSignal;
 
@@ -62,7 +80,7 @@ public sealed class InMemoryOutboxStore : IPalOutboxStore, IImmediateWriteOutbox
 
     /// <inheritdoc/>
     /// <remarks>
-    /// 批次 C（2026-11-04）：读侧补齐。全量扫 <c>_messages</c> 后按 id 排序截断——
+    /// 批次 C（2026-11-04）：读侧补齐。全量扫主存储后按 id 排序截断——
     /// 本方法是运维查询，不在每 tick 路径上；<c>GetPending</c>/<c>Lease</c> 的既有形态不变。
     /// </remarks>
     public ValueTask<IReadOnlyList<OutboxMessage>> GetByStatusAsync(
@@ -77,7 +95,7 @@ public sealed class InMemoryOutboxStore : IPalOutboxStore, IImmediateWriteOutbox
 
         lock (_lock)
             return ValueTask.FromResult<IReadOnlyList<OutboxMessage>>(
-                _messages.Where(m => m.Status == status)
+                _byId.Values.Where(m => m.Status == status)
                     .OrderBy(static m => m.Id)
                     .Take(maxCount)
                     .ToList());
@@ -96,17 +114,29 @@ public sealed class InMemoryOutboxStore : IPalOutboxStore, IImmediateWriteOutbox
 
         lock (_lock)
         {
-            var pending = QueryPending(batchSize, maxRetryCount);
-
+            // v36 P3：now 在 lock 外取值——与姊妹 InMemoryOutboxStore.LeasePendingMessagesAsync
+            //（lock 内取）不一致；fencing 正确性不受影响（仅 leasedUntil 时间戳微早），
+            // 保留现状并声明（对齐 InMemoryOutboxStore.RequeueDeadAsync 的 lock 外声明先例）。
+            // 到期路径用调用方 now 作为租约起点，保证过滤与 LeasedUntil 同源。
+            // （2026-11-26：到期扫描改为优先队列后 now 仍在 lock 内取一次，语义不变。）
             var now = _timeProvider.GetUtcNow();
-            var leased = new List<OutboxMessage>(pending.Count);
-            // 三十八轮 P3 修复：引用索引表替代逐条 IndexOf 线性扫——批量租约 O(n²) → O(n)。
-            // pending 元素即 _messages 内的同一引用（QueryPending 直接筛选），引用比较安全。
-            var indexMap = new Dictionary<OutboxMessage, int>(pending.Count * 2, ReferenceEqualityComparer.Instance);
-            for (int i = 0; i < _messages.Count; i++)
-                indexMap.TryAdd(_messages[i], i);
-            foreach (var msg in pending)
+            var leasedUntil = now.Add(leaseDuration);
+
+            var leased = new List<OutboxMessage>(Math.Min(batchSize, _byId.Count));
+            while (leased.Count < batchSize && _dueQueue.TryPeek(out var peeked, out var key))
             {
+                if (key.Due > now)
+                    break; // 最早到期项尚未到期：本轮没有可租消息
+
+                _dueQueue.Dequeue();
+
+                // 残留项判定（零副作用丢弃）：实例已被 successor 替换 / 已移除 / 已终态 /
+                // 达到重试上限。旧实现用全表索引表 + LINQ 谓词达成同一语义。
+                if (!_byId.TryGetValue(peeked.Id, out var current) || !ReferenceEquals(current, peeked))
+                    continue;
+                if (peeked.Status != OutboxStatus.Pending || peeked.RetryCount >= maxRetryCount)
+                    continue;
+
                 // ITM-174 修复（二十九轮）：successor 替换——对齐 InMemoryInboxStore/
                 // InMemoryIdempotencyStore 模式（ITM-105）。原实现原地改写并返回同一实例：
                 // worker A 租约到期后 worker B 重租同一实例，A 的 MarkProcessed/MarkDead
@@ -114,28 +144,30 @@ public sealed class InMemoryOutboxStore : IPalOutboxStore, IImmediateWriteOutbox
                 // 持有者，其 Mark 被 IsCurrentLeaseHolder 守卫忽略。
                 var successor = new OutboxMessage
                 {
-                    Id = msg.Id,
-                    Type = msg.Type,
-                    Payload = msg.Payload,
-                    ContentType = msg.ContentType,
-                    SchemaVersion = msg.SchemaVersion,
-                    CorrelationId = msg.CorrelationId,
-                    CausationId = msg.CausationId,
-                    TraceParent = msg.TraceParent,
-                    TraceState = msg.TraceState,
-                    CreatedAt = msg.CreatedAt,
-                    RetryCount = msg.RetryCount,
+                    Id = peeked.Id,
+                    Type = peeked.Type,
+                    Payload = peeked.Payload,
+                    ContentType = peeked.ContentType,
+                    SchemaVersion = peeked.SchemaVersion,
+                    CorrelationId = peeked.CorrelationId,
+                    CausationId = peeked.CausationId,
+                    TraceParent = peeked.TraceParent,
+                    TraceState = peeked.TraceState,
+                    CreatedAt = peeked.CreatedAt,
+                    RetryCount = peeked.RetryCount,
                     Status = OutboxStatus.Pending,
                     LockedBy = owner,
-                    LockedUntil = now.Add(leaseDuration),
-                    NextAttemptAt = now.Add(leaseDuration),
+                    LockedUntil = leasedUntil,
+                    NextAttemptAt = leasedUntil,
                     Error = null,
                     ProcessedAt = null
                 };
-                _messages[indexMap[msg]] = successor;
+                _byId[peeked.Id] = successor;
+                EnqueueLocked(successor);
                 leased.Add(successor);
             }
 
+            CompactQueueIfNeededLocked();
             return ValueTask.FromResult<IReadOnlyList<OutboxMessage>>(leased);
         }
     }
@@ -144,8 +176,13 @@ public sealed class InMemoryOutboxStore : IPalOutboxStore, IImmediateWriteOutbox
     public ValueTask AddMessageAsync(OutboxMessage message, CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(message);
-        message.NextAttemptAt = message.NextAttemptAt ?? _timeProvider.GetUtcNow();
-        lock (_lock) { _messages.Add(message); }
+        lock (_lock)
+        {
+            message.NextAttemptAt = message.NextAttemptAt ?? _timeProvider.GetUtcNow();
+            _byId[message.Id] = message;
+            EnqueueLocked(message);
+        }
+
         _wakeUpSignal?.Notify();
         return ValueTask.CompletedTask;
     }
@@ -183,7 +220,8 @@ public sealed class InMemoryOutboxStore : IPalOutboxStore, IImmediateWriteOutbox
             foreach (var msg in messages)
             {
                 msg.NextAttemptAt = msg.NextAttemptAt ?? now;
-                _messages.Add(msg);
+                _byId[msg.Id] = msg;
+                EnqueueLocked(msg);
             }
         }
         _wakeUpSignal?.Notify();
@@ -198,7 +236,7 @@ public sealed class InMemoryOutboxStore : IPalOutboxStore, IImmediateWriteOutbox
         // 不再依赖字段书写顺序这一隐式契约保证可见性
         lock (_lock)
         {
-            // ITM-174 修复（二十九轮）：所有权守卫——仅列表当前持有者可标记
+            // ITM-174 修复（二十九轮）：所有权守卫——仅当前持有者可标记
             // （对齐 InMemoryInboxStore.IsCurrentLeaseHolder）。被 successor 替换后的
             // 旧引用（租约被其他 worker 重租）标记静默忽略，不覆盖新持有者状态。
             if (!IsCurrentLeaseHolder(message))
@@ -212,18 +250,11 @@ public sealed class InMemoryOutboxStore : IPalOutboxStore, IImmediateWriteOutbox
             message.LockedUntil = null;
 
             // R1（P2-7，2026-10-14 性能实施轮）：Processed 终态清除——本栈定位测试/单进程，
-            // 原实现 Processed/Dead 永久滞留使 _messages 无界增长且每次租约的 QueryPending
-            // 全表 LINQ 扫描随历史处理量线性劣化。Processed 是只读终态（拾取谓词永不再命中、
-            // RequeueDeadAsync 只作用于 Dead），按引用移除安全；Dead 保留（运维重排入口依赖）。
-            // 显式 ReferenceEquals 对齐 v74 契约（防未来值等值重写使旧引用误删 successor）。
-            for (int i = 0; i < _messages.Count; i++)
-            {
-                if (ReferenceEquals(_messages[i], message))
-                {
-                    _messages.RemoveAt(i);
-                    break;
-                }
-            }
+            // 原实现 Processed/Dead 永久滞留使消息无界增长且每次租约的全表扫描随历史处理量
+            // 线性劣化。Processed 是只读终态（拾取谓词永不再命中、RequeueDeadAsync 只作用于
+            // Dead），移除安全；Dead 保留（运维重排入口依赖）。
+            // 2026-11-26：主存储改 Id 字典后移除为 O(1)；队列残留项由出队校验丢弃。
+            _byId.Remove(message.Id);
         }
         return ValueTask.CompletedTask;
     }
@@ -261,18 +292,17 @@ public sealed class InMemoryOutboxStore : IPalOutboxStore, IImmediateWriteOutbox
         var affected = 0;
         lock (_lock)
         {
-            // 先建一次引用集合：原实现对每条消息 Contains + RemoveAt 各 O(n)，
-            // 400 条批 × 1 万列表会放大到百万级比较/搬移。这里 O(n+m) 完成。
-            var current = new HashSet<OutboxMessage>(_messages, ReferenceEqualityComparer.Instance);
-            var marked = new HashSet<OutboxMessage>(ReferenceEqualityComparer.Instance);
+            // 2026-11-26：逐条 O(1) 守卫（原实现先建「全表引用索引集合」+ 另一集合再 RemoveAll，
+            // O(n+m) 但 n 是整表规模）。此处只需按入参批次判定：仍是当前持有者且 Pending 且未重复。
+            // 重复元素判定用引用集合（规模 = 批大小）。
+            HashSet<OutboxMessage>? marked = null;
             foreach (var message in messages)
             {
-                if (message.Status != OutboxStatus.Pending
-                    || !current.Contains(message)
-                    || !marked.Add(message))
-                {
+                if (!IsCurrentLeaseHolder(message))
                     continue;
-                }
+                marked ??= new HashSet<OutboxMessage>(ReferenceEqualityComparer.Instance);
+                if (!marked.Add(message))
+                    continue;
                 affected++;
             }
 
@@ -291,8 +321,11 @@ public sealed class InMemoryOutboxStore : IPalOutboxStore, IImmediateWriteOutbox
                 }
             }
 
-            if (marked.Count > 0)
-                _messages.RemoveAll(marked.Contains);
+            if (marked is not null)
+            {
+                foreach (var message in marked)
+                    _byId.Remove(message.Id);
+            }
         }
         return ValueTask.FromResult(affected);
     }
@@ -333,6 +366,8 @@ public sealed class InMemoryOutboxStore : IPalOutboxStore, IImmediateWriteOutbox
             message.NextAttemptAt = nextAttemptAt;
             message.LockedBy = null;
             message.LockedUntil = null;
+            // 2026-11-26：到期时刻变化必须进队列（旧实现每次租约全表重扫，天然覆盖）。
+            EnqueueLocked(message);
         }
         return ValueTask.CompletedTask;
     }
@@ -354,8 +389,8 @@ public sealed class InMemoryOutboxStore : IPalOutboxStore, IImmediateWriteOutbox
         var now = _timeProvider.GetUtcNow();
         lock (_lock)
         {
-            var msg = _messages.FirstOrDefault(m => m.Id == messageId && m.Status == OutboxStatus.Dead);
-            if (msg is null) return ValueTask.FromResult(0);
+            if (!_byId.TryGetValue(messageId, out var msg) || msg.Status != OutboxStatus.Dead)
+                return ValueTask.FromResult(0);
             // 📐 P2 定案（三轮评审裁决）：retry_count 保留失败历史不重置（既有测试固化 +
             // PalORM 版 PD14 对齐）。语义：RequeueDeadAsync 是运维干预 API——重排后
             // GetPendingMessagesAsync 的 RetryCount < maxRetryCount 过滤仍生效，调用方
@@ -366,12 +401,13 @@ public sealed class InMemoryOutboxStore : IPalOutboxStore, IImmediateWriteOutbox
             msg.NextAttemptAt = nextAttemptAt;
             msg.LockedBy = null;
             msg.LockedUntil = null;
+            EnqueueLocked(msg);
             return ValueTask.FromResult(1);
         }
     }
 
     /// <summary>
-    /// 判定传入 message 是否可被标记（仍为列表内的当前实例）。
+    /// 判定传入 message 是否可被标记（仍为主存储内的当前实例）。
     /// 对齐 InMemoryInboxStore.IsCurrentLeaseHolder 守卫强度：引用一致（未被 successor
     /// 替换）——不校验 LockedUntil 是否过期：真库语义
     /// （DapperOutboxStore.MarkProcessed 仅 WHERE id AND locked_by）允许处理时长超过
@@ -382,9 +418,12 @@ public sealed class InMemoryOutboxStore : IPalOutboxStore, IImmediateWriteOutbox
     /// owner-null SQL 分支命中即 UPDATE；EF 的 `OutboxDbContext.cs:110-114` 明写该路径是
     /// **运维/测试路径**的有意能力并配双守卫）。InMemory 是测试替身，比生产更严格会制造
     /// "测试红而生产绿"的反向偏差——替身应接受生产会接受的。ITM-174 的僵尸标记保护
-    /// 由 `_messages.Contains(..., ReferenceEqualityComparer.Instance)` 承载：successor
-    /// 替换后旧引用不在列表中，仍被门控。保留 `Status == Pending`（对齐 EF 的终态守卫）。
+    /// 由「主存储内为同一引用」承载：successor 替换后旧引用不在表中，仍被门控。保留
+    /// `Status == Pending`（对齐 EF 的终态守卫）。
     /// 矩阵与决策依据见 `docs/review/three-stack-contract-matrix-2026-09-22.md`。
+    /// </para>
+    /// <para>
+    /// 2026-11-26：主存储改 Id 字典后本判据为 O(1)（原为列表引用扫描 O(n)）。
     /// </para>
     /// </summary>
     private bool IsCurrentLeaseHolder(OutboxMessage message)
@@ -392,17 +431,46 @@ public sealed class InMemoryOutboxStore : IPalOutboxStore, IImmediateWriteOutbox
         // Mark 与未租约引用（Status≠Pending 或 LockedBy=null 的 O(1) 拒绝）。原注释"僵尸引用
         // 在此 O(1) 短路"不成立：successor 替换换的是列表元素，旧引用自身字段冻结在租约快照
         //（Pending+非空 LockedBy），仍需走到 Contains 拒绝。
-        // 未复用 LeasePendingMessagesAsync 的引用索引表：indexMap 为局部变量，租约后即
-        // 丢弃；提升为字段需在 _messages 全部变更点同步维护 List+Dictionary 双结构，
-        // 超出最小改动。活跃租约正常路径仍走 Contains（每消息批一次，规模=测试负载）。
-        // v74 P3（P4-S2 收口）：Contains 显式传 ReferenceEqualityComparer——原默认比较器
-        // 的正确性依赖 OutboxMessage 永不重写 Equals 的类型外部隐式契约（一旦改 record/
-        // 加值相等，successor 替换后旧引用按 Id 值相等命中 Contains，旧 worker 覆盖新
-        // 持有者——ITM-174 僵尸标记守卫静默击穿）。显式引用语义对齐同文件 :70 indexMap
-        // 与姊妹 InMemoryInboxStore/InMemoryIdempotencyStore/InMemoryProjectionCheckpointStore
-        // 的 ReferenceEquals/显式引用字典形态（三姊妹轴唯一漏网处）
+        // 2026-11-26 性能轮：主存储由 List 改为 Id 字典后，上述「仍须 Containers 拒绝」的
+        // 语义由 `_byId.TryGetValue(Id)` + `ReferenceEquals(current, message)` 承接——
+        // 既保持僵尸引用必被拒（旧实例已不在表中），又把判定降为 O(1)。
+        // v74 P3（P4-S2 收口）：引用相等语义显式化——原默认比较器依赖 OutboxMessage 永不
+        // 重写 Equals 的外部契约（一旦改 record/加值相等，successor 替换后旧引用按 Id 值
+        // 相等命中，旧 worker 覆盖新持有者——ITM-174 僵尸标记守卫静默击穿）。现以
+        // ReferenceEquals 显式表达，对齐姊妹 InMemoryInboxStore/InMemoryIdempotencyStore/
+        // InMemoryProjectionCheckpointStore 的引用守卫形态。
         => message.Status == OutboxStatus.Pending
-            && _messages.Contains(message, ReferenceEqualityComparer.Instance);
+            && _byId.TryGetValue(message.Id, out var current)
+            && ReferenceEquals(current, message);
+
+    /// <summary>入队一项（须在 <see cref="_lock"/> 内）：键 = (到期, 创建, 序号)。</summary>
+    private void EnqueueLocked(OutboxMessage message)
+    {
+        var due = message.NextAttemptAt ?? message.CreatedAt;
+        _dueQueue.Enqueue(message, (due, message.CreatedAt, ++_seq));
+    }
+
+    /// <summary>
+    /// 队列残留压缩（须在 lock 内）：残留超过「主存储规模 × 2 + 余量」时按主存储重建，
+    /// 保证长跑原型下队列不随终态/重试历史无界增长。
+    /// </summary>
+    /// <remarks>
+    /// 2026-11-26：判定用 O(1) 的 <c>_dueQueue.Count</c> 与 <c>_byId.Count</c>——原草稿按
+    /// 「活跃项数」精确判定，但那次遍历本身就是 O(n)，把租约成本重新拉回积压规模
+    /// （实测积压 50 万时 2.6ms/批）。只有真正重建时才遍历。
+    /// </remarks>
+    private void CompactQueueIfNeededLocked()
+    {
+        if (_dueQueue.Count <= (_byId.Count * 2) + QueueCompactionSlack)
+            return;
+
+        _dueQueue.Clear();
+        foreach (var message in _byId.Values)
+        {
+            if (message.Status == OutboxStatus.Pending)
+                EnqueueLocked(message);
+        }
+    }
 
     private List<OutboxMessage> QueryPending(int batchSize, int maxRetryCount)
     {
@@ -412,9 +480,9 @@ public sealed class InMemoryOutboxStore : IPalOutboxStore, IImmediateWriteOutbox
         // 仅在 OutboxBatchProcessor 发布失败路径产生），消息滞留无出口；RequeueDeadAsync
         // 只处理 Dead 状态同样不可达。运维止血后需手工清理或调回 MaxRetryCount（声明见
         // OutboxOptions.MaxRetryCount）。本行为与 DB 栈（Dapper/EF 的同款拾取谓词）对齐，
-        // 接口签名与行为不变。
+        // 接口签名与行为不变。本方法为观测入口（不在每 tick 路径上）。
         var now = _timeProvider.GetUtcNow();
-        return _messages
+        return _byId.Values
             .Where(m => m.Status == OutboxStatus.Pending
                 && m.RetryCount < maxRetryCount
                 && m.NextAttemptAt.HasValue

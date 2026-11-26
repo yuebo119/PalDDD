@@ -53,8 +53,12 @@ public sealed class PalOrmPostgreSqlOutboxNotifier(
     string connectionString,
     IServiceScopeFactory scopeFactory,
     IPalLogger<PalOrmPostgreSqlOutboxNotifier> logger,
-    string channelName = "outbox_channel") : IHostedService, IAsyncDisposable
+    string channelName = "outbox_channel",
+    IOutboxWakeUpSignal? wakeUpSignal = null) : IHostedService, IAsyncDisposable
 {
+    /// <summary>可选唤醒信号（P1，2026-11-26 性能轮）：非 null 时本通知器只做信号源。</summary>
+    private readonly IOutboxWakeUpSignal? _wakeUpSignal = wakeUpSignal;
+
     // 背压控制（对齐 Dapper 版 P1 修复语义）：SemaphoreSlim(1,1) 保证同时最多一个批处理
     // 在执行；NOTIFY 风暴被合并（一次批处理拿走全部 pending，多余的并发只竞争连接池）。
     private readonly SemaphoreSlim _processGate = new(1, 1);
@@ -138,6 +142,14 @@ public sealed class PalOrmPostgreSqlOutboxNotifier(
     private void OnNotificationReceived(object? sender, PgNotificationEventArgs e)
     {
         logger.Debug($"PostgreSQL NOTIFY received on channel '{e.Channel}'");
+        // P1（2026-11-26 性能轮）：注册了唤醒信号时本通知器只做信号源——唤醒
+        // OutboxProcessor 的轮询循环，由它独占「租约 → 发布 → 标记」这条循环，
+        // 避免两条循环并发租同一张表（Dapper 版同款改造）。
+        if (_wakeUpSignal is not null)
+        {
+            _wakeUpSignal.Notify();
+            return;
+        }
         // 非阻塞 try-enter：gate 被占用时本次 NOTIFY 被丢弃——at-least-once 由兜底保证
         //（PeriodicTimer 轮询 + 上游 listener 心跳保活的后续通知），对齐 Dapper 版语义。
         // 刻意不传 token：传入时若调度前取消，任务不执行、已获取的 gate 永不释放。

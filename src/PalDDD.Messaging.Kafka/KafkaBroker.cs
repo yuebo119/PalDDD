@@ -564,6 +564,13 @@ public sealed class KafkaBroker : MessageBrokerBase, IAsyncDisposable, IMessageB
                 SingleReader = true,
                 SingleWriter = true
             });
+        // P0（2026-11-26 性能轮）：槽位唤醒信号。FIX-001 把 slots 换成有界 channel 后，
+        // worker 取走消息时不再有任何信号，消费线程写满只能空等满 100ms——默认并发 1 时
+        // 吞吐被钉在「每 100ms 一条」量级（与 handler 快慢无关）。这里恢复一枚「取走即
+        // 释放」的合并信号（容量 1）：worker 每取走一条 Release 一次，消费线程仅在
+        // TryWrite 失败时等它，100ms 上限保留（超时仍回顶部排空 ack），FIX-001 的
+        // 防死锁语义不变——等待方永远是「channel 已满、在途消息必被 worker 读取」的状态。
+        var slotReleased = new SemaphoreSlim(0, 1);
         var producerCompleted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         // F1（2026-11-08）：排空者退出信号。必须在消费线程 finally 的最终排空**之前**置位，
         // 供 KafkaMessageAck.EnqueueAsync 判定「此后入队的确认命令已无人应用」，结算转尽力而为。
@@ -619,13 +626,27 @@ public sealed class KafkaBroker : MessageBrokerBase, IAsyncDisposable, IMessageB
 
                     if (!channel.Writer.TryWrite(pending))
                     {
-                        // channel 满（inFlight 已达上限）：等待可写或超时。超时回顶部排空 ack
-                        // ——这是死锁根治的关键：消费线程永不无限阻塞，ack 应用周期执行。
-                        // 用可中断等待而非 WaitToWriteAsync——BCL 的 ChannelWriter 无
-                        // (TimeSpan, CancellationToken) 重载，且纯等待不感知 worker 进度；
-                        // 100ms 后回顶部排空 ack（与 WaitSeekBackoff 同形态）。
-                        tokenSnapshot.WaitHandle.WaitOne(TimeSpan.FromMilliseconds(PollIntervalMilliseconds));
-                        continue;
+                        // channel 满（在途已达并发上限）：等 worker 取走（slotReleased）或超时。
+                        // 超时回顶部排空 ack——死锁根治的关键不变：消费线程永不无限阻塞，
+                        // ack 应用周期执行。等待方此刻必有在途消息，worker 读取后必 Release，
+                        // 故唤醒路径与防死锁兜底同时成立（原实现只保留后者）。
+                        bool woken;
+                        try
+                        {
+                            woken = slotReleased.Wait(PollIntervalMilliseconds, tokenSnapshot);
+                        }
+                        catch (OperationCanceledException)
+                        {
+                            break; // 关停：与上方 Consume 取消分支同语义
+                        }
+                        if (!woken)
+                            continue; // 100ms 兜底：回顶部排空 ack
+                        // 槽位已释放：channel 必有余量，重试写入；万一仍满则归还信号回顶部
+                        if (!channel.Writer.TryWrite(pending))
+                        {
+                            ReleaseSlot(slotReleased);
+                            continue;
+                        }
                     }
                     pending = null; // 写入成功，清空待重试
                 }
@@ -745,7 +766,11 @@ public sealed class KafkaBroker : MessageBrokerBase, IAsyncDisposable, IMessageB
                 while (!tokenSnapshot.IsCancellationRequested)
                 {
                     var result = await channel.Reader.ReadAsync(tokenSnapshot).ConfigureAwait(false);
-                    // FIX-001：slots.Release() 已移除——channel 容量本身承载并发限流语义。
+                    // FIX-001：channel 容量承载并发限流语义（不在此处再控并发）。
+                    // P0（2026-11-26）：取走即释放唤醒信号——让可能正阻塞在写入上的消费线程
+                    // 立刻重试，而不是空等满 100ms。释放发生在「取走」而非「handler 完成」，
+                    // 因此不会重新引入 FIX-001 记录的「ack 排空依赖 handler 结算」循环等待。
+                    ReleaseSlot(slotReleased);
 
                     var handlerTask = HandleMessageAsync(result);
                     if (maxConcurrent == 1)
@@ -973,6 +998,31 @@ public sealed class KafkaBroker : MessageBrokerBase, IAsyncDisposable, IMessageB
     /// <summary>消费线程的 poll 超时（毫秒）——决定确认命令的最坏生效延迟，不决定消息到达延迟。</summary>
     private const int PollIntervalMilliseconds = 100;
 
+    /// <summary>
+    /// 释放「取走即唤醒」信号（P0，2026-11-26）——合并语义（容量 1），并发重复释放不抛。
+    /// </summary>
+    /// <remarks>
+    /// 容量 1 是刻意的：消费线程每轮只需「知道有空位」这一位信息，多余释放无额外信息量
+    /// （一次取走对应一次重试）。多个 worker 并发取走时竞争 Release，满则吞掉
+    /// <see cref="SemaphoreFullException"/>——消费线程下一次 TryWrite 仍会成功，
+    /// 信号合并不丢唤醒。
+    /// </remarks>
+    private static void ReleaseSlot(SemaphoreSlim slotReleased)
+    {
+        try
+        {
+            slotReleased.Release();
+        }
+        catch (SemaphoreFullException)
+        {
+            // 合并语义：已有一枚未消费的唤醒位，重复释放无信息量。
+        }
+        catch (ObjectDisposedException)
+        {
+            // 关停路径：订阅已释放信号，唤醒语义由取消令牌取代。
+        }
+    }
+
     /// <summary>首次 Seek 重投的退避下限（毫秒）——默认值，可被 <see cref="SeekBackoffInitialMs"/> 覆写。</summary>
     private const int InitialSeekBackoffMilliseconds = 200;
 
@@ -1031,14 +1081,30 @@ public sealed class KafkaBroker : MessageBrokerBase, IAsyncDisposable, IMessageB
     /// 内被调用，抛出会打断业务逻辑，而命令失败已由消费线程记录）。
     /// </para>
     /// </remarks>
-    private sealed class KafkaMessageAck(
-        ConcurrentQueue<AckCommand> queue,
-        TopicPartitionOffset offset,
-        bool manualStore,
-        Task drainerStopped,
-        IPalLogger<KafkaBroker> logger) : IMessageAck
+    private sealed class KafkaMessageAck : IMessageAck, IBatchAckAggregator
     {
+        // 只读字段承载（原主构造参数）：批次聚合需要读取「同批其它实例」的归属键，
+        // 而主构造参数不是成员，无法经实例引用访问（CS9124 也不允许「既捕获又初始化字段」）。
+        private readonly ConcurrentQueue<AckCommand> _queue;
+        private readonly TopicPartitionOffset _offset;
+        private readonly bool _manualStore;
+        private readonly Task _drainerStopped;
+        private readonly IPalLogger<KafkaBroker> _logger;
         private int _settled;
+
+        public KafkaMessageAck(
+            ConcurrentQueue<AckCommand> queue,
+            TopicPartitionOffset offset,
+            bool manualStore,
+            Task drainerStopped,
+            IPalLogger<KafkaBroker> logger)
+        {
+            _queue = queue;
+            _offset = offset;
+            _manualStore = manualStore;
+            _drainerStopped = drainerStopped;
+            _logger = logger;
+        }
 
         /// <summary>本次交付是否已结算。</summary>
         /// <remarks>
@@ -1055,7 +1121,7 @@ public sealed class KafkaBroker : MessageBrokerBase, IAsyncDisposable, IMessageB
         {
             if (!TryClaim(nameof(AcknowledgeAsync)))
                 return;
-            if (!manualStore)
+            if (!_manualStore)
                 return; // 自动存储模式：保持自动提交语义
 
             await EnqueueAsync(AckKind.Acknowledge, ct).ConfigureAwait(false);
@@ -1074,7 +1140,7 @@ public sealed class KafkaBroker : MessageBrokerBase, IAsyncDisposable, IMessageB
                 return;
             }
 
-            if (!manualStore)
+            if (!_manualStore)
                 return;
 
             await EnqueueAsync(AckKind.RejectSkip, ct).ConfigureAwait(false);
@@ -1083,7 +1149,7 @@ public sealed class KafkaBroker : MessageBrokerBase, IAsyncDisposable, IMessageB
         private async ValueTask EnqueueAsync(AckKind kind, CancellationToken ct)
         {
             var completion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-            queue.Enqueue(new AckCommand(kind, offset, completion));
+            _queue.Enqueue(new AckCommand(kind, _offset, completion));
             // F1 完善（2026-11-08）：排空者（消费线程）已退出时，本命令无人应用——结算转尽力而为，
             // 自行收尾而非死等，并记 Warning 使「静默成功」可观测。修前此处仅 WaitAsync(ct)，
             // 批量泵关停用 ct=None 补结算且 inner 已先释放（排空者已死）时永久挂起孤儿 TCS，
@@ -1091,11 +1157,11 @@ public sealed class KafkaBroker : MessageBrokerBase, IAsyncDisposable, IMessageB
             // 故「未置位 ⇒ 入队早于排空 ⇒ 必被排空」无竞态。
             // 未存储的 offset 重启重放，是 at-least-once 的预期结果，不推进水印；调用方通过
             // 本 Warning 得知结算未生效，与消费线程意外终止的 broker 级健康态互补。
-            if (drainerStopped.IsCompleted)
+            if (_drainerStopped.IsCompleted)
             {
-                logger.Warning(
+                _logger.Warning(
                     $"Kafka settlement abandoned (consumer thread stopped, offset not stored): " +
-                    $"{kind} @ {offset} — redelivery after restart is expected (at-least-once)");
+                    $"{kind} @ {_offset} — redelivery after restart is expected (at-least-once)");
                 completion.TrySetResult();
                 return;
             }
@@ -1108,9 +1174,72 @@ public sealed class KafkaBroker : MessageBrokerBase, IAsyncDisposable, IMessageB
             if (Interlocked.Exchange(ref _settled, 1) == 0)
                 return true;
 
-            logger.Warning(
-                $"Duplicate ack operation ignored (delivery already settled): {operation} @ {offset}");
+            _logger.Warning(
+                $"Duplicate ack operation ignored (delivery already settled): {operation} @ {_offset}");
             return false;
+        }
+
+        // ── 批次聚合（P2-3，2026-11-26 性能轮）──
+        // 修前：批量泵逐条结算，每条确认都单独入队并等待消费线程应用；消费线程此刻多
+        // 半阻塞在 Consume(100ms)，最坏「批宽 × 100ms」才结算完一批。聚合后整批命令一次
+        // 入队、共享一个完成信号，消费线程一轮 DrainAckCommands 全部应用，只等一次。
+        // 语义：命令内容与顺序与逐条路径等价（Seek 逆序入队，最后一次 Seek 指向批内最早
+        // offset）；门控（自动存储模式下 Acknowledge/RejectSkip 为空操作）与逐条一致。
+
+        /// <inheritdoc />
+        ValueTask<bool> IBatchAckAggregator.TryAcknowledgeBatchAsync(IMessageAck[] batch, CancellationToken ct)
+            => TrySettleBatchAsync(batch, AckKind.Acknowledge, reverseOrder: false, ct);
+
+        /// <inheritdoc />
+        ValueTask<bool> IBatchAckAggregator.TryRejectBatchAsync(IMessageAck[] batch, bool requeue, CancellationToken ct)
+            => requeue
+                ? TrySettleBatchAsync(batch, AckKind.Seek, reverseOrder: true, ct)
+                : TrySettleBatchAsync(batch, AckKind.RejectSkip, reverseOrder: false, ct);
+
+        private async ValueTask<bool> TrySettleBatchAsync(
+            IMessageAck[] batch, AckKind kind, bool reverseOrder, CancellationToken ct)
+        {
+            if (batch.Length == 0)
+                return true;
+
+            // 门控与逐条路径一致：自动存储模式下 Acknowledge / RejectSkip 是空操作——
+            // 回退逐条（逐条也只做认领与早退），保证零 broker 侧副作用。
+            if (kind != AckKind.Seek && !_manualStore)
+                return false;
+
+            // 归属校验（零副作用）：批成员必须同属一个订阅（同一命令队列），否则回退。
+            for (var i = 0; i < batch.Length; i++)
+            {
+                if (batch[i] is not KafkaMessageAck other || !ReferenceEquals(other._queue, _queue))
+                    return false;
+                if (other.IsSettled)
+                    return false; // 已被逐条结算：回退，让逐条路径按原样处理（含重复告警）
+            }
+
+            // 认领全批（等价逐条 TryClaim 的状态转移；此处竞态不可达——批量泵单线程结算，
+            // handler 只持有 MessageBatchAck 而非单条确认器）。
+            for (var i = 0; i < batch.Length; i++)
+                _ = ((KafkaMessageAck)batch[i]).TryClaim(kind.ToString());
+
+            var completion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            for (var n = 0; n < batch.Length; n++)
+            {
+                var i = reverseOrder ? batch.Length - 1 - n : n;
+                _queue.Enqueue(new AckCommand(kind, ((KafkaMessageAck)batch[i])._offset, completion));
+            }
+
+            // 排空者已退出：结算转尽力而为（与逐条路径同语义，但只记一条告警）。
+            if (_drainerStopped.IsCompleted)
+            {
+                _logger.Warning(
+                    $"Kafka batch settlement abandoned (consumer thread stopped, offsets not stored): " +
+                    $"{kind} x{batch.Length} @ {_offset.TopicPartition} — redelivery after restart is expected (at-least-once)");
+                completion.TrySetResult();
+                return true;
+            }
+
+            await completion.Task.WaitAsync(ct).ConfigureAwait(false);
+            return true;
         }
     }
 
@@ -1147,7 +1276,8 @@ public sealed class KafkaBroker : MessageBrokerBase, IAsyncDisposable, IMessageB
         /// <summary>登记一条已交付的消息——首次见到的分区以本条 offset 作为水印起点。</summary>
         public void Consumed(TopicPartition topicPartition, long offset)
         {
-            if (!_partitions.ContainsKey(topicPartition))
+            // 2026-11-26 性能轮：TryGetValue 单次查找替代 ContainsKey + 索引器两次。
+            if (!_partitions.TryGetValue(topicPartition, out _))
                 _partitions[topicPartition] = new Partition(offset);
         }
 
@@ -1155,16 +1285,31 @@ public sealed class KafkaBroker : MessageBrokerBase, IAsyncDisposable, IMessageB
         /// 确认一条消息。返回需要存储的位点（"下一个待消费 offset"）；无需推进时返回
         /// <c>null</c>（乱序到达但前缀未连成、或重复确认）。
         /// </summary>
+        /// <remarks>
+        /// 2026-11-26 性能轮：顺序确认快路径。默认并发 1 时确认严格有序，原实现每条都要
+        /// 「SortedSet.Add 再 Remove」一次（树结构恒空）；现在顺序命中直接递增游标，
+        /// 只有乱序才进集合。
+        /// </remarks>
         public TopicPartitionOffset? Ack(TopicPartitionOffset offset)
         {
             if (!_partitions.TryGetValue(offset.TopicPartition, out var partition))
                 return null;
-            if (offset.Offset.Value < partition.Next)
+            var value = offset.Offset.Value;
+            if (value < partition.Next)
                 return null; // 已被更早的水印覆盖
-            if (!partition.Done.Add(offset.Offset.Value))
-                return null; // 重复确认
 
             var advanced = false;
+            if (value == partition.Next)
+            {
+                partition.Next++;
+                advanced = true;
+            }
+            else if (!partition.Done.Add(value))
+            {
+                return null; // 乱序且重复确认
+            }
+
+            // 乱序集合里可能已有后续连续段，统一在此推进（顺序快路径下集合恒空，循环零次）。
             while (partition.Done.Remove(partition.Next))
             {
                 partition.Next++;

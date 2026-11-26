@@ -96,6 +96,9 @@ public sealed class PostgreSqlOutboxNotifier : BackgroundService
     // R16 F2 的修法）；finally 清引用，未赋值时表示无在飞批。
     private Task? _fireTask;
 
+    /// <summary>可选唤醒信号（P1，2026-11-26）：非 null 时本通知器只做信号源。</summary>
+    private readonly IOutboxWakeUpSignal? _wakeUpSignal;
+
     /// <summary>释放 SemaphoreSlim。</summary>
     /// <remarks>
     /// 正常关停路径由宿主先调 <see cref="StopAsync"/> 等待在飞 fire 任务收尾后再 Dispose，
@@ -148,18 +151,24 @@ public sealed class PostgreSqlOutboxNotifier : BackgroundService
     /// <param name="channelName">PostgreSQL 通知通道名（默认 "outbox_channel"）</param>
     /// <param name="logger">日志</param>
     /// <param name="timeProvider">时间提供者（测试可注入 FakeTimeProvider）</param>
+    /// <param name="wakeUpSignal">可选唤醒信号（P1，2026-11-26 性能轮）——注册后本通知器退化为
+    /// 纯信号源：收到 NOTIFY 只唤醒 <c>OutboxProcessor</c> 的轮询循环，不再自起一条批处理循环
+    /// （两条循环并发租同一张表、自通知节流、gate 与在飞任务引用这一整套复杂度随之消解）。
+    /// 为 null 时保持原「自己跑一批」形态（未注册 AddPalOutbox 的场景仍可用）。</param>
     public PostgreSqlOutboxNotifier(
         NpgsqlDataSource dataSource,
         IServiceScopeFactory scopeFactory,
         IPalLogger<PostgreSqlOutboxNotifier> logger,
         TimeProvider? timeProvider = null,
-        string channelName = "outbox_channel")
+        string channelName = "outbox_channel",
+        IOutboxWakeUpSignal? wakeUpSignal = null)
     {
         _dataSource = dataSource ?? throw new ArgumentNullException(nameof(dataSource));
         _scopeFactory = scopeFactory ?? throw new ArgumentNullException(nameof(scopeFactory));
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
         _timeProvider = timeProvider ?? TimeProvider.System;
         _channelName = channelName ?? throw new ArgumentNullException(nameof(channelName));
+        _wakeUpSignal = wakeUpSignal;
         ValidateChannelName(_channelName);
     }
 
@@ -229,6 +238,17 @@ public sealed class PostgreSqlOutboxNotifier : BackgroundService
                     // 多个 NOTIFY 只需要一次批处理（一次处理拿走所有 pending），
                     // 多余的并发请求只会竞争 DB 连接池。
                     _logger.Debug($"PostgreSQL NOTIFY received on channel '{_channelName}'");
+
+                    // P1（2026-11-26 性能轮）：注册了唤醒信号时，本通知器退化为纯信号源——
+                    // 只唤醒 OutboxProcessor 的轮询循环，由它独占「租约 → 发布 → 标记」这条
+                    // 循环。修前本服务自起第二条批处理循环，与轮询循环并发租同一张表，
+                    // 于是需要自通知、30 秒节流、gate 与在飞任务引用这一整套补丁。
+                    if (_wakeUpSignal is not null)
+                    {
+                        _wakeUpSignal.Notify();
+                        continue;
+                    }
+
                     // P3 声明（gate 零超时边界，不动行为）：WaitAsync(0) 为非阻塞 try-enter——
                     // gate 被占用时本次 NOTIFY 被丢弃，at-least-once 由三重兜底保证（finally
                     // 自通知 + PeriodicTimer + 下次外部 NOTIFY）。stoppingToken 取消时本调用

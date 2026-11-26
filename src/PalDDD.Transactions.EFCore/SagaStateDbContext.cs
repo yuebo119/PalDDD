@@ -792,15 +792,41 @@ SET t.{ids.LeasedBy} = {{0}}, t.{ids.LeasedUntil} = {{1}}, t.{ids.Version} = t.{
     /// </summary>
     public override int SaveChanges(bool acceptAllChangesOnSuccess)
     {
-        BumpVersionOnModifiedSagaStates();
-        return base.SaveChanges(acceptAllChangesOnSuccess);
+        // P2-5（2026-11-26 性能轮）：消除双次全量变更检测。ChangeTracker.Entries<T>() 按
+        // 文档会先执行一次 DetectChanges；base.SaveChanges 内部还会再扫一次——修前每次
+        // 提交都对全部被跟踪 Saga 做两遍属性快照比较（每实体约 14 个标量 + 两个集合）。
+        // 此处借「Entries 已完成唯一一次检测」的既成事实，在基础提交期间临时关闭自动检测，
+        // 结束后恢复（属性写入经 EF API 立即标记 Modified，语义与修前等价）。
+        // 可观察差异：DetectedAllChanges 事件每次提交只触发一次（原为两次）。
+        var tracker = ChangeTracker;
+        var autoDetectChanges = tracker.AutoDetectChangesEnabled;
+        try
+        {
+            BumpVersionOnModifiedSagaStates();
+            tracker.AutoDetectChangesEnabled = false;
+            return base.SaveChanges(acceptAllChangesOnSuccess);
+        }
+        finally
+        {
+            tracker.AutoDetectChangesEnabled = autoDetectChanges;
+        }
     }
 
     /// <inheritdoc cref="SaveChanges(bool)"/>
-    public override Task<int> SaveChangesAsync(bool acceptAllChangesOnSuccess, CancellationToken cancellationToken = default)
+    public override async Task<int> SaveChangesAsync(bool acceptAllChangesOnSuccess, CancellationToken cancellationToken = default)
     {
-        BumpVersionOnModifiedSagaStates();
-        return base.SaveChangesAsync(acceptAllChangesOnSuccess, cancellationToken);
+        var tracker = ChangeTracker;
+        var autoDetectChanges = tracker.AutoDetectChangesEnabled;
+        try
+        {
+            BumpVersionOnModifiedSagaStates();
+            tracker.AutoDetectChangesEnabled = false;
+            return await base.SaveChangesAsync(acceptAllChangesOnSuccess, cancellationToken).ConfigureAwait(false);
+        }
+        finally
+        {
+            tracker.AutoDetectChangesEnabled = autoDetectChanges;
+        }
     }
 
     /// <summary>提交前递增所有 Modified 状态 Saga 实体的 Version（见 <see cref="SaveChanges(bool)"/> 注释）。</summary>

@@ -190,7 +190,11 @@ public static class PostgreSqlServiceCollectionExtensions
                 sp.GetRequiredService<IServiceScopeFactory>(),
                 sp.GetRequiredService<IPalLogger<PostgreSqlOutboxNotifier>>(),
                 sp.GetService<TimeProvider>(),
-                channelName)));
+                channelName,
+                // P1（2026-11-26）：注入进程内唤醒信号（AddPalOutbox 注册）——本通知器
+                // 退化为纯信号源，不再自起第二条批处理循环。IOutboxWakeUpSignal 属
+                // PalDDD.Transactions，故以 GetService 可选解析（未注册时回退原形态）。
+                sp.GetService<PalDDD.Transactions.IOutboxWakeUpSignal>())));
 
         return services;
     }

@@ -129,12 +129,12 @@ public sealed class ProjectionProcessor<TMessage>
         }
         catch (OperationCanceledException)
         {
-            await StopLeaseHeartbeatAsync(heartbeat).ConfigureAwait(false);
+            StopLeaseHeartbeat(heartbeat);
             throw;
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            await StopLeaseHeartbeatAsync(heartbeat).ConfigureAwait(false);
+            StopLeaseHeartbeat(heartbeat);
             // v4 批 D（S5）：失败计数 + 当前 span 状态（复用既有 ProjectionFailed 计数器）
             System.Diagnostics.Activity.Current?.SetStatus(System.Diagnostics.ActivityStatusCode.Error, ex.Message);
             PalMetrics.ProjectionFailed.Add(1);
@@ -152,7 +152,7 @@ public sealed class ProjectionProcessor<TMessage>
             throw;
         }
 
-        await StopLeaseHeartbeatAsync(heartbeat).ConfigureAwait(false);
+        StopLeaseHeartbeat(heartbeat);
 
         // ITM-211 修复：handler 已成功——MarkCompletedAsync 失败不得进入 MarkFailedAsync
         // （那会把"已成功投影"降级为"可重试失败"→同一位置重放副作用）。
@@ -292,12 +292,12 @@ public sealed class ProjectionProcessor<TMessage>
         }
         catch (OperationCanceledException)
         {
-            await StopLeaseHeartbeatAsync(heartbeat).ConfigureAwait(false);
+            StopLeaseHeartbeat(heartbeat);
             throw;
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            await StopLeaseHeartbeatAsync(heartbeat).ConfigureAwait(false);
+            StopLeaseHeartbeat(heartbeat);
             var failureReason = PalDDD.Core.FailureReason.Normalize(ex.Message);
             // 组首锚点先标 Failed（它是续读位置的唯一保证），组末 Failed 仅作诊断。
             if (anchor is not null)
@@ -306,7 +306,7 @@ public sealed class ProjectionProcessor<TMessage>
             throw;
         }
 
-        await StopLeaseHeartbeatAsync(heartbeat).ConfigureAwait(false);
+        StopLeaseHeartbeat(heartbeat);
 
         // 成功：组首与组末都标 Completed。组首完成写失败时保持 Processing → 续读回到组首
         // （重放整组，at-least-once）；组末完成写失败时最多重放最后一条。
@@ -366,86 +366,54 @@ public sealed class ProjectionProcessor<TMessage>
         }
     }
 
-    /// <summary>R12 C-02：handler 期间的租约心跳（store 未实现续期能力时返回 null）。</summary>
-    private LeaseHeartbeat? StartLeaseHeartbeat(params ProjectionCheckpoint?[] checkpoints)
+    /// <summary>
+    /// R12 C-02：handler 期间的租约心跳（store 未实现续期能力时返回 null）。
+    /// </summary>
+    /// <remarks>
+    /// 2026-11-26 性能轮：改为向进程级 <see cref="ProjectionLeaseRenewalScheduler"/> 注册。
+    /// 修前每事件建 CTS + PeriodicTimer + LINQ 去重（实测 50.8 µs/条、13.9 KB/条），
+    /// 修后逐事件只付一次注册/注销。续期节奏与失败语义不变（见调度器类头）。
+    /// </remarks>
+    private IDisposable? StartLeaseHeartbeat(ProjectionCheckpoint checkpoint)
+        => StartLeaseHeartbeatCore(checkpoint, second: null);
+
+    /// <summary>批路径形态：组首锚点（可空）+ 组末检查点。</summary>
+    private IDisposable? StartLeaseHeartbeat(ProjectionCheckpoint? anchor, ProjectionCheckpoint checkpoint)
+        => StartLeaseHeartbeatCore(anchor, checkpoint);
+
+    private IDisposable? StartLeaseHeartbeatCore(ProjectionCheckpoint? first, ProjectionCheckpoint? second)
     {
         if (_checkpointStore is not IProjectionLeaseRenewalStore renewal)
             return null;
 
-        var distinct = checkpoints
-            .OfType<ProjectionCheckpoint>()
-            .DistinctBy(static checkpoint => (checkpoint.ProjectionName, checkpoint.SourceName, checkpoint.Position))
-            .ToArray();
-        if (distinct.Length == 0)
-            return null;
+        // 去重前提：批路径的组首/组末可能是同一位置（单元素批），此时只登记一条。
+        ProjectionCheckpoint[] checkpoints;
+        if (first is null)
+        {
+            if (second is null)
+                return null;
+            checkpoints = [second];
+        }
+        else if (second is null
+            || (string.Equals(first.ProjectionName, second.ProjectionName, StringComparison.Ordinal)
+                && string.Equals(first.SourceName, second.SourceName, StringComparison.Ordinal)
+                && string.Equals(first.Position, second.Position, StringComparison.Ordinal)))
+        {
+            checkpoints = [first];
+        }
+        else
+        {
+            checkpoints = [first, second];
+        }
 
-        var cts = new CancellationTokenSource();
-        var task = RunLeaseHeartbeatAsync(renewal, distinct, cts.Token);
-        return new LeaseHeartbeat(cts, task);
+        return ProjectionLeaseRenewalScheduler.Register(
+            renewal,
+            checkpoints,
+            _processingTimeout,
+            _handler.ProjectionName,
+            _logger is null ? null : m => _logger.Warning(m),
+            _timeProvider);
     }
 
-    private async Task RunLeaseHeartbeatAsync(
-        IProjectionLeaseRenewalStore store,
-        ProjectionCheckpoint[] checkpoints,
-        CancellationToken ct)
-    {
-        // 租约的 1/3 作为心跳周期：任一时刻至少还有 2/3 租约余量，容忍一次调度抖动。
-        var intervalTicks = Math.Max(_processingTimeout.Ticks / 3, TimeSpan.TicksPerMillisecond * 50);
-        using var timer = new PeriodicTimer(TimeSpan.FromTicks(intervalTicks), _timeProvider);
-        try
-        {
-            while (await timer.WaitForNextTickAsync(ct).ConfigureAwait(false))
-            {
-                foreach (var checkpoint in checkpoints)
-                {
-                    var renewed = await store.RenewLeaseAsync(
-                        checkpoint,
-                        _timeProvider.GetUtcNow(),
-                        _processingTimeout,
-                        CancellationToken.None).ConfigureAwait(false);
-                    if (!renewed)
-                    {
-                        _logger?.Warning(
-                            $"Projection '{_handler.ProjectionName}' lease renewal failed for position {checkpoint.Position}; "
-                            + "another worker may take over and project concurrently.");
-                        return;
-                    }
-                }
-            }
-        }
-        catch (OperationCanceledException)
-        {
-            // 正常停止（handler 完成/取消）
-        }
-    }
-
-    private async Task StopLeaseHeartbeatAsync(LeaseHeartbeat? heartbeat)
-    {
-        if (heartbeat is null)
-            return;
-
-        await heartbeat.Cts.CancelAsync().ConfigureAwait(false);
-        try
-        {
-            await heartbeat.Task.ConfigureAwait(false);
-        }
-        catch (OperationCanceledException)
-        {
-            // 正常停止
-        }
-        catch (Exception ex)
-        {
-            // R13 F13：心跳故障（连接闪断/超时）不得覆盖 handler 的结果——handler 已成功
-            // 时旧实现会把整组判失败、检查点不标 Completed，调用方重放整组（重复副作用）。
-            // 续租失败只降低租约保障，租约仍由 LeaseDuration 兜底过期。
-            _logger?.Warning(
-                $"Projection '{_handler.ProjectionName}' lease heartbeat failed; handler result is authoritative: {ex.Message}");
-        }
-        finally
-        {
-            heartbeat.Cts.Dispose();
-        }
-    }
-
-    private sealed record LeaseHeartbeat(CancellationTokenSource Cts, Task Task);
+    private static void StopLeaseHeartbeat(IDisposable? heartbeat) => heartbeat?.Dispose();
 }
