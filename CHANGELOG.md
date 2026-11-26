@@ -42,7 +42,9 @@
 
 - **若干热路径去开销**：RabbitMQ raw 发布传入零拷贝 body owner（省一次整载荷拷贝）；事件处理器非泛型桥接直接转发 handler 的 `ValueTask`（异步路径少一层状态机）；Kafka offset 水正确认走顺序快路径（顺序确认不再进出有序集合）。〔内部〕
 
-- **PalORM 升级到 7.0.0**：PalORM 五个包由 6.9.0 升级到 7.0.0（跨主版本；NuGet 上可安装的最新版，上游 7.1.0 尚未发布）。7.0.0 的三条破坏性行为变更对本仓均未触及——本仓只经 `DataSession` 的 `ScalarAsync` / `ExecuteAsync` / `QueryAsync` 与参数化语句访问数据库，不构造 QueryBuilder 链，因此「Select 配 ToPageAsync 抛异常」「UPDATE 拒绝 Select/WithCache/AsSplitQuery」两处收紧无调用面；第三条（PG 批分页连接故障后自愈）是行为改善，无需适配。其余为内部修复（元数据缓存原子化、熔断写读序、共享连接所有权、首行读同步分流、存储过程同步分支判死）。验证：编译 0 警告、PalORM 面板 144 通过 0 失败、AOT 样本实跑通过。〔内部〕
+- **PalORM 升级到 7.1.0**：升级后请注意——PalORM 五个包由 7.0.0 升到 7.1.0。7.1.0 把 SQLite 自增主键的默认 DDL 由 `INTEGER PRIMARY KEY AUTOINCREMENT` 改为 `INTEGER PRIMARY KEY`（顺序插入实测快 43%）；对「物理删除最大行且对外暴露 Id 或按 Id 做 keyset 分页」的表，主键值可能被复用。本仓收件箱表符合该条件（Retention 会物理删除、消息 Id 经公共 API 暴露、按 Id 排序查询），已显式开启 `PreventIdReuse` 保留原 DDL 语义，行为不变。事件日志表为只追加、无物理删除，保持新默认。其余变更（MySQL 批命令与预编译互斥修复、物化容量自适应收缩）为内部改善。验证：全量 2148 项 0 失败、AOT 样本实跑通过。〔内部〕
+
+- **PalORM 升级到 7.0.0**：PalORM 五个包由 6.9.0 升级到 7.0.0（跨主版本；当时是可安装的最新版）。7.0.0 的三条破坏性行为变更对本仓均未触及——本仓只经 `DataSession` 的 `ScalarAsync` / `ExecuteAsync` / `QueryAsync` 与参数化语句访问数据库，不构造 QueryBuilder 链，因此「Select 配 ToPageAsync 抛异常」「UPDATE 拒绝 Select/WithCache/AsSplitQuery」两处收紧无调用面；第三条（PG 批分页连接故障后自愈）是行为改善，无需适配。其余为内部修复（元数据缓存原子化、熔断写读序、共享连接所有权、首行读同步分流、存储过程同步分支判死）。验证：编译 0 警告、PalORM 面板 144 通过 0 失败、AOT 样本实跑通过。〔内部〕
 
 ### 变更要点（前置批次）
 

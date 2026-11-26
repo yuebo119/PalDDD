@@ -132,7 +132,21 @@
        无需适配。其余为内部修复（元数据缓存原子化、熔断写读序、共享连接所有权、首行读同步
        分流、存储过程同步叶子判死、诊断版本头勘正），无公共 API 签名变更，编译 + 全量面板
        （PalORM 144/144）实证。适配面=文档三处版本声明（release.md 依赖表 / aot.md /
-       palorm-adapter.md）。 -->
+       palorm-adapter.md）。
+       2026-11-26 PalORM 二次升级：7.0.0 → 7.1.0（用户令「升级到 7.1.0」，flatcontainer
+       五包均已发布）。首次升级时 NuGet http-cache 滞后误报 NU1102（flatcontainer 已见
+       7.1.0 而 restore 只认到 7.0.0），执行 nuget locals http-cache 清理命令后还原即绿。
+       7.1.0 唯一破坏面：SQLite 自增主键默认不再生成 AUTOINCREMENT（顺序插入快 43%），
+       但「会物理删最大行且对外暴露 Id 或按 Id 做 keyset 分页」的表须显式
+       `[Key(PreventIdReuse = true)]`。ilspycmd 反编译 PalORM.Core 7.1.0 确认该属性存在且
+       默认 false。逐表判定：①inbox_messages——Retention 按 processed_at 物理删行、
+       InboxMessage.Id 经公共 API 暴露、GetByStatusAsync 按 id 排序，三项全中，故
+       InboxMessageRow.Id 显式 PreventIdReuse=true（保留旧 DDL 与 ID 语义，与 Dapper/EF 共表兼容）；
+       ②events（EventLogRow / EventLogBinaryRow 的 global_position）——生产代码零物理删除
+       （全仓 `DELETE FROM events` 仅命中测试临时表），属 append-only，按上游指南保持默认。
+       其余变更（MySQL 批命令文本尾随空格修复预编译互斥 / 物化容量自适应收缩 / 会话形态
+       文档）为内部改善，无 API 面——本仓 MySQL 栈不用 DbBatch 直调，编译 + 2148 项测试
+       全绿 + AOT 样本实跑 PASSED 实证。适配面=文档三处版本声明 + InboxMessageRow 注记。 -->
   <PropertyGroup>
     <ManagePackageVersionsCentrally>true</ManagePackageVersionsCentrally>
     <CentralPackageTransitivePinningEnabled>true</CentralPackageTransitivePinningEnabled>
@@ -192,13 +206,15 @@
          7.0.0（2026-11-26 升位，跨主版本）：三条破坏面（Select+ToPageAsync 抛错 / UPDATE 拒绝
          Select 与 WithCache 与 AsSplitQuery / PG 批分页连接故障自愈）经 grep 与读码核查
          对本仓零触及（本仓不构造 QueryBuilder 链，PalORM 调用面只用 Session 的
-         ScalarAsync/ExecuteAsync/QueryAsync 与 FormattableString 参数化语句），详见文件头
-         2026-11-26 条目与 CHANGELOG -->
-    <PackageVersion Include="PalORM.Core" Version="7.0.0" />
-    <PackageVersion Include="PalORM.SourceGen" Version="7.0.0" />
-    <PackageVersion Include="PalORM.Sqlite" Version="7.0.0" />
-    <PackageVersion Include="PalORM.PostgreSql" Version="7.0.0" />
-    <PackageVersion Include="PalORM.MySql" Version="7.0.0" />
+         ScalarAsync/ExecuteAsync/QueryAsync 与 FormattableString 参数化语句）；
+         7.1.0（2026-11-26 二次升位）：SQLite 自增主键默认去 AUTOINCREMENT 的破坏面经逐表
+         判定——inbox_messages 三项全中故 InboxMessageRow.Id 显式 PreventIdReuse=true，
+         events 表 append-only 保持默认；其余为内部改善无 API 面，详见文件头 7.1.0 条目 -->
+    <PackageVersion Include="PalORM.Core" Version="7.1.0" />
+    <PackageVersion Include="PalORM.SourceGen" Version="7.1.0" />
+    <PackageVersion Include="PalORM.Sqlite" Version="7.1.0" />
+    <PackageVersion Include="PalORM.PostgreSql" Version="7.1.0" />
+    <PackageVersion Include="PalORM.MySql" Version="7.1.0" />
     <!-- MemoryPack 二进制序列化（AOT 兼容） -->
     <PackageVersion Include="MemoryPack" Version="1.22.0" />
     <!-- Dapper.FluentMap 已移除 — 改用 Dapper.DefaultTypeMap.MatchNamesWithUnderscores -->

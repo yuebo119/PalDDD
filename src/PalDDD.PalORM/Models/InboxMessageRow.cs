@@ -8,7 +8,7 @@ namespace PalDDD.PalORM.Models;
 /// <para>
 /// <b>设计决策</b>：
 /// <list type="bullet">
-/// <item>主键：Id 为 long 自增（DB 生成）—— PalORM 自增回填自动写入此属性（Row DTO 用 set，领域类型 InboxMessage.Id 保持 init）。</item>
+/// <item>主键：Id 为 long 自增（DB 生成）—— PalORM 自增回填自动写入此属性（Row DTO 用 set，领域类型 InboxMessage.Id 保持 init）。<c>PreventIdReuse = true</c> 保留 SQLite <c>AUTOINCREMENT</c>（PalORM 7.1.0 起默认为 false），因为本表会被 Retention 按 processed_at 物理删除且 Id 经 <see cref="InboxMessage.Id"/> 对外暴露，ROWID 复用会让旧 Id 指向新消息。</item>
 /// <item>枚举存储：统一 int（与 Outbox/Saga 一致）。</item>
 /// <item>乐观锁：<see cref="Attempts"/> 标 <see cref="ConcurrencyCheckAttribute"/>（int 自增令牌，每次 UPDATE 自增）。PalORM [ConcurrencyCheck] 仅支持 int/long 自增，不支持 DateTimeOffset 时间戳。<see cref="ProcessingStartedAt"/> 用于僵尸 Processing 检测，非乐观锁。</item>
 /// <item>唯一约束：(consumer_name, message_id) —— 靠建表 DDL 的 UNIQUE INDEX 保证，与 PalORM 实体注册无关。</item>
@@ -19,8 +19,17 @@ namespace PalDDD.PalORM.Models;
 [Table("inbox_messages")]
 public sealed partial class InboxMessageRow
 {
-    /// <summary>自增主键（DB 生成，PalORM 自动回填）。</summary>
-    [Key]
+    /// <summary>
+    /// 自增主键（DB 生成，PalORM 自动回填）。
+    /// </summary>
+    /// <remarks>
+    /// PalORM 7.1.0 起 SQLite 的 <c>[Key]</c> 默认不生成 <c>AUTOINCREMENT</c>（顺序插入快 43%），
+    /// 但本表符合上游升级指南列出的两个条件：① Retention 会按 processed_at 物理删除行
+    /// （<c>RetentionSql.InboxDelete*</c>，可能删到当前最大 Id）；② Id 经 <see cref="InboxMessage.Id"/>
+    /// 暴露给调用方，且 <c>GetByStatusAsync</c> 按 id 排序返回。ROWID 复用会让已交付的旧 Id
+    /// 指向新消息，故显式 <c>PreventIdReuse = true</c> 保留旧 DDL 语义（与 Dapper/EFCore 共用表兼容）。
+    /// </remarks>
+    [Key(PreventIdReuse = true)]
     [Column("id")]
     public long Id { get; set; }
 
