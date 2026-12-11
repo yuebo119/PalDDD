@@ -67,9 +67,10 @@ public static class MySqlPalOrmExtensions
     /// （只预热不设下限会被空闲修剪清空，上游 XML 明示）。
     /// </param>
     /// <param name="useSessionPool">
-    /// 是否用 PalORM 6.6.0 的 <c>IDataSessionFactory&lt;TProvider&gt;</c> 会话池承载 Scoped
+    /// 是否用 <c>IDataSessionFactory&lt;TProvider&gt;</c> 会话池承载 Scoped
     /// DataSession（默认 false，保持每作用域 <c>CreateAsync</c> 新建）。true 时注册单例
-    /// <c>DataSessionFactory&lt;TProvider&gt;</c>，Scoped 解析经 <c>RentAsync</c> 租出、作用域
+    /// <c>DataSessionPool&lt;TProvider&gt;</c>（PalORM 7.2.0 起池实现该接口，原
+    /// <c>DataSessionFactory&lt;TProvider&gt;</c> 已删除），Scoped 解析经 <c>RentAsync</c> 租出、作用域
     /// 释放时归还；归还复位瞬态配置（WithTenant/WithRetry 等），复用槽/读连接跨租期保留。
     /// 池化工厂仅实现 IAsyncDisposable，宿主应使用 DisposeAsync 释放根容器。
     /// </param>
@@ -108,7 +109,7 @@ public static class MySqlPalOrmExtensions
         if (useSessionPool)
         {
             services.TryAddSingleton<IDataSessionFactory<MySqlProvider>>(
-                _ => new DataSessionFactory<MySqlProvider>(resolvedOptions));
+                _ => DataSessionPool<MySqlProvider>.Create(resolvedOptions));
             services.AddScoped(sp => ApplyResilience(
                 sp.GetRequiredService<IDataSessionFactory<MySqlProvider>>()
                     .RentAsync(default).AsTask().GetAwaiter().GetResult()));

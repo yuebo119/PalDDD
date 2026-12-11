@@ -1,11 +1,11 @@
 {
   "sdk": {
-    "version": "11.0.100",
+    "version": "11.0.101",
     "rollForward": "latestMajor",
     "allowPrerelease": true
   },
   "test": {
     "runner": "Microsoft.Testing.Platform"
   },
-  "_comment": "ITM-060/ITM-806：SDK 锁定 .NET 11 GA 11.0.100（2026-11-22 GA 轮扶正，ITM-806 预案第 1 步执行；此前 rc.2 钉扎自 2026-10-17，rc 阶段包对旧 SDK 兼容由构建+面板+AOT 双样本实证）。包线 2026-11-22 已随 GA 稳定版 11.0.0（31 处中央钉扎全批同移）；NU5104 抑制已移除（Directory.Build.props，GA 后打包面零预览依赖）。rollForward=latestMajor + allowPrerelease 保持（月度 patch 跟随策略不变）。"
+  "_comment": "ITM-060/ITM-806：SDK 锁定 .NET 11 GA 11.0.101（2026-12-11 月度 patch 升位，本机已装；release metadata latest-sdk 同为 11.0.101，2026-12-08 发布；此前 GA 首版钉扎 11.0.100 于 2026-11-22 扶正，rc.2 钉扎自 2026-10-17）。包线同轮升至 11.0.1（31 处中央钉扎全批同移）；NU5104 抑制已移除（Directory.Build.props，GA 后打包面零预览依赖）。rollForward=latestMajor + allowPrerelease 保持（月度 patch 跟随策略不变）。"
 }

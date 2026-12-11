@@ -628,8 +628,10 @@ var probes = new List<Probe>
         }),
     // 负向对照：防正向探针因「门禁对任何输入都失败」而变绿。夹具两处细节：
     // ① 空 slnx 换成合法空解决方案——否则 `dotnet list` 还原失败，门禁恒红；
-    // ② 包取 Dapper 2.1.89（本仓声明依赖，restore 后必在本机 NuGet 缓存）并带显式版本
-    //    ——这样判定集非空、nuspec 可离线取证（MIT），门禁才真跑通到判定结束。
+    // ② 包取 Dapper 的**当前中央钉扎版本**（动态读 Directory.Packages.props）并带显式
+    //    版本——判定集非空、nuspec 可离线取证（restore 后必在缓存），门禁才真跑通到
+    //    判定结束。2026-12-11 修正：原写死 2.1.89，Dapper 升 2.1.100 后该版本既非声明
+    //    面也不在清空后的缓存里，负向对照被 fail-closed 拒（夹具随依赖升级自行失配）。
     new(
         Name: "license-policy 放行白名单许可（负向对照）",
         Gate: "license-policy",
@@ -637,10 +639,11 @@ var probes = new List<Probe>
         MustContainInStdout: "全部通过",
         Setup: dir =>
         {
+            var dapperVersion = ReadPinnedVersion(root, "Dapper");
             File.WriteAllText(Path.Combine(dir, "PalDDD.slnx"), "<Solution></Solution>\n");
             Directory.CreateDirectory(Path.Combine(dir, "lib"));
             File.WriteAllText(Path.Combine(dir, "lib", "Lib.csproj"),
-                "<Project>\n  <ItemGroup>\n    <PackageReference Include=\"Dapper\" Version=\"2.1.89\" />\n  </ItemGroup>\n</Project>\n");
+                "<Project>\n  <ItemGroup>\n    <PackageReference Include=\"Dapper\" Version=\"" + dapperVersion + "\" />\n  </ItemGroup>\n</Project>\n");
             return ["PalDDD.slnx", "lib/Lib.csproj"];
         }),
     // ── count-audit 隔离探针（2026-09-25 增，2026-09-25 文档清扫实证「计数静默漂移
@@ -1391,6 +1394,19 @@ static string FindRepoRoot()
     Console.Error.WriteLine("错误：未定位到仓库根（无 PalDDD.slnx）——请在仓库内执行");
     Environment.Exit(2);
     return ""; // 不可达
+}
+
+// 读取真实仓库的中央钉扎版本（探针夹具专用）：夹具若写死版本，依赖一升级就失配
+// ——2026-12-11 实证：Dapper 升 2.1.100 且缓存清空后，写死的 2.1.89 nuspec 不存在，
+// license-policy 负向对照被 fail-closed 拒，矩阵假红。前提：调用前本仓已 restore
+// （gate-audit 的常规运行前提）。
+static string ReadPinnedVersion(string repoRoot, string packageId)
+{
+    var propsPath = Path.Combine(repoRoot, "Directory.Packages.props");
+    var text = File.ReadAllText(propsPath);
+    var m = Regex.Match(text, "<PackageVersion Include=\"" + Regex.Escape(packageId) + "\" Version=\"([^\"]+)\"");
+    if (!m.Success) throw new InvalidOperationException($"Directory.Packages.props 未声明包 {packageId}");
+    return m.Groups[1].Value;
 }
 
 // ══════════════ 自测（判定逻辑单元验证，不跑探针）══════════════

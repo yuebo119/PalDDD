@@ -4,7 +4,7 @@
 //
 // 💡 2026-11-23 性能轮（审计在册候选 #3 收口）：PG 跨进程唤醒此前只存在于 Dapper 栈
 //   ｜（PostgreSqlOutboxNotifier 手写 WaitAsync + 重连退避）；PalORM 栈缺同能力，
-//   ｜ Outbox 端到端延迟受 PeriodicTimer 轮询周期钳制。本服务用 PalORM 6.9.0 的
+//   ｜ Outbox 端到端延迟受 PeriodicTimer 轮询周期钳制。本服务用 PalORM 7.5.0 的
 //   ｜ PgNotificationListener（30s 心跳保活 + 线性递增全量抖动重连，上限 30s——A5 设计）
 //   ｜ 承载监听循环，NOTIFY 到达即触发 OutboxBatchProcessor（复用既有批处理与
 //   ｜ SemaphoreSlim 背压语义），消除轮询延迟。
@@ -98,6 +98,10 @@ public sealed class PalOrmPostgreSqlOutboxNotifier(
         // 订阅者异常被上游隔离（不会终止重连循环），此处仍 catch-log 防未观察异常。
         var listener = new PgNotificationListener(connectionString, channelName);
         listener.OnNotification += OnNotificationReceived;
+        // 2026-12-11 升 7.5.0（D08）：重连成功可见性——上游新增 Reconnected 事件（重连窗口内
+        // 恢复 LISTEN 时触发），与 OnError 配对：前者证明临时断线已自愈，后者证明通路终止。
+        // 此前只有终止可见，静默重连成功不留痕迹，排障时无法区分「未发生断线」与「断线已恢复」。
+        listener.Reconnected += OnListenerReconnected;
         // 2026-11-24 修复（R15 审计发现 1）：监听死亡可观测接线。上游断线重连有次数上限
         //（反编译实证 _maxReconnectAttempts=5），耗尽后 RunAsync 终止、RaiseError 走
         // LogListenerTerminated(Logger ?? NullLogger)——本组件此前三通道全空（Logger 属性
@@ -116,12 +120,17 @@ public sealed class PalOrmPostgreSqlOutboxNotifier(
         // 可重入态（对齐上游「StopAsync 之后可再次启动」契约）。
         try
         {
+            // 7.5.0（D08）起上游 StartAsync(ct) 的 ct 只约束启动等待（首连与 LISTEN 完成），
+            // 不再管理监听生命周期；停止由 StopAsync/DisposeAsync 显式控制。本仓原语义即
+            // 「宿主启动 token 只影响启动阶段」，行为不变，且不再有「ct 终止致监听永久停止
+            // 且不自愈」的旧隐患。
             await listener.StartAsync(cancellationToken).ConfigureAwait(false);
         }
         catch
         {
             listener.OnNotification -= OnNotificationReceived;
             listener.OnError -= OnListenerTerminated;
+            listener.Reconnected -= OnListenerReconnected;
             await listener.DisposeAsync().ConfigureAwait(false);
             shutdownCts.Dispose();
             throw;
@@ -138,6 +147,12 @@ public sealed class PalOrmPostgreSqlOutboxNotifier(
     // 打断上游的事件分发循环。
     private void OnListenerTerminated(object? sender, PgNotificationErrorEventArgs e)
         => logger.Error(e.Exception, $"PalORM PostgreSQL LISTEN terminated (non-transient failure or reconnect attempts exhausted); NOTIFY delivery is down, Outbox falls back to polling, channel '{channelName}': {e.Exception.Message}");
+
+    // 2026-12-11 升 7.5.0（D08）：重连成功回调——上游重连（线性递增 + 全量抖动，上限 5 次）
+    // 在窗口内恢复 LISTEN 时触发；关停路径不触发。只记日志不重抛：事件在后台任务上触发，
+    // 异常会打断上游的事件分发循环。
+    private void OnListenerReconnected(object? sender, EventArgs e)
+        => logger.Information($"PalORM PostgreSQL LISTEN reconnected on channel '{channelName}'; NOTIFY delivery restored");
 
     private void OnNotificationReceived(object? sender, PgNotificationEventArgs e)
     {
@@ -231,6 +246,7 @@ public sealed class PalOrmPostgreSqlOutboxNotifier(
         {
             _listener.OnNotification -= OnNotificationReceived;
             _listener.OnError -= OnListenerTerminated;
+            _listener.Reconnected -= OnListenerReconnected;
             await _listener.StopAsync().ConfigureAwait(false);
         }
 

@@ -80,9 +80,10 @@ public static class SqlitePalOrmExtensions
     /// SQLite 无池：上游契约为空操作，传值无害（保持三方言对称）。
     /// </param>
     /// <param name="useSessionPool">
-    /// 是否用 PalORM 6.6.0 的 <c>IDataSessionFactory&lt;TProvider&gt;</c> 会话池承载 Scoped
+    /// 是否用 <c>IDataSessionFactory&lt;TProvider&gt;</c> 会话池承载 Scoped
     /// DataSession（默认 false，保持每作用域 <c>CreateAsync</c> 新建）。true 时注册单例
-    /// <c>DataSessionFactory&lt;TProvider&gt;</c>，Scoped 解析经 <c>RentAsync</c> 租出、作用域
+    /// <c>DataSessionPool&lt;TProvider&gt;</c>（PalORM 7.2.0 起池实现该接口，原
+    /// <c>DataSessionFactory&lt;TProvider&gt;</c> 已删除），Scoped 解析经 <c>RentAsync</c> 租出、作用域
     /// 释放时归还；归还复位瞬态配置（WithTenant/WithRetry 等），复用槽/读连接跨租期保留。
     /// ⚠️ SQLite <c>Data Source=:memory:</c> 的内存库生命周期随池化会话延长（同一连接跨请求
     /// 复用），依赖每请求独立内存库的场景保持 false。池化工厂仅实现 IAsyncDisposable，
@@ -125,10 +126,11 @@ public static class SqlitePalOrmExtensions
 
         if (useSessionPool)
         {
-            // PalORM 6.6.0 会话池：复用槽/读连接/构造税跨请求保留；空闲上限默认 16，
+            // PalORM 会话池：复用槽/读连接/构造税跨请求保留；空闲上限默认 16，
             // 超出部分归还时真实释放（不放大物理连接占用）。TryAdd 保留用户自定义工厂。
+            // 2026-12-11 升 7.5.0：DataSessionFactory<T> 已删，池自 7.2.0 起实现接口，直接注册池。
             services.TryAddSingleton<IDataSessionFactory<SqliteProvider>>(
-                _ => new DataSessionFactory<SqliteProvider>(resolvedOptions));
+                _ => DataSessionPool<SqliteProvider>.Create(resolvedOptions));
             services.AddScoped(sp => ApplyResilience(
                 sp.GetRequiredService<IDataSessionFactory<SqliteProvider>>()
                     .RentAsync(default).AsTask().GetAwaiter().GetResult()));

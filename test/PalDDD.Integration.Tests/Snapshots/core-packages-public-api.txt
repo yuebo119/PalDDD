@@ -1105,7 +1105,7 @@ struct PalDDD.Messaging.MessagePublishContext
   property System.Collections.Generic.IReadOnlyDictionary<System.String, System.String> ExtraHeaders [init]
   property System.String TraceParent [init]
   property System.String TraceState [init]
-  method System.Void Deconstruct(System.Nullable`1[[ByteAether.Ulid.Ulid, ByteAether.Ulid, Version=1.0.0.0, Culture=neutral, PublicKeyToken=null]]& CorrelationId, System.Nullable`1[[ByteAether.Ulid.Ulid, ByteAether.Ulid, Version=1.0.0.0, Culture=neutral, PublicKeyToken=null]]& CausationId, System.String& TraceParent, System.String& TraceState)
+  method System.Void Deconstruct(System.Nullable`1[[ByteAether.Ulid.Ulid, ByteAether.Ulid, Version=1.4.3.0, Culture=neutral, PublicKeyToken=null]]& CorrelationId, System.Nullable`1[[ByteAether.Ulid.Ulid, ByteAether.Ulid, Version=1.4.3.0, Culture=neutral, PublicKeyToken=null]]& CausationId, System.String& TraceParent, System.String& TraceState)
   method System.Boolean Equals(PalDDD.Messaging.MessagePublishContext other)
   method System.Boolean Equals(System.Object obj)
   method System.Int32 GetHashCode()
@@ -1511,7 +1511,7 @@ struct PalDDD.Projections.ReplayAuditMetadata
   property System.String Reason [init]
   property System.String TraceParent [init]
   property System.String TraceState [init]
-  method System.Void Deconstruct(System.String& ActorId, System.String& Reason, System.Nullable`1[[ByteAether.Ulid.Ulid, ByteAether.Ulid, Version=1.0.0.0, Culture=neutral, PublicKeyToken=null]]& CorrelationId, System.Nullable`1[[ByteAether.Ulid.Ulid, ByteAether.Ulid, Version=1.0.0.0, Culture=neutral, PublicKeyToken=null]]& CausationId, System.String& TraceParent, System.String& TraceState)
+  method System.Void Deconstruct(System.String& ActorId, System.String& Reason, System.Nullable`1[[ByteAether.Ulid.Ulid, ByteAether.Ulid, Version=1.4.3.0, Culture=neutral, PublicKeyToken=null]]& CorrelationId, System.Nullable`1[[ByteAether.Ulid.Ulid, ByteAether.Ulid, Version=1.4.3.0, Culture=neutral, PublicKeyToken=null]]& CausationId, System.String& TraceParent, System.String& TraceState)
   method System.Boolean Equals(PalDDD.Projections.ReplayAuditMetadata other)
   method System.Boolean Equals(System.Object obj)
   method System.Int32 GetHashCode()
