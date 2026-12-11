@@ -126,7 +126,7 @@ PalORM 栈补齐 PG 跨进程唤醒（此前仅 Dapper 栈有）：NOTIFY 到达
 `OutboxProcessor` 的轮询循环（经 `AddPalOutbox()` 注册的 `IOutboxWakeUpSignal`），由其执行
 `OutboxBatchProcessor.ProcessBatchAsync`——消除轮询周期延迟，且「租约 → 发布 → 标记」始终
 只有一条循环在跑；默认 PeriodicTimer 轮询保留作兜底。未注册唤醒信号时（未调用
-`AddPalOutbox()`）回退为通知器自己跑一批的原形态。监听载体是 PalORM 7.5.0 的
+`AddPalOutbox()`）回退为通知器自己跑一批的原形态。监听载体是 PalORM 7.6.0 的
 `PgNotificationListener`（30s 心跳保活 + 线性递增全量抖动重连；重连成功经 `Reconnected`
 事件记 Information 日志、重连耗尽经 `OnError` 记 Error——两条路径均可观测），通道契约与 Dapper 版
 `PostgreSqlOutboxNotifier` 完全一致（`outbox_channel` + 过渡表触发器，DDL 见其头注释）——

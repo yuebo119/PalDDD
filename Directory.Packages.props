@@ -170,7 +170,12 @@
        GitHub Actions 两项升位（codeql-action v4.39.4 → v4.39.6 / softprops/action-gh-release
        v3.0.4 → v3.0.5，均 40 位 commit SHA 经 annotated tag 解引用核验）；SDK 11.0.101 为
        channel 最新（release metadata latest-sdk 实证，2026-12-08 发布）且本机已装，
-       global.json 同轮升钉扎 11.0.100 → 11.0.101；CI setup-dotnet 按 global.json 安装。 -->
+       global.json 同轮升钉扎 11.0.100 → 11.0.101；CI setup-dotnet 按 global.json 安装。
+       PalORM ×5 随后二次升位 7.5.0 → 7.6.0（同日上游发布，flatcontainer 五包实证）：
+       唯一实质变更为迁移锁（DbOptions.EnableMigrationLock 默认开启 + MigrationLockTimeout
+       默认 30 秒），仅作用于 MigrateAsync/MigrateWithResultAsync 的 DDL 段与迁移后漂移
+       检测——本仓迁移 API 零调用，运行时零触及；IDbProvider 新扩展点均有默认实现、
+       DbOptions 新属性有默认值，第三方 Provider 与本仓适配层均无需改动。 -->
   <PropertyGroup>
     <ManagePackageVersionsCentrally>true</ManagePackageVersionsCentrally>
     <CentralPackageTransitivePinningEnabled>true</CentralPackageTransitivePinningEnabled>
@@ -233,12 +238,17 @@
          ScalarAsync/ExecuteAsync/QueryAsync 与 FormattableString 参数化语句）；
          7.1.0（2026-11-26 二次升位）：SQLite 自增主键默认去 AUTOINCREMENT 的破坏面经逐表
          判定——inbox_messages 三项全中故 InboxMessageRow.Id 显式 PreventIdReuse=true，
-         events 表 append-only 保持默认；其余为内部改善无 API 面，详见文件头 7.1.0 条目 -->
-    <PackageVersion Include="PalORM.Core" Version="7.5.0" />
-    <PackageVersion Include="PalORM.SourceGen" Version="7.5.0" />
-    <PackageVersion Include="PalORM.Sqlite" Version="7.5.0" />
-    <PackageVersion Include="PalORM.PostgreSql" Version="7.5.0" />
-    <PackageVersion Include="PalORM.MySql" Version="7.5.0" />
+         events 表 append-only 保持默认；其余为内部改善无 API 面，详见文件头 7.1.0 条目；
+         7.5.0（2026-12-11）：DataSessionFactory 删除改 DataSessionPool.Create、StartAsync(ct)
+         语义与 Reconnected 事件见文件头 2026-12-11 条目；7.6.0（同日二次升位）：迁移锁
+         默认开启，仅作用于 MigrateAsync/MigrateWithResultAsync 的 DDL 段——本仓迁移 API
+         零调用（grep 零命中），DbOptions 新属性有默认值、IDbProvider 新扩展点有默认实现，
+         编译 + 面板 + AOT 实证零适配面 -->
+    <PackageVersion Include="PalORM.Core" Version="7.6.0" />
+    <PackageVersion Include="PalORM.SourceGen" Version="7.6.0" />
+    <PackageVersion Include="PalORM.Sqlite" Version="7.6.0" />
+    <PackageVersion Include="PalORM.PostgreSql" Version="7.6.0" />
+    <PackageVersion Include="PalORM.MySql" Version="7.6.0" />
     <!-- MemoryPack 二进制序列化（AOT 兼容） -->
     <PackageVersion Include="MemoryPack" Version="1.22.0" />
     <!-- Dapper.FluentMap 已移除 — 改用 Dapper.DefaultTypeMap.MatchNamesWithUnderscores -->
