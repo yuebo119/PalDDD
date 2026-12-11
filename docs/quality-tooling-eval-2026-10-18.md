@@ -64,7 +64,7 @@ Top 规则：
 
 ## 四、Semgrep
 
-- 安装：`uv tool install semgrep --python 3.12`，版本 1.181.0（本机 Python 3.14 不适合，uv 拉隔离 3.12）。
+- 安装：`uv tool install semgrep --python 3.12`（评估时点 1.181.0；当前版本以 `ci/requirements-semgrep.txt` 为准；当时本机 Python 3.14 不适合，uv 拉隔离 3.12）。
 - 扫描：`semgrep scan --config p/csharp --config p/security-audit src`。
 - 结果：**6 条 findings，全部为同一规则 `csharp-sqli`，逐条核实全部为误报**。
 

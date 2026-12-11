@@ -108,7 +108,8 @@ services.AddPalOrmSqlite(connectionString);
 #### 4.1.1 会话池（PalORM 6.6.0 `IDataSessionFactory`，可选）
 
 `AddPalOrm{Sqlite,PostgreSql,MySql}` 尾参 `useSessionPool: true` 时注册单例
-`IDataSessionFactory<TProvider>`（默认实现 `DataSessionFactory<TProvider>`），Scoped
+`IDataSessionFactory<TProvider>`（默认实现 `DataSessionPool<TProvider>`，经
+`DataSessionPool<TProvider>.Create(options)` 构造；PalORM 7.2.0 起 `DataSessionFactory<TProvider>` 已删除），Scoped
 `DataSession<TProvider>` 改由 `RentAsync` 租出、作用域释放时归还。归还复位瞬态配置
 （`WithTenant` / `IgnoreFilters` / `WithRetry` / `WithCircuitBreaker` / `AddInterceptor` 的租期内覆写），
 复用槽、读连接与构造税跨租期保留；空闲上限 16，超出部分归还时真实释放，不放大物理连接占用。

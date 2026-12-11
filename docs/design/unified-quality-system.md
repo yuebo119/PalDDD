@@ -2,7 +2,7 @@
 
 > **日期**：2026-08-20 ｜ **状态**：定稿，待启动 Phase 0 ｜ **基线**：702597a（dev）
 > **来源与权威性**：本方案融合三份独立来源并经三轮对抗论证与一轮实证核验收敛——
-> ① `docs/review/ai-system-optimization-plan-2026-08-20.md`（本仓账本数据驱动，[事实] 级）
+> ① `.ai/review/history/reports/ai-system-optimization-plan-2026-08-20.md`（本仓账本数据驱动，[事实] 级；原 `docs/review/` 位置已于 2026-09-02 随 80 个历史轮次报告归档至 .ai 仓）
 > ② `research/ai-code-quality/SYNTHESIS.md`（37 篇文献综合，载荷引证已于 2026-08-20 核验通过）
 > ③ `docs/design/cybernetics-quality-system.md`（工程控制论，L3 理论，**已收编进本文，其裁决点 1/2/3 关闭、裁决点 4 保留**）
 > 本文档为唯一权威版本；①③转为已收编状态，②定位为证据档案。挑战本文的有效攻击面：本仓账本数据失实、强推论出现反例、执行触发失败信号。
