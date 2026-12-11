@@ -434,7 +434,10 @@ public sealed class ProjectionTests
         var processing = processor.ProcessAsync(
             new OrderPlaced(Guid.NewGuid()), context, cancellationToken).AsTask();
         await started.Task.WaitAsync(TimeSpan.FromSeconds(5), cancellationToken);
-        await Task.Delay(TimeSpan.FromMilliseconds(1200), cancellationToken);
+        // 2026-12-11：等待窗口 1200→1500ms。全量面板 16 项目并行时调度抖动实测
+        // 超 200ms 余量（单项目面板 3/3 绿、全量间歇红）；旧缺陷（无心跳续租）在
+        // 任何 >1s 的等待下仍必红，检出能力不变。
+        await Task.Delay(TimeSpan.FromMilliseconds(1500), cancellationToken);
 
         var takeover = await store.TryStartAsync(
             handler.ProjectionName,

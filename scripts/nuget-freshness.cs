@@ -110,15 +110,25 @@ if (opts.Verify)
     Console.WriteLine("PASS build 0 错误。");
 }
 
+// 包查询失败 → fail-closed 返回 2（不把「取不到数据」当「已最新」）。SDK 单独
+// 处理：其版本不决定「依赖是否最新」，查询失败只降级为 WARN，不翻转退出码。
+var packageErrors = deps.Count(d => d.Error is not null && d.Kind != "sdk");
+
 // --today：今日上架**且项目未跟上**（最新版高于当前）才告警；项目已含的
 // 今日上架项不算待办（2026-12-11 首跑实证：升级完成后再跑 --today 不应报红）。
 if (opts.TodayOnly)
 {
     var pending = deps.Count(d => d.PublishedToday
         && CompareVersions(d.LatestStable ?? d.LatestAny ?? d.Current, d.Current) > 0);
+    if (packageErrors > 0) return 2;
     return pending > 0 ? 1 : 0;
 }
 
+// --upgrade 走到这里说明写入 + restore（+ 可选 verify）全部成功——升级完成即
+// 终态，返回 0（2026-12-11 首测实证：旧逻辑仍按升级前清单返回 1，会让 CI 误判）。
+if (opts.Upgrade) return packageErrors > 0 ? 2 : 0;
+
+if (packageErrors > 0) return 2;
 return actionable.Count > 0 ? 1 : 0;
 
 // ══════════════════════ 采集 ══════════════════════
@@ -205,11 +215,8 @@ static async Task ResolveLatestAsync(List<Dep> deps, Options opts)
             if (d.Kind == "sdk")
             {
                 var latest = await FetchLatestSdkAsync(http, d.Current);
-                if (latest is not null)
-                {
-                    d.LatestStable = latest;
-                    d.LatestAny = latest;
-                }
+                d.LatestStable = latest;
+                d.LatestAny = latest;
                 return;
             }
             var (stable, any, err) = await FetchVersionsAsync(http, d.Id);
@@ -255,18 +262,33 @@ static async Task<(string? Stable, string? Any, string? Error)> FetchVersionsAsy
             all.Count > 0 ? all.Max(VersionComparer.Instance) : null, null);
 }
 
-static async Task<string?> FetchLatestSdkAsync(HttpClient http, string current)
+// SDK 通道查询：releases-index 经代理偶发超时（2026-12-11 首测实证 30s 超时），
+// 重试一次；仍失败则抛出由外层记录为 Error（打印为 WARN，不翻转退出码）。
+static async Task<string> FetchLatestSdkAsync(HttpClient http, string current)
 {
-    var r = await http.GetAsync(new Uri("https://builds.dotnet.microsoft.com/dotnet/release-metadata/releases-index.json"));
-    if (!r.IsSuccessStatusCode) return null;
-    using var doc = JsonDocument.Parse(await r.Content.ReadAsStringAsync());
-    var channel = current.Split('.')[0] + ".0";
-    foreach (var c in doc.RootElement.GetProperty("releases-index").EnumerateArray())
+    Exception? last = null;
+    for (var attempt = 0; attempt < 2; attempt++)
     {
-        if (c.GetProperty("channel-version").GetString() == channel)
-            return c.GetProperty("latest-sdk").GetString();
+        try
+        {
+            var r = await http.GetAsync(new Uri("https://builds.dotnet.microsoft.com/dotnet/release-metadata/releases-index.json"));
+            if (!r.IsSuccessStatusCode) throw new HttpRequestException($"HTTP {(int)r.StatusCode}");
+            using var doc = JsonDocument.Parse(await r.Content.ReadAsStringAsync());
+            var channel = current.Split('.')[0] + ".0";
+            foreach (var c in doc.RootElement.GetProperty("releases-index").EnumerateArray())
+            {
+                if (c.GetProperty("channel-version").GetString() == channel)
+                    return c.GetProperty("latest-sdk").GetString()!;
+            }
+            throw new InvalidOperationException($"releases-index 无 channel {channel}");
+        }
+        catch (Exception ex)
+        {
+            last = ex;
+            if (attempt == 0) await Task.Delay(1000);
+        }
     }
-    return null;
+    throw last!;
 }
 
 // ══════════════════════ 上架时刻（今日判定）══════════════════════
@@ -441,7 +463,9 @@ static void ApplyUpgrades(List<Dep> deps, List<Dep> actionable)
 
 static HttpClient CreateHttp()
 {
-    var http = new HttpClient { Timeout = TimeSpan.FromSeconds(30) };
+    // 45s：flatcontainer 响应通常在百毫秒级；45s 主要留给 releases-index 经代理的
+    // 慢路径（30s 实测会超时，见 FetchLatestSdkAsync 注释）。
+    var http = new HttpClient { Timeout = TimeSpan.FromSeconds(45) };
     http.DefaultRequestHeaders.UserAgent.ParseAdd("PalDDD-nuget-freshness/1.0");
     return http;
 }

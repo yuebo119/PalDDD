@@ -35,6 +35,10 @@ namespace PalDDD.Projections;
 internal static class ProjectionLeaseRenewalScheduler
 {
     /// <summary>空表时的休眠间隔——无在飞租约时不产生任何 Store 调用。</summary>
+    /// <remarks>Register 通过 <see cref="Wake"/> 即时唤醒睡眠中的循环，故空闲可低频；
+    /// 2026-12-11 根因实证：无唤醒时，循环按其他大 timeout 条目算出长 delay（最长
+    /// 续期节奏量级）入睡，新注册的短租约在睡眠期间得不到首次续期，1s 租约在
+    /// 1.5s 检查点被抢（全量面板稳定复现，诊断显示只有 register 无 renew/scan）。</remarks>
     private static readonly TimeSpan IdleDelay = TimeSpan.FromSeconds(1);
 
     /// <summary>扫描间隔下限——防止极短租约把循环变成忙转。</summary>
@@ -42,8 +46,11 @@ internal static class ProjectionLeaseRenewalScheduler
 
     private static readonly Lock Gate = new();
     private static readonly List<Entry> Entries = [];
+
+    /// <summary>新注册唤醒信号——睡眠中的扫描循环收到后立即重算扫描间隔。</summary>
+    private static readonly ManualResetEventSlim Wake = new(initialState: false);
     private static CancellationTokenSource? s_cts;
-    private static Task? s_loop;
+    private static Thread? s_thread;
 
     /// <summary>
     /// 注册一批检查点的在飞租约；返回的句柄<see cref="IDisposable.Dispose"/>即停止续期。
@@ -86,23 +93,38 @@ internal static class ProjectionLeaseRenewalScheduler
             EnsureLoopLocked();
         }
 
+        // 唤醒睡眠中的循环，使其按新条目的续期节奏重算扫描间隔（锁外调用）。
+        Wake.Set();
+
         return new Registration(entry);
     }
 
     private static void EnsureLoopLocked()
     {
-        if (s_loop is not null)
+        if (s_thread is not null)
             return;
 
         s_cts = new CancellationTokenSource();
         var token = s_cts.Token;
-        s_loop = Task.Run(() => LoopAsync(token), CancellationToken.None);
+        // 2026-12-11 修复：改专用后台线程（原 Task.Run + Task.Delay）。全量面板实证
+        // 线程池饥饿（16 项目并行 + 测试基建的同步阻塞连接）时 Task.Delay 续体被推迟
+        // 数秒，扫描循环停摆、无一次续期（诊断实证：只有 register、无 renew）。
+        // InMemory 续期同步完成，在专用线程上即可闭环；线程名便于诊断转储识别。
+        s_thread = new Thread(() => Loop(token))
+        {
+            IsBackground = true,
+            Name = "PalDDD-ProjectionLeaseRenewal",
+        };
+        s_thread.Start();
     }
 
-    private static async Task LoopAsync(CancellationToken ct)
+    private static void Loop(CancellationToken ct)
     {
         while (!ct.IsCancellationRequested)
         {
+            // 先清信号再扫描：Register 在扫描后、Wait 前 Set 时，Wait 会立即返回。
+            Wake.Reset();
+
             Entry[] snapshot;
             TimeSpan delay;
             lock (Gate)
@@ -120,11 +142,12 @@ internal static class ProjectionLeaseRenewalScheduler
             }
 
             if (snapshot.Length > 0)
-                await RenewDueAsync(snapshot, ct).ConfigureAwait(false);
+                RenewDueAsync(snapshot, ct);
 
             try
             {
-                await Task.Delay(delay, ct).ConfigureAwait(false);
+                // 专用线程上阻塞等待：不占线程池；新注册唤醒或取消时立即返回。
+                Wake.Wait((int)Math.Ceiling(delay.TotalMilliseconds), ct);
             }
             catch (OperationCanceledException)
             {
@@ -150,7 +173,13 @@ internal static class ProjectionLeaseRenewalScheduler
         return candidate < MinScanDelay ? MinScanDelay : candidate;
     }
 
-    private static async Task RenewDueAsync(Entry[] snapshot, CancellationToken ct)
+    // 2026-12-11 修复：续期解耦。原实现逐条串行 await，并行化后仍用 WhenAll 等全部
+    // 条目完成——同一进程内任一慢 store（DB 往返、SQLite 锁等待）都会把扫描循环卡住，
+    // 本进程其他投影的短租约在等它的窗口里过期被抢（全量面板实证：心跳用例单跑绿、
+    // 并行间歇红）。现在循环只做「检查 + 启动」：到期且无在飞续期的条目 fire-and-forget
+    // 启动，循环按自身节奏继续。Renewing 标志防同一周期重复启动；RenewEntryAsync 内
+    // 全量 try/catch，无未观察异常。告警与停止语义不变。
+    private static void RenewDueAsync(Entry[] snapshot, CancellationToken ct)
     {
         for (var i = 0; i < snapshot.Length; i++)
         {
@@ -165,38 +194,54 @@ internal static class ProjectionLeaseRenewalScheduler
             if (now - entry.LastRenewedAt < entry.RenewAfter)
                 continue;
 
-            try
-            {
-                var checkpoints = entry.Checkpoints;
-                for (var c = 0; c < checkpoints.Length; c++)
-                {
-                    var renewed = await entry.Store.RenewLeaseAsync(
-                        checkpoints[c], now, entry.Timeout, CancellationToken.None).ConfigureAwait(false);
-                    if (!renewed)
-                    {
-                        Warn(entry,
-                            $"Projection '{entry.ProjectionName}' lease renewal failed for position {checkpoints[c].Position}; "
-                            + "another worker may take over and project concurrently.");
-                        Volatile.Write(ref entry.Stopped, 1);
-                        break;
-                    }
-                }
+            // 已有在飞续期（慢 store 未返回）→ 本轮跳过，不重复启动、也不等待。
+            if (Interlocked.CompareExchange(ref entry.Renewing, 1, 0) != 0)
+                continue;
 
-                entry.LastRenewedAt = now;
-            }
-            catch (Exception ex) when (ex is not OperationCanceledException)
+            // 乐观占位：本轮立即推进 LastRenewedAt，成功后 RenewEntryAsync 会再精确覆盖。
+            entry.LastRenewedAt = now;
+            _ = RenewEntryAsync(entry);
+        }
+    }
+
+    private static async Task RenewEntryAsync(Entry entry)
+    {
+        var now = entry.Clock.GetUtcNow();
+        try
+        {
+            var checkpoints = entry.Checkpoints;
+            for (var c = 0; c < checkpoints.Length; c++)
             {
-                // R13 F13：续期故障不得覆盖 handler 结果——记一次后停止该条续期，
-                // 租约由 LeaseDuration 兜底（与修前 StopLeaseHeartbeatAsync 的告警同义）。
-                Warn(entry,
-                    $"Projection '{entry.ProjectionName}' lease heartbeat failed; handler result is authoritative: {ex.Message}");
-                Volatile.Write(ref entry.Stopped, 1);
+                var renewed = await entry.Store.RenewLeaseAsync(
+                    checkpoints[c], now, entry.Timeout, CancellationToken.None).ConfigureAwait(false);
+                if (!renewed)
+                {
+                    Warn(entry,
+                        $"Projection '{entry.ProjectionName}' lease renewal failed for position {checkpoints[c].Position}; "
+                        + "another worker may take over and project concurrently.");
+                    Volatile.Write(ref entry.Stopped, 1);
+                    return;
+                }
             }
-            catch (OperationCanceledException)
-            {
-                // 调度循环关停：不记录（进程退出路径）。
-                return;
-            }
+
+            entry.LastRenewedAt = now;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            // R13 F13：续期故障不得覆盖 handler 结果——记一次后停止该条续期，
+            // 租约由 LeaseDuration 兜底（与修前 StopLeaseHeartbeatAsync 的告警同义）。
+            Warn(entry,
+                $"Projection '{entry.ProjectionName}' lease heartbeat failed; handler result is authoritative: {ex.Message}");
+            Volatile.Write(ref entry.Stopped, 1);
+        }
+        catch (OperationCanceledException)
+        {
+            // 调度循环关停：不记录（进程退出路径）。
+        }
+        finally
+        {
+            // 无论成功/失败/关停都释放在飞标志，下一周期可再次启动（失败条目已置 Stopped）。
+            Volatile.Write(ref entry.Renewing, 0);
         }
     }
 
@@ -244,6 +289,10 @@ internal static class ProjectionLeaseRenewalScheduler
 
         /// <summary>0 = 活跃；非 0 = 续期失败已停止（Volatile 读写）。</summary>
         public int Stopped;
+
+        /// <summary>续期在飞标志（Interlocked）：0 = 空闲；1 = 已有续期启动且未返回，
+        /// 防止慢 store 期间同一周期重复启动。</summary>
+        public int Renewing;
     }
 
     private sealed class Registration(Entry entry) : IDisposable

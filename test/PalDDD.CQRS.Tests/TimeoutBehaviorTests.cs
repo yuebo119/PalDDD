@@ -130,7 +130,10 @@ public sealed class TimeoutBehaviorTests
         var elapsed = System.Diagnostics.Stopwatch.GetElapsedTime(startedAt);
 
         await Assert.That(ex).IsNotNull();
-        await Assert.That(elapsed).IsLessThanOrEqualTo(timeout + TimeSpan.FromMilliseconds(50));
+        // 2026-12-11：上界余量 50→250ms（界 300ms）。全量面板并行调度抖动实测
+        // 181~195ms 误红；v3 旧形态（管道等 abandoned 收尾）实测 505ms 仍在界外，
+        // 检出能力不变。
+        await Assert.That(elapsed).IsLessThanOrEqualTo(timeout + TimeSpan.FromMilliseconds(250));
 
         abandoned.TrySetResult();
     }
