@@ -50,6 +50,8 @@
 | 15 | `sql-comment-guard` | `src/**.cs` 有改动 | SQL 字符串内嵌 `--` 注释自噬扫描（扫全树 267 文件，不只暂存集）：普通/逐字/插值/多行 raw 字面量内 `--` 后跟空白，或同字面量含 SQL 关键字即拦截；`a--b` 形态记 WARN 不阻断（零误伤方向）。实证：v72 勘正注释写进单行 SQL，`--` 吞掉 `AND locked_until` 致租约 fencing 丢失（P3→P1）。上线首跑抓出 3 处存量（2 处 DDL 列注释 + 1 处 raw string 尾行决策说明），已全部移出 SQL 字面量（2026-11-25 增） |
 
 > **TOOL 类脚本**（不进门禁表，按需人工运行）：`scripts/review-coverage-report.cs` 沉寂面报告——差分评审对长期未变更文件结构性失明（审计实证：28 处门禁存量假绿全部集中在 MIG-012 后未动的文件），发布 tag 前/大迁移收尾后运行，对 Top 沉寂文件定向抽查（见 `docs/release.md` §4.1 步骤 5.6）。
+>
+> `scripts/nuget-freshness.cs` 依赖核新一站式工具（2026-12-11 增，PalORM 7.6.0 当日漏报实证立法）：盘点 → `--today` 今日上架（nupkg Last-Modified 判据，覆盖「查询之后才上架」的窗口）→ `--upgrade` 升级写入（major/预发布/`--ignore` 策略挡板）→ `--verify` 编译验证；`--selftest` 22 例。建议每次核新任务开始与提交前各跑一次，或由 Cron 每日跑 `--today`。
 
 ### CI（`.github/workflows/ci.yml`）
 
