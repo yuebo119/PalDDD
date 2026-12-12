@@ -261,10 +261,20 @@ public sealed class OutboxBatchProcessor
                         msg.CausationId,
                         msg.TraceParent,
                         msg.TraceState);
+                    // T1-15（2026-12-12 审计）：发布受 PublishTimeout 约束——超时即发布失败
+                    //（走下方 catch 的退避/ReleaseForRetry），租约不被慢 broker 拖到过期。
                     if (raw)
-                        await _broker.PublishRawAsync(msg.Payload, descriptor, msg.Id, publishContext, ct).ConfigureAwait(false);
+                    {
+                        await AwaitPublishAsync(
+                            _broker.PublishRawAsync(msg.Payload, descriptor, msg.Id, publishContext, ct),
+                            options, ct).ConfigureAwait(false);
+                    }
                     else
-                        await _broker.PublishAsync(@event!, descriptor, msg.Id, publishContext, ct).ConfigureAwait(false);
+                    {
+                        await AwaitPublishAsync(
+                            _broker.PublishAsync(@event!, descriptor, msg.Id, publishContext, ct),
+                            options, ct).ConfigureAwait(false);
+                    }
                     if (batchMark is null)
                     {
                         await _store.MarkProcessedAsync(msg, now, ct).ConfigureAwait(false);
@@ -612,6 +622,9 @@ public sealed class OutboxBatchProcessor
                     publishTask = publishValueTask.IsCompletedSuccessfully
                         ? Task.CompletedTask
                         : publishValueTask.AsTask();
+                    // T1-15：窗口路径同款发布超时（超时任务走统一的 HandleOutcomeAsync 失败分支）。
+                    if (options.PublishTimeout is { } publishTimeout && !publishTask.IsCompleted)
+                        publishTask = publishTask.WaitAsync(publishTimeout);
                 }
                 catch (Exception ex) when (ex is not OperationCanceledException)
                 {
@@ -719,6 +732,20 @@ public sealed class OutboxBatchProcessor
             pending.Clear();
             return -1;
         }
+    }
+
+    /// <summary>T1-15：按 <see cref="OutboxOptions.PublishTimeout"/> 约束单条发布（null = 原样等待）。</summary>
+    private static async ValueTask AwaitPublishAsync(
+        ValueTask publishing, OutboxOptions options, CancellationToken ct)
+    {
+        if (options.PublishTimeout is not { } timeout)
+        {
+            await publishing.ConfigureAwait(false);
+            return;
+        }
+
+        var task = publishing.AsTask();
+        await (task.IsCompleted ? task : task.WaitAsync(timeout, ct)).ConfigureAwait(false);
     }
 
     /// <summary>分区处理计数（C1 并行聚合单元——class 使 lock 聚合合法；量级 4 int）。</summary>

@@ -1964,6 +1964,7 @@ class PalDDD.Transactions.OutboxOptions
   property System.Int32 MaxRetryCount
   property System.TimeSpan MaxRetryDelay
   property System.TimeSpan PollInterval
+  property System.Nullable<System.TimeSpan> PublishTimeout
   property PalDDD.Transactions.IRetryBackoffPolicy RetryBackoffPolicy
 class PalDDD.Transactions.OutboxProcessor
   ctor(Microsoft.Extensions.DependencyInjection.IServiceScopeFactory scopeFactory, Microsoft.Extensions.Options.IOptionsMonitor<PalDDD.Transactions.OutboxOptions> options, PalDDD.Core.Logging.IPalLogger<PalDDD.Transactions.OutboxProcessor> logger, System.Nullable<System.TimeSpan> pollInterval, System.TimeProvider timeProvider, PalDDD.Transactions.IOutboxWakeUpSignal wakeUpSignal)

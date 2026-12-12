@@ -40,6 +40,14 @@ public sealed class OutboxOptions
     public TimeSpan LeaseDuration { get; set; } = TimeSpan.FromMinutes(2);
 
     /// <summary>
+    /// T1-15（2026-12-12 审计）单条发布超时：发布调用超过该时长即视为发布失败
+    ///（走退避 ReleaseForRetry），慢 broker 不再把租约拖到过期被重租（重复投递）。
+    /// null（默认）= 不设超时（保持既有行为）。设置时必须大于 Zero 且小于
+    /// <see cref="LeaseDuration"/>（启动期校验）。
+    /// </summary>
+    public TimeSpan? PublishTimeout { get; set; }
+
+    /// <summary>
     /// 投递模式（2026-10-19 性能实施轮）。<see cref="OutboxDeliveryMode.Auto"/> 在 broker
     /// 声明支持并发发布且 store 实现 <see cref="IBatchMarkOutboxStore"/> 时，自动启用
     /// 至少 16 路发布窗口，并把标记阈值提升到与 BatchSize 对齐（上限 400 行），

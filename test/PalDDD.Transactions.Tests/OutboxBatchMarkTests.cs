@@ -271,6 +271,57 @@ public sealed class OutboxBatchMarkProcessorTests
         await Assert.That(store.ProcessedOrder[0]).IsEqualTo(store.LeaseOrder[1]);
     }
 
+    /// <summary>
+    /// T1-15（2026-12-12 审计）：发布超过 PublishTimeout 视为发布失败——慢 broker 不再把
+    /// 租约拖到过期重租；MaxRetryCount=1 时该消息落入死信。
+    /// </summary>
+    [Test]
+    public async Task PublishTimeout_SlowBroker_TreatedAsFailureAndDead()
+    {
+        var builder = new MessageCatalogBuilder();
+        builder.Add<BatchMarkMessage>(BatchMarkJsonContext.Default.BatchMarkMessage, "test.batchmark.v1");
+        var catalog = builder.Build();
+        var serializer = new NonNullSerializer();
+        var store = new RecordingBatchStore(1);
+        var broker = new SlowBroker(serializer, catalog);
+        var processor = new OutboxBatchProcessor(
+            store, broker, serializer, catalog,
+            new FixedOptionsMonitor<OutboxOptions>(new OutboxOptions
+            {
+                BatchSize = 1,
+                DeliveryMode = OutboxDeliveryMode.Serial,
+                MaxRetryCount = 1,
+                PublishTimeout = TimeSpan.FromMilliseconds(50),
+                RetryBackoffPolicy = new FixedBackoffPolicy(TimeSpan.Zero),
+            }),
+            NullPalLogger<OutboxBatchProcessor>.Instance);
+
+        await processor.ProcessBatchAsync(CancellationToken.None);
+
+        await Assert.That(store.DeadOrder.Count).IsEqualTo(1)
+            .Because("发布超时必须按失败处理并走死信（修前无限等待发布、租约到期被重租）");
+    }
+
+    /// <summary>永不完成的 broker（发布挂起，模拟慢 broker）。</summary>
+    private sealed class SlowBroker(IMessageSerializer serializer, IMessageCatalog catalog)
+        : MessageBrokerBase(serializer, catalog)
+    {
+        private readonly TaskCompletionSource _never = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public override ValueTask PublishAsync(
+            object message, MessageDescriptor msgDescriptor, PalUlid messageId,
+            MessagePublishContext context, CancellationToken ct = default)
+            => new(_never.Task);
+
+        public override ValueTask<IAsyncDisposable> SubscribeAsync<TMessage>(
+            Func<TMessage, CancellationToken, ValueTask> handler, CancellationToken ct = default)
+            => throw new NotSupportedException();
+
+        public override ValueTask<IAsyncDisposable> SubscribeAsync<TMessage>(
+            Func<TMessage, MessageConsumeContext?, CancellationToken, ValueTask> handler, CancellationToken ct = default)
+            => throw new NotSupportedException();
+    }
+
     private sealed class NullBroker(int failAtIndex, IMessageSerializer serializer, IMessageCatalog catalog, Action? onPublish = null)
         : MessageBrokerBase(serializer, catalog)
     {

@@ -58,6 +58,11 @@ public static class ServiceCollectionExtensions
             // 同步放大。10_000 上界按 100ms 级 DB 往返的合理吞吐天花板校准（可按需调整）
             .Validate(static options => options.BatchSize <= 10_000, "Outbox batch size must not exceed 10000 (single-tick full-table sweep guard).")
             .Validate(static options => options.LeaseDuration > TimeSpan.Zero, "Outbox lease duration must be greater than zero.")
+            // T1-15（2026-12-12 审计）：发布超时必须为正且小于租约时长——超时兜底的意义
+            // 就是让发布失败先于租约到期发生（否则租约被慢 broker 拖到过期重租）。
+            .Validate(static options => options.PublishTimeout is null
+                || (options.PublishTimeout > TimeSpan.Zero && options.PublishTimeout < options.LeaseDuration),
+                "Outbox PublishTimeout must be positive and less than LeaseDuration when set.")
             .Validate(static options => options.PollInterval > TimeSpan.Zero, "Outbox poll interval must be greater than zero.")
             .Validate(static options => options.MaxRetryCount > 0, "Outbox max retry count must be greater than zero.")
             .Validate(static options => options.MaxRetryDelay > TimeSpan.Zero, "Outbox max retry delay must be greater than zero.")

@@ -54,6 +54,8 @@
 
 - **SQLite 时间写入归一 UTC**：Dapper 的 `DateTimeOffset` 参数写入口统一转 UTC（`+00:00` 文本），非零偏移入参不再产生混合偏移文本导致字符串比较与时间序错位；读路径兼容旧格式。PalORM Outbox 的 `processed_at`/`next_attempt_at` 写入口同归一。〔内部〕
 
+- **Outbox 发布超时**：`OutboxOptions.PublishTimeout`（默认 null = 不超时）——单条发布超过该时长视为发布失败并走退避/死信，慢 broker 不再把租约拖到过期被重租（重复投递）。串行与窗口两条发布路径同款约束；启动期校验要求为正且小于 `LeaseDuration`。〔内部〕
+
 - **超时行为的 Scoped 依赖启动期校验**：`AddPalTimeoutBehavior` 新增可选参数 `scopedHandlerDependencies`（默认 false 保持既有行为）——调用方声明 handler 依赖 Scoped 服务（DbContext/仓储）时注册期直接抛 `InvalidOperationException`：超时只放弃等待，请求 scope 在超时返回后释放而 handler 可能仍在后台运行。要超时预算的 Scoped handler 须自行管理 scope 或改用调用点 `WaitAsync(timeout)`。〔内部〕
 
 - **EF Outbox 拦截器支持池化 DbContext**：拦截器改为单例注册（无实例状态，暂存状态在按上下文键控的静态弱表），store 解析改为 `SavingChanges` 上下文优先——`AddDbContextPool` + `UsePalOutboxInterceptor(sp)` 在 `ValidateScopes=true`（ASP.NET Core Development 默认）下不再抛「Cannot resolve scoped service from root provider」。〔内部〕
