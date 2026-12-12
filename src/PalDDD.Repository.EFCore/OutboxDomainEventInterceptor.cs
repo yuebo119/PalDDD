@@ -95,9 +95,17 @@ public sealed class OutboxDomainEventInterceptor : SaveChangesInterceptor
             serializer ?? throw new ArgumentNullException(nameof(serializer)));
     }
 
-    /// <summary>目标 outbox store——显式注入优先，否则按作用域延迟解析。</summary>
-    private Transactions.IPalOutboxStore OutboxStore
+    /// <summary>
+    /// 目标 outbox store——显式注入优先，其次**当前 DbContext 本身**（业务上下文即 store，
+    /// 文档要求的形态），最后按作用域延迟解析。
+    /// T1-12（2026-12-12 审计）：新增 context 优先分支——拦截器改为单例注册后（池化
+    /// DbContext 兼容），不能再依赖「从构造注入的 provider 解析 Scoped store」（root
+    /// provider 解析 Scoped 在 ValidateScopes 下直接抛错）；SavingChanges 的上下文参数
+    /// 即正确 store，且天然按请求隔离。
+    /// </summary>
+    private Transactions.IPalOutboxStore ResolveOutboxStore(Microsoft.EntityFrameworkCore.DbContext? context)
         => _outboxStore
+           ?? (context as Transactions.IPalOutboxStore)
            ?? _services?.GetRequiredService<Transactions.IPalOutboxStore>()
            ?? throw new InvalidOperationException("Outbox store is not configured for OutboxDomainEventInterceptor.");
 
@@ -188,7 +196,7 @@ public sealed class OutboxDomainEventInterceptor : SaveChangesInterceptor
         // 往返级线程阻塞）；EF store（延迟写族）走逐条异步路径（v4.0 ③：跟踪添加同步完成）。
         // 同步钩子 SavingChanges 无异步可用，两类 store 均走 WriteEventsToOutbox 的
         // 单点阻塞桥（v4.0 ③ 文档化形态）
-        if (state.Events.Count > 0 && OutboxStore is Transactions.IImmediateWriteOutboxStore immediate)
+        if (state.Events.Count > 0 && ResolveOutboxStore(eventData.Context) is Transactions.IImmediateWriteOutboxStore immediate)
             await WriteEventsToOutboxImmediateAsync(eventData.Context, state, immediate, cancellationToken).ConfigureAwait(false);
         else if (state.Events.Count > 0)
             await WriteEventsToOutboxAsync(eventData.Context, state).ConfigureAwait(false);
@@ -346,7 +354,7 @@ public sealed class OutboxDomainEventInterceptor : SaveChangesInterceptor
             // 2026-10-19 性能实施轮（ADR-026 同步钩子文档化阻塞桥）：同步 SaveChanges 对
             // 立即写 store 也走一次批量调用（原逐事件阻塞桥在远程库上 k 个事件 = k 次往返）。
             // EF store 的 AddMessageAsync 是跟踪添加（同步完成），走下方逐条路径。
-            if (OutboxStore is Transactions.IImmediateWriteOutboxStore immediate)
+            if (ResolveOutboxStore(context) is Transactions.IImmediateWriteOutboxStore immediate)
             {
                 var messages = new List<Transactions.OutboxMessage>(state.Events.Count);
                 foreach (var evt in state.Events)
@@ -366,7 +374,7 @@ public sealed class OutboxDomainEventInterceptor : SaveChangesInterceptor
                 //（ASP.NET Core/控制台）安全；classic sync-context 宿主请改用 SaveChangesAsync
                 //（迁移指引见 CHANGELOG）。EF store 的 AddMessageAsync 为跟踪添加（同步完成），
                 // 桥实际零阻塞；立即写 store（Dapper/PalORM）真异步——桥为文档化阻塞点
-                OutboxStore.AddMessageAsync(msg).AsTask().GetAwaiter().GetResult();
+                ResolveOutboxStore(context).AddMessageAsync(msg).AsTask().GetAwaiter().GetResult();
                 state.InjectedOutboxIds.Add(msg.Id);
             }
         }
@@ -448,7 +456,7 @@ public sealed class OutboxDomainEventInterceptor : SaveChangesInterceptor
             foreach (var evt in state.Events)
             {
                 var msg = BuildOutboxMessage(evt);
-                await OutboxStore.AddMessageAsync(msg).ConfigureAwait(false);
+                await ResolveOutboxStore(context).AddMessageAsync(msg).ConfigureAwait(false);
                 state.InjectedOutboxIds.Add(msg.Id);
             }
         }

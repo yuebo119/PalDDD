@@ -77,7 +77,12 @@ public static class ServiceCollectionExtensions
         });
         // F2（2026-10-21）：用工厂 + 延迟 store 解析构造拦截器——同上下文形态下
         // 构造期解析 IPalOutboxStore 会形成 DbContext options ↔ 拦截器 ↔ store 的循环。
-        services.TryAddScoped<OutboxDomainEventInterceptor>(sp => new OutboxDomainEventInterceptor(
+        // T1-12（2026-12-12 审计）：改单例注册——AddDbContextPool 的 optionsAction 在池
+        // 首次创建 context 时以 root provider 执行，解析 Scoped 拦截器在 ValidateScopes
+        // 下直接抛「Cannot resolve scoped service from root provider」。拦截器无实例状态
+        // （暂存状态在按 context 键控的 static 弱表中，唤醒信号为单例），单例安全；
+        // store 解析改为 SavingChanges 上下文优先（见 ResolveOutboxStore）。
+        services.TryAddSingleton<OutboxDomainEventInterceptor>(sp => new OutboxDomainEventInterceptor(
             sp,
             sp.GetRequiredService<IMessageSerializer>(),
             sp.GetRequiredService<IMessageCatalog>()));

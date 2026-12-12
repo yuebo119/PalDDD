@@ -468,13 +468,15 @@ public sealed class ArchitectureBoundaryTests
     /// 若误改为 Singleton，_pending 会被并发请求交叉写入，破坏事件收集语义。
     /// </summary>
     [Test]
-    public async Task OutboxDomainEventInterceptor_IsRegisteredAsScoped()
+    public async Task OutboxDomainEventInterceptor_IsRegisteredAsSingleton()
     {
         var source = ReadSource("src/PalDDD.Repository.EFCore/ServiceCollectionExtensions.cs");
 
-        // 断言使用 TryAddScoped（而非 TryAddSingleton / TryAddTransient）
-        await Assert.That(source).Contains("TryAddScoped<OutboxDomainEventInterceptor>");
-        await Assert.That(source).DoesNotContain("TryAddSingleton<OutboxDomainEventInterceptor>");
+        // T1-12（2026-12-12 审计）：生命周期由 Scoped 改为 Singleton——AddDbContextPool 的
+        // optionsAction 以 root provider 执行，Scoped 解析在 ValidateScopes 下抛错；拦截器
+        // 无实例状态（static 弱表暂存），单例安全。store 解析改为 SavingChanges 上下文优先。
+        await Assert.That(source).Contains("TryAddSingleton<OutboxDomainEventInterceptor>");
+        await Assert.That(source).DoesNotContain("TryAddScoped<OutboxDomainEventInterceptor>");
         await Assert.That(source).DoesNotContain("TryAddTransient<OutboxDomainEventInterceptor>");
     }
 
