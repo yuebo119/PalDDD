@@ -920,6 +920,7 @@ class PalDDD.Hosting.AspNetCore.DetachedStreamOptions
   property System.TimeSpan DetachGrace
   property System.Int32 MaxBufferedItems
   property System.Int32 MaxConcurrentRuns
+  property System.Nullable<System.Int32> MaxConcurrentRunsPerOwner
   property System.Int32 MaxItems
   property System.TimeSpan MaxRunDuration
   property System.Boolean RejectNewAttach
@@ -947,6 +948,12 @@ class PalDDD.Hosting.AspNetCore.StreamRunCapacityExceededException
   ctor(System.Int32 limit)
   ctor(System.String message)
   ctor(System.String message, System.Exception innerException)
+class PalDDD.Hosting.AspNetCore.StreamRunOwnerQuotaExceededException
+  ctor()
+  ctor(System.String message)
+  ctor(System.String message, System.Exception innerException)
+  ctor(System.String owner, System.Int32 limit)
+  property System.String Owner
 
 # PalDDD.Hosting.AspNetCore.OutboxHealth
 static class PalDDD.Hosting.AspNetCore.OutboxHealth.OutboxHealthServiceCollectionExtensions

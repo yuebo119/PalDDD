@@ -54,6 +54,8 @@
 
 - **SQLite 时间写入归一 UTC**：Dapper 的 `DateTimeOffset` 参数写入口统一转 UTC（`+00:00` 文本），非零偏移入参不再产生混合偏移文本导致字符串比较与时间序错位；读路径兼容旧格式。PalORM Outbox 的 `processed_at`/`next_attempt_at` 写入口同归一。〔内部〕
 
+- **Stream 单 owner 配额**：`DetachedStreamOptions.MaxConcurrentRunsPerOwner`（默认 null 不限制）——同一 owner 的运行中 run 达到配额即抛新增的 `StreamRunOwnerQuotaExceededException`，启动端点映射 503（文案区分 owner 配额与全局容量）；仅对有 owner 的 run 生效，null owner 不受限（与所有权校验语义一致）。〔内部〕
+
 - **PalORM EventLog 读主库开关**：`PalOrmEventLog` 新增 `readFromPrimary` 构造参数（默认 false 保持副本优先）——配置了 `ReadConnectionString` 的宿主可为 true 保证写后读一致（副本复制延迟下写后立即读主库可见）。一参构造保留（二进制兼容）。〔内部〕
 
 - **EF 物理结构对齐开关**：`SagaStateDbContext` 新增 `protected virtual bool UseSqlSchemaNames`（默认 false 保持既有 `SagaStates` 约定表名，存量部署零迁移）——为 true 时表/列名对齐 `docs/sql/000_schema.sql` 的 `saga_states` + snake_case 契约，与 Dapper/PalORM 栈共用同一物理结构；EF 独有列 `step_started_at`/`executed_step_keys` 已补入该 DDL，Major 再切换默认值。〔内部〕

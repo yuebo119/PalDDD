@@ -196,6 +196,13 @@ public static class DetachedStreamEndpoints
                 "Detached stream run capacity exceeded; retry later.").ConfigureAwait(false);
             return;
         }
+        catch (StreamRunOwnerQuotaExceededException)
+        {
+            // T1-19：单 owner 配额与全局容量同口径（503），文案区分受限维度便于客户端退避。
+            await WriteProblemAsync(context, StatusCodes.Status503ServiceUnavailable,
+                "Detached stream run per-owner quota exceeded; retry later.").ConfigureAwait(false);
+            return;
+        }
 
         if (!run.TryBeginAttach(context.GetLastEventId(), out var startIndex, out var gap, out var generation))
         {

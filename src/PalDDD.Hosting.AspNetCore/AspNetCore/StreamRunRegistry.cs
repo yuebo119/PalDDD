@@ -54,6 +54,14 @@ public sealed class DetachedStreamOptions
     /// <summary>并发 run 上限，超出时启动端点返回 503。默认 1,000。</summary>
     public int MaxConcurrentRuns { get; set; } = 1_000;
 
+    /// <summary>
+    /// T1-19（2026-12-12 审计）单 owner 并发 run 配额：同一 owner 的运行中 run 达到该值后
+    /// 新注册抛 <see cref="StreamRunOwnerQuotaExceededException"/>（防止单个主体占满全局容量）。
+    /// null（默认）= 不限制。仅对有 owner 的 run 生效——owner 为 null 的 run 不受限，
+    /// 与所有权校验「null 只匹配 null」的语义一致。
+    /// </summary>
+    public int? MaxConcurrentRunsPerOwner { get; set; }
+
     /// <summary>为 true 时新附着在已有活跃附着存在时返回 409（默认 false = 接管旧连接）。</summary>
     public bool RejectNewAttach { get; set; }
 
@@ -73,6 +81,8 @@ public sealed class DetachedStreamOptions
         ArgumentOutOfRangeException.ThrowIfLessThan(MaxBufferedItems, 1);
         ArgumentOutOfRangeException.ThrowIfLessThan(MaxItems, 1);
         ArgumentOutOfRangeException.ThrowIfLessThan(MaxConcurrentRuns, 1);
+        if (MaxConcurrentRunsPerOwner is { } perOwnerLimit)
+            ArgumentOutOfRangeException.ThrowIfLessThan(perOwnerLimit, 1);
         ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(DetachGrace, TimeSpan.Zero);
         ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(MaxRunDuration, TimeSpan.Zero);
         ArgumentOutOfRangeException.ThrowIfLessThan(RetentionAfterCompletion, TimeSpan.Zero);
@@ -996,6 +1006,22 @@ internal sealed class StreamRunRegistry : IDisposable
         StreamRun<TItem>? run = null;
         try
         {
+            // T1-19：单 owner 配额（注册路径低频，O(runs) 扫描可接受；超限抛专用异常，
+            // catch 归还本方法已占的全局名额）。
+            if (owner is not null && _options.MaxConcurrentRunsPerOwner is { } perOwnerLimit)
+            {
+                var ownerRuns = 0;
+                foreach (var (_, existing) in _runs)
+                {
+                    if (existing.State == StreamRunState.Running
+                        && string.Equals(existing.Owner, owner, StringComparison.Ordinal))
+                    {
+                        ownerRuns++;
+                    }
+                }
+                if (ownerRuns >= perOwnerLimit)
+                    throw new StreamRunOwnerQuotaExceededException(owner, perOwnerLimit);
+            }
             scope = _scopeFactory.CreateScope();
             var logger = scope.ServiceProvider.GetService<IPalLogger<StreamRun<TItem>>>();
             run = new StreamRun<TItem>(runId, _options, _timeProvider, scope, logger, idSelector is not null, OnRunTerminal, owner);
@@ -1247,4 +1273,34 @@ internal sealed class StreamRunRegistry : IDisposable
         }
         _runs.Clear();
     }
+}
+
+/// <summary>
+/// T1-19（2026-12-12 审计）：单 owner 并发 run 配额超限。端点层与全局容量异常同口径
+/// （启动端点返回 503）——响应体应提示按 owner 配额受限而非全局容量。
+/// </summary>
+public sealed class StreamRunOwnerQuotaExceededException : Exception
+{
+    /// <summary>创建实例。</summary>
+    public StreamRunOwnerQuotaExceededException()
+    {
+    }
+
+    /// <summary>创建实例。</summary>
+    public StreamRunOwnerQuotaExceededException(string message) : base(message)
+    {
+    }
+
+    /// <summary>创建实例。</summary>
+    public StreamRunOwnerQuotaExceededException(string message, Exception innerException) : base(message, innerException)
+    {
+    }
+
+    /// <summary>创建实例（带 owner 与配额）。</summary>
+    public StreamRunOwnerQuotaExceededException(string owner, int limit)
+        : base($"Owner '{owner}' already has {limit} running detached stream run(s); per-owner quota exceeded.")
+        => Owner = owner;
+
+    /// <summary>触发配额的主体标识。</summary>
+    public string? Owner { get; }
 }
