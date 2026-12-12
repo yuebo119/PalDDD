@@ -517,8 +517,7 @@ public class PalOrmOutboxStore<TProvider> : IPalOutboxStore, IImmediateWriteOutb
             }
         }
 
-        // 全命中才回写（部分拒绝时无法逐行定位被拒者，保守零回写——接口契约与 Dapper/EFCore/
-        // InMemory 三实现同款）
+        // 全命中才回写（部分拒绝时无法逐行定位被拒者）
         if (total == messages.Count)
         {
             foreach (var message in messages)
@@ -530,8 +529,50 @@ public class PalOrmOutboxStore<TProvider> : IPalOutboxStore, IImmediateWriteOutb
                 message.LockedBy = null;
                 message.LockedUntil = null;
             }
+            return total;
+        }
+
+        // T1-10（2026-12-12 审计）：部分命中——整批回滚（与 Dapper 栈同语义）。修前「保守
+        // 零回写」只保住内存视图，已命中行却已落库为 Processed（内存与 DB 不一致）。
+        // 守卫 status=Processed AND processed_at=本批时间戳：命中行租约列已被标记语句清空，
+        // 不能用租约 token；id 唯一 + 本批时间戳等值限定本批写入。
+        if (total > 0)
+        {
+            var rolled = await RollbackProcessedBatchAsync(messages, processedAt, ct).ConfigureAwait(false);
+            return rolled == total ? 0 : total;
         }
         return total;
+    }
+
+    /// <summary>T1-10：批量标记的整批回滚（恢复本批已命中行为 Pending；返回实际回滚行数）。</summary>
+    private async ValueTask<int> RollbackProcessedBatchAsync(
+        IReadOnlyList<OutboxMessage> messages, DateTimeOffset processedAt, CancellationToken ct)
+    {
+        var statusPending = (int)OutboxStatus.Pending;
+        var statusProcessed = (int)OutboxStatus.Processed;
+        var rolled = 0;
+        var ids = messages.Select(static m => m.Id.ToString(null, System.Globalization.CultureInfo.InvariantCulture)).ToArray();
+        for (var start = 0; start < ids.Length; start += OutboxBatchMarkChunkRows)
+        {
+            var count = Math.Min(OutboxBatchMarkChunkRows, ids.Length - start);
+            var sql = new System.Text.StringBuilder(200 + count * 30)
+                .Append("UPDATE outbox_messages SET status = {0}, processed_at = NULL WHERE id IN (");
+            var args = new List<object?>(count + 3) { statusPending };
+            for (var i = 0; i < count; i++)
+            {
+                if (i > 0) sql.Append(',');
+                sql.Append('{').Append(args.Count).Append('}');
+                args.Add(ids[start + i]);
+            }
+            sql.Append(") AND status = {").Append(args.Count).Append('}');
+            args.Add(statusProcessed);
+            sql.Append(" AND processed_at = {").Append(args.Count).Append('}');
+            args.Add(processedAt);
+            rolled += await Session.ExecuteAsync(
+                System.Runtime.CompilerServices.FormattableStringFactory.Create(sql.ToString(), args.ToArray()),
+                ct).ConfigureAwait(false);
+        }
+        return rolled;
     }
 
     /// <summary>批量标记单语句组内行数上限——SQLite 参数上限 999（每行 1 参数 + 共享 6 参数）的防御分块。</summary>

@@ -499,7 +499,7 @@ public sealed class DapperOutboxStore : IPalOutboxStore, IImmediateWriteOutboxSt
             }
         }
 
-        // 全命中才回写（部分拒绝时无法逐行定位被拒者，保守零回写——对齐接口契约）
+        // 全命中才回写（部分拒绝时无法逐行定位被拒者）
         if (total == messages.Count)
         {
             foreach (var message in messages)
@@ -511,8 +511,47 @@ public sealed class DapperOutboxStore : IPalOutboxStore, IImmediateWriteOutboxSt
                 message.LockedBy = null;
                 message.LockedUntil = null;
             }
+            return total;
+        }
+
+        // T1-10（2026-12-12 审计）：部分命中——整批回滚。修前「保守零回写」只保住内存视图，
+        // 已命中的行却已落库为 Processed：内存与 DB 不一致，调用方按非零返回值会把部分成功
+        // 当成功或对已终态行重试。现在把本批已标记行恢复为 Pending 并返回 0（整批未成功，
+        // 调用方重试整批）；回滚计数与命中数不等（行被外部重置等极端情形）时返回原计数，
+        // 内存保持 Pending，由下一轮租约重试收敛。
+        if (total > 0)
+        {
+            var rolled = await RollbackProcessedBatchAsync(c, messages, processedAt, ct).ConfigureAwait(false);
+            return rolled == total ? 0 : total;
         }
         return total;
+    }
+
+    /// <summary>T1-10：批量标记的整批回滚（恢复本批已命中行为 Pending；返回实际回滚行数）。</summary>
+    private async Task<int> RollbackProcessedBatchAsync(
+        DbConnection c, IReadOnlyList<OutboxMessage> messages, DateTimeOffset processedAt, CancellationToken ct)
+    {
+        var rolled = 0;
+        var ids = messages.Select(static m => m.Id).ToArray();
+        for (var start = 0; start < ids.Length; start += OutboxBatchMarkChunkRows)
+        {
+            var count = Math.Min(OutboxBatchMarkChunkRows, ids.Length - start);
+            var dp = new DynamicParameters();
+            dp.Add("at", ToTimeParam(processedAt));
+            var sb = new System.Text.StringBuilder(200 + count * 14)
+                .Append(SqlTemplates.OutboxMarkProcessedBatchRollback)
+                .Append('(');
+            for (var i = 0; i < count; i++)
+            {
+                if (i > 0) sb.Append(',');
+                var name = $"r{start + i}";
+                sb.Append('@').Append(name);
+                dp.Add(name, DapperAotInitializer.ToSqliteParameter(ids[start + i]));
+            }
+            sb.Append(") AND status=1 AND processed_at=@at");
+            rolled += await c.ExecuteAsync(sb.ToString(), dp, Tx).ConfigureAwait(false);
+        }
+        return rolled;
     }
 
     /// <summary>批量标记单语句组内行数上限——SQLite 参数上限 999（每行 1 参数 + 共享 4 参数）的防御分块。</summary>

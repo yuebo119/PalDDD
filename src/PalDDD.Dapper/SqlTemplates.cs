@@ -84,6 +84,15 @@ public static class SqlTemplates
         "UPDATE outbox_messages SET status=1,processed_at=@at,error=NULL,next_attempt_at=NULL,locked_by=NULL,locked_until=NULL WHERE id IN ";
 
     /// <summary>
+    /// T1-10（2026-12-12 审计）：批量标记的整批回滚——部分命中时把本批已标记行恢复为
+    /// Pending，使 DB 与本批内存视图一致（调用方按返回 0 重试整批）。守卫用
+    /// <c>status=Processed AND processed_at=@at</c>：命中行的租约列已被标记语句清空，
+    /// 不能用租约 token；id 唯一 + 本批时间戳等值已足以限定本批写入。
+    /// </summary>
+    public const string OutboxMarkProcessedBatchRollback =
+        "UPDATE outbox_messages SET status=0,processed_at=NULL WHERE id IN ";
+
+    /// <summary>
     /// 标记消息为"死信"。<br/>
     /// 💡 死信意味着消息不可恢复——需要人工介入。<br/>
     /// 三十四轮 ITM-210 token 化：同 <see cref="OutboxMarkProcessed"/> 的租约 token 守卫。<br/>
