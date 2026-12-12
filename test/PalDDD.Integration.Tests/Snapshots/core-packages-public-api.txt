@@ -1809,6 +1809,9 @@ interface PalDDD.Transactions.ISagaManager
   method System.Threading.Tasks.ValueTask ResumeAsync(ByteAether.Ulid.Ulid sagaId, TDecision decision, System.Threading.CancellationToken ct)
 interface PalDDD.Transactions.ISagaScanCursorStore<TState>
   method System.Threading.Tasks.ValueTask<System.Int32> ReleaseLeasesAsync(System.String owner, System.Collections.Generic.IReadOnlyList<TState> sagas, System.DateTimeOffset checkedAt, System.Threading.CancellationToken ct)
+interface PalDDD.Transactions.ISagaSingleLeaseStore<TState>
+  method System.Threading.Tasks.ValueTask<System.Boolean> ReleaseLeaseAsync(System.String owner, ByteAether.Ulid.Ulid sagaId, System.Threading.CancellationToken ct)
+  method System.Threading.Tasks.ValueTask<TState> TryLeaseAsync(ByteAether.Ulid.Ulid sagaId, System.String owner, System.TimeSpan leaseDuration, System.DateTimeOffset now, System.Threading.CancellationToken ct)
 interface PalDDD.Transactions.ISagaStateStore<TState>
   method System.Threading.Tasks.ValueTask<System.Collections.Generic.IReadOnlyList<TState>> GetActiveSagasAsync(System.Int32 batchSize, System.Threading.CancellationToken ct)
   method System.Threading.Tasks.ValueTask<TState> GetByIdAsync(ByteAether.Ulid.Ulid sagaId, System.Threading.CancellationToken ct)
@@ -1846,10 +1849,12 @@ class PalDDD.Transactions.InMemorySagaStateStore<TState>
   method System.Threading.Tasks.ValueTask<System.Collections.Generic.IReadOnlyList<TState>> GetByStatusAsync(PalDDD.Transactions.SagaStatus status, System.Int32 maxCount, System.Threading.CancellationToken ct)
   method System.Threading.Tasks.ValueTask<System.Collections.Generic.IReadOnlyList<TState>> LeaseActiveSagasAsync(System.String owner, System.TimeSpan leaseDuration, System.Int32 batchSize, System.Threading.CancellationToken ct)
   method System.Threading.Tasks.ValueTask<System.Collections.Generic.IReadOnlyList<TState>> LeaseDueSagasAsync(System.String owner, System.TimeSpan leaseDuration, System.Int32 batchSize, System.DateTimeOffset now, System.Threading.CancellationToken ct)
+  method System.Threading.Tasks.ValueTask<System.Boolean> ReleaseLeaseAsync(System.String owner, ByteAether.Ulid.Ulid sagaId, System.Threading.CancellationToken ct)
   method System.Threading.Tasks.ValueTask<System.Int32> ReleaseLeasesAsync(System.String owner, System.Collections.Generic.IReadOnlyList<TState> sagas, System.DateTimeOffset checkedAt, System.Threading.CancellationToken ct)
   method System.Threading.Tasks.ValueTask<System.Int32> ReleaseLeasesAsync(System.String owner, System.Collections.Generic.IReadOnlyList<TState> sagas, System.Threading.CancellationToken ct)
   method System.Threading.Tasks.ValueTask<System.Int32> SaveChangesAsync(TState state, System.Threading.CancellationToken ct)
   method System.Threading.Tasks.ValueTask<System.Collections.Generic.IReadOnlyList<System.Int32>> SaveManyAsync(System.Collections.Generic.IReadOnlyList<TState> sagas, System.Threading.CancellationToken ct)
+  method System.Threading.Tasks.ValueTask<TState> TryLeaseAsync(ByteAether.Ulid.Ulid sagaId, System.String owner, System.TimeSpan leaseDuration, System.DateTimeOffset now, System.Threading.CancellationToken ct)
 class PalDDD.Transactions.InboxBatchConsumer<TMessage>
   ctor(PalDDD.Messaging.IMessageBroker broker, Microsoft.Extensions.DependencyInjection.IServiceScopeFactory scopeFactory, Microsoft.Extensions.Options.IOptionsMonitor<PalDDD.Transactions.InboxOptions> options, System.String consumerName, PalDDD.Core.Logging.IPalLogger<PalDDD.Transactions.InboxBatchConsumer<TMessage>> logger)
   method System.Threading.Tasks.ValueTask<System.IAsyncDisposable> StartAsync(System.Func<TMessage, System.Threading.CancellationToken, System.Threading.Tasks.ValueTask> handler, System.Func<PalDDD.Messaging.ConsumedMessage<TMessage>, System.String> messageIdSelector, System.Int32 maxBatchSize, System.Nullable<System.TimeSpan> maxDelay, System.Threading.CancellationToken ct)
@@ -2001,6 +2006,18 @@ static class PalDDD.Transactions.SagaExtensions
   method System.Void WhenFanOut(PalDDD.Transactions.Saga<TState> saga, System.String state, PalDDD.Transactions.FanOutStep<TItem, TResult> step)
   method System.Void WhenInterrupt(PalDDD.Transactions.Saga<TState> saga, System.String state, PalDDD.Transactions.InterruptStep step)
   method System.Void WhenInterrupt(PalDDD.Transactions.Saga<TState> saga, System.String state, PalDDD.Transactions.InterruptStep step)
+class PalDDD.Transactions.SagaFenceLostException
+  ctor()
+  ctor(ByteAether.Ulid.Ulid sagaId, System.String owner)
+  ctor(System.String message)
+  ctor(System.String message, System.Exception innerException)
+  property ByteAether.Ulid.Ulid SagaId
+class PalDDD.Transactions.SagaLeaseUnavailableException
+  ctor()
+  ctor(ByteAether.Ulid.Ulid sagaId, System.String owner)
+  ctor(System.String message)
+  ctor(System.String message, System.Exception innerException)
+  property ByteAether.Ulid.Ulid SagaId
 class PalDDD.Transactions.SagaProcessorOptions
   ctor()
   property System.Boolean EnableDueTimeFilter
@@ -2102,6 +2119,7 @@ class PalDDD.Transactions.Saga<TState>
   property System.TimeSpan RetryDelay
   property PalDDD.Transactions.ISagaManager SagaManager
   method System.Threading.Tasks.ValueTask CompensateAsync(TState state, System.Threading.CancellationToken ct)
+  method System.Threading.Tasks.ValueTask<TState> ExecuteLeasedAsync(TState state, System.Object event, PalDDD.Transactions.ISagaStateStore<TState> store, System.String owner, System.TimeSpan leaseDuration, System.Threading.CancellationToken ct)
   method System.Collections.Generic.IReadOnlyList<PalDDD.Transactions.SagaStepDescriptor> GetRegisteredSteps()
   method System.Threading.Tasks.ValueTask<TState> HandleEventAsync(TState current, System.Object event, System.Threading.CancellationToken ct)
   method System.Boolean IsTimedOut(TState state, System.DateTimeOffset now, System.Collections.Generic.IReadOnlyList`1[[PalDDD.Transactions.SagaStep, PalDDD.Transactions, Version=5.0.0.0, Culture=neutral, PublicKeyToken=null]]& timedOutSteps)

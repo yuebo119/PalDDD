@@ -76,6 +76,103 @@ public interface ISagaStateStore<TState> where TState : SagaState
 }
 
 /// <summary>
+/// 单 Saga 定向租约能力（ADR-041，T1-02）——事件驱动执行路径在执行前获取「执行所有权」。
+/// <para>
+/// 与 <see cref="ISagaStateStore{TState}.LeaseActiveSagasAsync"/> 的批量扫描租约互补：
+/// 批量租约服务超时扫描器（成批、按到期/轮转排序），本接口服务事件路径（按 sagaId 定向、
+/// 失败即回可重试信号）。获取失败（行不存在或他人持有）返回 null，调用方抛
+/// <see cref="SagaLeaseUnavailableException"/> 并退避重投，不执行任何步骤。
+/// </para>
+/// <para>
+/// fencing：租约与释放都换代 <see cref="SagaState.Version"/>（+1），旧持有者的
+/// <see cref="ISagaStateStore{TState}.SaveChangesAsync"/> 因版本落后返回 0——防写覆盖；
+/// 「执行所有权」防的是重复执行（副作用），二者缺一不可（ADR-041 决策）。
+/// </para>
+/// </summary>
+public interface ISagaSingleLeaseStore<TState> : ISagaStateStore<TState> where TState : SagaState
+{
+    /// <summary>
+    /// 尝试租约单个 Saga。行不存在或已被他人持有（<c>leased_until &gt; now</c> 且
+    /// <c>leased_by != owner</c>）返回 null；同 owner 重入视为续租（换代并刷新到期时刻）。
+    /// </summary>
+    ValueTask<TState?> TryLeaseAsync(
+        PalUlid sagaId,
+        string owner,
+        TimeSpan leaseDuration,
+        DateTimeOffset now,
+        CancellationToken ct = default);
+
+    /// <summary>
+    /// 释放本 owner 持有的租约（<c>leased_by = owner</c> 守卫，命中换代 +1 并清租约列）。
+    /// 返回 false = 租约已被他人持有/换代（含 fence lost 后释放），调用方无需处理。
+    /// </summary>
+    ValueTask<bool> ReleaseLeaseAsync(string owner, PalUlid sagaId, CancellationToken ct = default);
+}
+
+/// <summary>
+/// 单 Saga 租约不可用（ADR-041）：目标 Saga 行不存在，或另一 owner 持有未过期的租约。
+/// 语义为「可重试」——调用方应退避重投（Inbox 重试/DLQ），不得继续执行步骤。
+/// </summary>
+public sealed class SagaLeaseUnavailableException : Exception
+{
+    /// <summary>创建实例。</summary>
+    public SagaLeaseUnavailableException()
+    {
+    }
+
+    /// <summary>创建实例。</summary>
+    public SagaLeaseUnavailableException(string message) : base(message)
+    {
+    }
+
+    /// <summary>创建实例。</summary>
+    public SagaLeaseUnavailableException(string message, Exception innerException) : base(message, innerException)
+    {
+    }
+
+    /// <summary>创建实例（带 Saga 标识与持有者）。</summary>
+    public SagaLeaseUnavailableException(PalUlid sagaId, string owner)
+        : base($"Saga '{sagaId}' is unavailable for lease owner '{owner}' "
+               + "(row missing or another owner holds an unexpired lease). Retry later; do not execute steps.")
+        => SagaId = sagaId;
+
+    /// <summary>目标 Saga 标识。</summary>
+    public PalUlid SagaId { get; }
+}
+
+/// <summary>
+/// 租约 fencing 失败（ADR-041）：保存时版本落后（租约已被收复/他人已写入），
+/// 本实例的内存结果作废。语义为「不可重试」——调用方应重新加载 Saga 再决策，
+/// 不得重放同一事件（该事件可能已被新持有者处理）。
+/// </summary>
+public sealed class SagaFenceLostException : Exception
+{
+    /// <summary>创建实例。</summary>
+    public SagaFenceLostException()
+    {
+    }
+
+    /// <summary>创建实例。</summary>
+    public SagaFenceLostException(string message) : base(message)
+    {
+    }
+
+    /// <summary>创建实例。</summary>
+    public SagaFenceLostException(string message, Exception innerException) : base(message, innerException)
+    {
+    }
+
+    /// <summary>创建实例（带 Saga 标识与持有者）。</summary>
+    public SagaFenceLostException(PalUlid sagaId, string owner)
+        : base($"Saga '{sagaId}' lease fence lost for owner '{owner}': the persisted version advanced "
+               + "(lease taken over or a concurrent writer won). Reload the saga; do not replay the event.")
+        => SagaId = sagaId;
+
+    /// <summary>目标 Saga 标识。</summary>
+    public PalUlid SagaId { get; }
+}
+
+/// <summary>
 /// 到期时间租约能力（2026-10-19 性能迁移 M1）——只租约 <see cref="SagaState.NextCheckAt"/>
 /// 已到期或为空的活跃 Saga。实现方在 SQL/查询层下推过滤；未实现本接口的自定义 store
 /// 继续走 <see cref="ISagaStateStore{TState}.LeaseActiveSagasAsync"/> 全量路径。

@@ -7,7 +7,7 @@ namespace PalDDD.Transactions;
 // ─────────────────────────────────────────────────────────────
 
 /// <summary>内存 Saga 状态存储 — 用于测试和单进程原型。</summary>
-public sealed class InMemorySagaStateStore<TState> : ISagaStateStore<TState>, ISagaLeaseBatchStore<TState>, ISagaScanCursorStore<TState>, IDueTimeSagaStore<TState>, ISagaBatchStateStore<TState>
+public sealed class InMemorySagaStateStore<TState> : ISagaStateStore<TState>, ISagaLeaseBatchStore<TState>, ISagaScanCursorStore<TState>, IDueTimeSagaStore<TState>, ISagaBatchStateStore<TState>, ISagaSingleLeaseStore<TState>
     where TState : SagaState
 {
     private readonly Lock _lock = new();
@@ -203,6 +203,65 @@ public sealed class InMemorySagaStateStore<TState> : ISagaStateStore<TState>, IS
             }
 
             return ValueTask.FromResult<IReadOnlyList<TState>>(leased);
+        }
+    }
+
+    /// <summary>
+    /// ADR-041（T1-02）：单 Saga 定向租约。与 <see cref="LeaseCoreAsync"/> 同一 successor
+    /// 替换协议（换代 +1，旧持有者 SaveChangesAsync 版本落后返回 0）。
+    /// </summary>
+    public ValueTask<TState?> TryLeaseAsync(
+        PalUlid sagaId,
+        string owner,
+        TimeSpan leaseDuration,
+        DateTimeOffset now,
+        CancellationToken ct = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(owner);
+        ct.ThrowIfCancellationRequested();
+
+        var leasedUntil = now.Add(leaseDuration);
+        lock (_lock)
+        {
+            if (!_states.TryGetValue(sagaId, out var state))
+                return ValueTask.FromResult<TState?>(null);
+            // 他人持有未过期租约 → 不可用；同 owner 重入视为续租。
+            if (state.LeasedUntil is { } until
+                && until > now
+                && !string.Equals(state.LeasedBy, owner, StringComparison.Ordinal))
+            {
+                return ValueTask.FromResult<TState?>(null);
+            }
+
+            var successor = (TState)state.CloneForLease();
+            successor.LeasedBy = owner;
+            successor.LeasedUntil = leasedUntil;
+            successor.Version = state.Version + 1;
+            _states[sagaId] = successor;
+            return ValueTask.FromResult<TState?>(successor);
+        }
+    }
+
+    /// <summary>ADR-041（T1-02）：释放本 owner 持有的租约（owner 守卫，换代 +1 并清租约列）。</summary>
+    public ValueTask<bool> ReleaseLeaseAsync(string owner, PalUlid sagaId, CancellationToken ct = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(owner);
+        ct.ThrowIfCancellationRequested();
+
+        lock (_lock)
+        {
+            if (!_states.TryGetValue(sagaId, out var state)
+                || !string.Equals(state.LeasedBy, owner, StringComparison.Ordinal))
+            {
+                return ValueTask.FromResult(false);
+            }
+
+            var successor = (TState)state.CloneForLease();
+            successor.LeasedBy = null;
+            successor.LeasedUntil = null;
+            successor.Version = state.Version + 1;
+            _states[sagaId] = successor;
+            return ValueTask.FromResult(true);
         }
     }
 

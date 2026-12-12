@@ -308,6 +308,75 @@ public abstract class Saga<TState> where TState : SagaState, new()
     // 事件处理（带重试 + 补偿 + Agent 增强能力分发）
     // ═══════════════════════════════════════════════════════════════
 
+    /// <summary>
+    /// 在租约保护下执行一次事件（ADR-041，T1-02）——事件驱动路径的「执行所有权」入口。
+    /// <para>
+    /// 时序：<c>TryLeaseAsync</c>（他人持有即抛 <see cref="SagaLeaseUnavailableException"/>，
+    /// 不执行任何步骤）→ <see cref="ProcessEventAsync"/>（内存编排，含步骤重试与补偿）→
+    /// <c>SaveChangesAsync</c>（0 行即租约换代/版本冲突，抛 <see cref="SagaFenceLostException"/>）
+    /// → <c>ReleaseLeaseAsync</c>（成功与 fence lost 路径释放；外部取消与保存异常不释放，
+    /// 由 LeaseDuration 自然过期）。
+    /// </para>
+    /// <para>
+    /// 存储须实现 <see cref="ISagaSingleLeaseStore{TState}"/>；未实现时抛
+    /// <see cref="NotSupportedException"/>（不静默降级为无租约执行）。不含本能力的调用方
+    /// 继续使用 <see cref="ProcessEventAsync"/>，其语义为「调用方保证串行」。
+    /// </para>
+    /// </summary>
+    /// <param name="state">当前 Saga 状态（以 SagaId 寻址；其余字段以存储行为准）。</param>
+    /// <param name="event">触发事件。</param>
+    /// <param name="store">状态存储（须实现 <see cref="ISagaSingleLeaseStore{TState}"/>）。</param>
+    /// <param name="owner">租约持有者标识（多实例部署时须唯一）。</param>
+    /// <param name="leaseDuration">租约时长（步骤执行超过该时长会被他人抢占，步骤须幂等）。</param>
+    /// <param name="ct">取消令牌。</param>
+    /// <returns>保存成功的执行结果状态。</returns>
+    public async ValueTask<TState> ExecuteLeasedAsync(
+        TState state,
+        object @event,
+        ISagaStateStore<TState> store,
+        string owner,
+        TimeSpan leaseDuration,
+        CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(state);
+        ArgumentNullException.ThrowIfNull(@event);
+        ArgumentNullException.ThrowIfNull(store);
+        ArgumentException.ThrowIfNullOrWhiteSpace(owner);
+        if (store is not ISagaSingleLeaseStore<TState> leaseStore)
+        {
+            throw new NotSupportedException(
+                $"Saga store '{store.GetType().FullName}' does not implement "
+                + $"ISagaSingleLeaseStore<{typeof(TState).Name}>; ExecuteLeasedAsync requires "
+                + "single-saga leasing (ADR-041). Use ProcessEventAsync with caller-guaranteed "
+                + "serialization instead, or implement the capability interface.");
+        }
+
+        var leased = await leaseStore
+            .TryLeaseAsync(state.SagaId, owner, leaseDuration, Clock.GetUtcNow(), ct)
+            .ConfigureAwait(false)
+            ?? throw new SagaLeaseUnavailableException(state.SagaId, owner);
+
+        var release = false;
+        try
+        {
+            var result = await ProcessEventAsync(leased, @event, ct).ConfigureAwait(false);
+            var saved = await store.SaveChangesAsync(result, ct).ConfigureAwait(false);
+            // 保存已发生（含 0 行）：释放；0 行时 owner 守卫自然拒绝（租约已换代）。
+            release = true;
+            if (saved == 0)
+                throw new SagaFenceLostException(result.SagaId, owner);
+            return result;
+        }
+        finally
+        {
+            if (release)
+            {
+                await leaseStore.ReleaseLeaseAsync(owner, state.SagaId, CancellationToken.None)
+                    .ConfigureAwait(false);
+            }
+        }
+    }
+
     /// <summary>处理事件并自动重试 — 所有重试耗尽后补偿全部已执行步骤</summary>
     /// <remarks>
     /// 这是对外推荐的主入口。与 <see cref="HandleEventAsync"/> 不同，<br/>
@@ -316,6 +385,11 @@ public abstract class Saga<TState> where TState : SagaState, new()
     /// 补偿范围：所有已成功执行的步骤（按执行顺序或其逆序，由 <see cref="CompensationPolicy"/> 控制；v39 P3 勘正——原"按注册顺序或逆序"失实，补偿以 <see cref="SagaState.ExecutedStepKeys"/> 执行序为准），<br/>
     /// 而非仅当前失败的步骤。<br/>
     /// 重试策略见 <see cref="MaxRetries"/> 和 <see cref="RetryBackoffPolicy"/>。
+    /// <para>
+    /// ADR-041：本方法<b>不含租约</b>——并发安全由 <c>Version</c> 乐观锁保证「写不覆盖」，
+    /// 但不防「两个执行者都跑过步骤」（副作用泄漏）。多实例或并发消费同一 Saga 时必须改用
+    /// <see cref="ExecuteLeasedAsync"/>（租约 + fencing）；继续调用本方法视为「调用方保证串行」。
+    /// </para>
     /// </remarks>
     /// <param name="current">当前 Saga 状态</param>
     /// <param name="event">触发事件</param>
