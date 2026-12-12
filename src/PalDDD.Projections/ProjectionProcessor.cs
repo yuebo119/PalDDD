@@ -224,27 +224,25 @@ public sealed class ProjectionProcessor<TMessage>
         ProjectionCheckpoint? anchor = null;
         if (!isSinglePosition)
         {
-            anchor = await _checkpointStore.TryStartAsync(
-                _handler.ProjectionName,
+            // T1-06：组首三态启动——已完成/被持有的区分交回处理器语义（旧 null 两态合并）。
+            var start = await TryStartThreeStateAsync(
                 first.Context.SourceName,
                 first.Context.Position,
                 _timeProvider.GetUtcNow(),
-                _processingTimeout,
                 ct).ConfigureAwait(false);
 
-            if (anchor is null)
-                return 0; // 组首已被其他 worker 持有/完成：本组不处理，下一轮重试
+            if (start.Outcome != ProjectionStartOutcome.Started)
+                return 0; // 组首已完成/被持有/不可区分：本组不处理，下一轮重试
+            anchor = start.Checkpoint;
         }
 
-        ProjectionCheckpoint? checkpoint;
+        ProjectionStartResult endStart;
         try
         {
-            checkpoint = await _checkpointStore.TryStartAsync(
-                _handler.ProjectionName,
+            endStart = await TryStartThreeStateAsync(
                 last.Context.SourceName,
                 last.Context.Position,
                 _timeProvider.GetUtcNow(),
-                _processingTimeout,
                 ct).ConfigureAwait(false);
         }
         catch (Exception leaseEx) when (leaseEx is not OperationCanceledException)
@@ -262,19 +260,30 @@ public sealed class ProjectionProcessor<TMessage>
             throw;
         }
 
-        if (checkpoint is null)
+        if (endStart.Outcome == ProjectionStartOutcome.HeldByOther)
         {
-            // 组末已被其他 worker 持有/完成：本组不处理；锚点标 Failed 让下一轮从组首重试。
+            // T1-06：组末被他人持有——**不**把锚点标 Failed（修前标 Failed 使下一轮从组首
+            // 重试并再次撞上持有者，形成 Failed 翻转与重试风暴的活锁）。持有者的租约到期
+            // 机制负责回收；本组直接放弃，锚点保留 Processing 由租约自然过期。
+            System.Diagnostics.Activity.Current?.AddEvent(new("projection.batch-end-held-by-other"));
+            return 0;
+        }
+
+        if (endStart.Outcome != ProjectionStartOutcome.Started)
+        {
+            // 已完成/不可区分：保留旧语义（锚点标 Failed 让下一轮从组首重试）。
             if (anchor is not null)
             {
                 await TryMarkFailedAsync(
                     anchor,
-                    "Projection batch end position is held by another worker; batch was not processed.",
+                    "Projection batch end position is not startable; batch was not processed.",
                     "MarkFirstError",
                     primary: null).ConfigureAwait(false);
             }
             return 0;
         }
+
+        var checkpoint = endStart.Checkpoint!;
 
         // R12 C-02：整组 handler 执行期间续租组首/组末租约；慢 handler 不再被重租并发投影。
         var heartbeat = StartLeaseHeartbeat(anchor, checkpoint);
@@ -364,6 +373,30 @@ public sealed class ProjectionProcessor<TMessage>
                 _logger?.Warning(
                     $"Projection '{_handler.ProjectionName}' checkpoint failure mark could not be persisted; error: {markEx.Message}");
         }
+    }
+
+    /// <summary>
+    /// T1-06：三态启动——store 实现 <see cref="IProjectionStartStateStore"/> 时返回区分的三态，
+    /// 否则回落 <see cref="IProjectionCheckpointStore.TryStartAsync"/> 的 null 语义
+    /// （null → NotReady，处理器按旧路径处理，行为不变）。
+    /// </summary>
+    private async ValueTask<ProjectionStartResult> TryStartThreeStateAsync(
+        string sourceName,
+        string position,
+        DateTimeOffset startedAt,
+        CancellationToken ct)
+    {
+        if (_checkpointStore is IProjectionStartStateStore threeState)
+        {
+            return await threeState.TryStartWithOutcomeAsync(
+                _handler.ProjectionName, sourceName, position, startedAt, _processingTimeout, ct).ConfigureAwait(false);
+        }
+
+        var checkpoint = await _checkpointStore.TryStartAsync(
+            _handler.ProjectionName, sourceName, position, startedAt, _processingTimeout, ct).ConfigureAwait(false);
+        return checkpoint is null
+            ? new ProjectionStartResult(ProjectionStartOutcome.NotReady, null)
+            : new ProjectionStartResult(ProjectionStartOutcome.Started, checkpoint);
     }
 
     /// <summary>

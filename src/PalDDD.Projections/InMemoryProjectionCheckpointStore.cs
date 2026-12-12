@@ -7,7 +7,7 @@ namespace PalDDD.Projections;
 // 内存检查点存储
 // ─────────────────────────────────────────────────────────────
 
-public sealed class InMemoryProjectionCheckpointStore : IProjectionCheckpointStore, IResumableProjectionCheckpointStore, IProjectionLeaseRenewalStore
+public sealed class InMemoryProjectionCheckpointStore : IProjectionCheckpointStore, IResumableProjectionCheckpointStore, IProjectionLeaseRenewalStore, IProjectionStartStateStore
 {
     private readonly Lock _lock = new();
     private readonly Dictionary<Key, ProjectionCheckpoint> _checkpoints = [];
@@ -28,7 +28,21 @@ public sealed class InMemoryProjectionCheckpointStore : IProjectionCheckpointSto
         }
     }
 
-    public ValueTask<ProjectionCheckpoint?> TryStartAsync(
+    public async ValueTask<ProjectionCheckpoint?> TryStartAsync(
+        string projectionName,
+        string sourceName,
+        string position,
+        DateTimeOffset startedAt,
+        TimeSpan processingTimeout,
+        CancellationToken ct = default)
+    {
+        var result = await TryStartWithOutcomeAsync(
+            projectionName, sourceName, position, startedAt, processingTimeout, ct).ConfigureAwait(false);
+        return result.Checkpoint;
+    }
+
+    /// <summary>T1-06：三态启动（Completed / HeldByOther / Started 的区分即旧 null 语义的两类来源）。</summary>
+    public ValueTask<ProjectionStartResult> TryStartWithOutcomeAsync(
         string projectionName,
         string sourceName,
         string position,
@@ -58,11 +72,11 @@ public sealed class InMemoryProjectionCheckpointStore : IProjectionCheckpointSto
                 // InMemoryIdempotencyStore/InMemoryEventLog 的语义声明惯例），长生命周期
                 // 生产场景应使用 Dapper/EFCore 持久化实现。
                 if (existing.Status == ProjectionCheckpointStatus.Completed)
-                    return ValueTask.FromResult<ProjectionCheckpoint?>(null);
+                    return ValueTask.FromResult(new ProjectionStartResult(ProjectionStartOutcome.AlreadyCompleted, null));
 
                 // 正在处理中 — 租约尚未到期。
                 if (existing.Status == ProjectionCheckpointStatus.Processing && existing.LeaseUntil > startedAt)
-                    return ValueTask.FromResult<ProjectionCheckpoint?>(null);
+                    return ValueTask.FromResult(new ProjectionStartResult(ProjectionStartOutcome.HeldByOther, null));
 
                 // 僵尸（处理中 + 租约已过期）或失败 — 抢占复用。
                 // P3 修复（十七轮）：新实例隔离——原路径直接复用字典内 existing 实例并返回，
@@ -81,7 +95,7 @@ public sealed class InMemoryProjectionCheckpointStore : IProjectionCheckpointSto
                     existing.Error);
                 successor.MarkProcessing(startedAt, processingTimeout);
                 _checkpoints[key] = successor;
-                return ValueTask.FromResult<ProjectionCheckpoint?>(successor);
+                return ValueTask.FromResult(new ProjectionStartResult(ProjectionStartOutcome.Started, successor));
             }
 
             var checkpoint = new ProjectionCheckpoint(
@@ -92,7 +106,7 @@ public sealed class InMemoryProjectionCheckpointStore : IProjectionCheckpointSto
                 startedAt);
             checkpoint.MarkProcessing(startedAt, processingTimeout); // 设置 LeaseUntil + Revision
             _checkpoints.Add(key, checkpoint);
-            return ValueTask.FromResult<ProjectionCheckpoint?>(checkpoint);
+            return ValueTask.FromResult(new ProjectionStartResult(ProjectionStartOutcome.Started, checkpoint));
         }
     }
 

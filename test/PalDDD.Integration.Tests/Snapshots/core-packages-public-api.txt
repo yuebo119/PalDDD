@@ -1448,6 +1448,8 @@ interface PalDDD.Projections.IProjectionHandler<TMessage>
   method System.Threading.Tasks.ValueTask ProjectAsync(TMessage message, PalDDD.Projections.ProjectionContext context, System.Threading.CancellationToken ct)
 interface PalDDD.Projections.IProjectionLeaseRenewalStore
   method System.Threading.Tasks.ValueTask<System.Boolean> RenewLeaseAsync(PalDDD.Projections.ProjectionCheckpoint checkpoint, System.DateTimeOffset now, System.TimeSpan processingTimeout, System.Threading.CancellationToken ct)
+interface PalDDD.Projections.IProjectionStartStateStore
+  method System.Threading.Tasks.ValueTask<PalDDD.Projections.ProjectionStartResult> TryStartWithOutcomeAsync(System.String projectionName, System.String sourceName, System.String position, System.DateTimeOffset startedAt, System.TimeSpan processingTimeout, System.Threading.CancellationToken ct)
 interface PalDDD.Projections.IResumableEventReplaySource<TMessage>
   method System.Collections.Generic.IAsyncEnumerable<PalDDD.Projections.ReplayEvent<TMessage>> ReadAsync(System.String sourceName, System.Int64 fromPosition, System.Threading.CancellationToken ct)
 interface PalDDD.Projections.IResumableProjectionCheckpointStore
@@ -1461,6 +1463,7 @@ class PalDDD.Projections.InMemoryProjectionCheckpointStore
   method System.Threading.Tasks.ValueTask<System.Boolean> RenewLeaseAsync(PalDDD.Projections.ProjectionCheckpoint checkpoint, System.DateTimeOffset now, System.TimeSpan processingTimeout, System.Threading.CancellationToken ct)
   method System.Threading.Tasks.ValueTask ResetAsync(System.String projectionName, System.String sourceName, System.Threading.CancellationToken ct)
   method System.Threading.Tasks.ValueTask<PalDDD.Projections.ProjectionCheckpoint> TryStartAsync(System.String projectionName, System.String sourceName, System.String position, System.DateTimeOffset startedAt, System.TimeSpan processingTimeout, System.Threading.CancellationToken ct)
+  method System.Threading.Tasks.ValueTask<PalDDD.Projections.ProjectionStartResult> TryStartWithOutcomeAsync(System.String projectionName, System.String sourceName, System.String position, System.DateTimeOffset startedAt, System.TimeSpan processingTimeout, System.Threading.CancellationToken ct)
 class PalDDD.Projections.ProjectionCheckpoint
   ctor(System.String projectionName, System.String sourceName, System.String position, PalDDD.Projections.ProjectionCheckpointStatus status, System.DateTimeOffset updatedAt)
   property System.String Error
@@ -1510,6 +1513,21 @@ struct PalDDD.Projections.ProjectionReplayResult
   property System.Boolean StoppedForLease [init]
   method System.Void Deconstruct(System.Int32& Processed, System.Boolean& StoppedForLease)
   method System.Boolean Equals(PalDDD.Projections.ProjectionReplayResult other)
+  method System.Boolean Equals(System.Object obj)
+  method System.Int32 GetHashCode()
+  method System.String ToString()
+enum PalDDD.Projections.ProjectionStartOutcome
+  field const PalDDD.Projections.ProjectionStartOutcome AlreadyCompleted = 1
+  field const PalDDD.Projections.ProjectionStartOutcome HeldByOther = 2
+  field const PalDDD.Projections.ProjectionStartOutcome NotReady = 3
+  field const PalDDD.Projections.ProjectionStartOutcome Started = 0
+  field System.Int32 value__
+struct PalDDD.Projections.ProjectionStartResult
+  ctor(PalDDD.Projections.ProjectionStartOutcome Outcome, PalDDD.Projections.ProjectionCheckpoint Checkpoint)
+  property PalDDD.Projections.ProjectionCheckpoint Checkpoint [init]
+  property PalDDD.Projections.ProjectionStartOutcome Outcome [init]
+  method System.Void Deconstruct(PalDDD.Projections.ProjectionStartOutcome& Outcome, PalDDD.Projections.ProjectionCheckpoint& Checkpoint)
+  method System.Boolean Equals(PalDDD.Projections.ProjectionStartResult other)
   method System.Boolean Equals(System.Object obj)
   method System.Int32 GetHashCode()
   method System.String ToString()

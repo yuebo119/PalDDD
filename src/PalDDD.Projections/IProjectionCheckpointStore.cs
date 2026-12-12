@@ -90,3 +90,50 @@ public interface IProjectionLeaseRenewalStore
         TimeSpan processingTimeout,
         CancellationToken ct = default);
 }
+
+
+/// <summary>
+/// 投影检查点启动结果的三态（T1-06，2026-12-12 审计）——区分 <see cref="IProjectionCheckpointStore.TryStartAsync"/>
+/// 返回 null 的两种原因，让处理器对「已完成」与「被他人持有」采取不同动作。
+/// <para>
+/// 修前 null 语义合并两态：组路径把「组末被他人持有」标为 Failed 让下一轮从组首重试——
+/// 持有者长期存在时形成 Failed 翻转与重试风暴（活锁）。三态后处理器遇
+/// <see cref="HeldByOther"/> 停止本组且**不改写锚点状态**（持有者的租约到期机制负责回收），
+/// 遇 <see cref="AlreadyCompleted"/> 按已完成推进。
+/// </para>
+/// </summary>
+public enum ProjectionStartOutcome
+{
+    /// <summary>取得租约，可执行 handler。</summary>
+    Started = 0,
+
+    /// <summary>位置已完成（去重标记），无需处理。</summary>
+    AlreadyCompleted = 1,
+
+    /// <summary>位置正被其他 worker 持有（租约未到期），稍后重试。</summary>
+    HeldByOther = 2,
+
+    /// <summary>实现方定义的其它不可启动原因（保留；默认路径不产生）。</summary>
+    NotReady = 3,
+}
+
+/// <summary>三态启动结果：<see cref="Checkpoint"/> 仅在 <see cref="ProjectionStartOutcome.Started"/> 时非空。</summary>
+public readonly record struct ProjectionStartResult(
+    ProjectionStartOutcome Outcome,
+    ProjectionCheckpoint? Checkpoint);
+
+/// <summary>
+/// 检查点三态启动能力（T1-06，可选实现）——未实现的自定义存储由处理器回落
+/// <see cref="IProjectionCheckpointStore.TryStartAsync"/> 的 null 语义（行为不变）。
+/// </summary>
+public interface IProjectionStartStateStore : IProjectionCheckpointStore
+{
+    /// <summary>尝试启动一个位置并返回三态结果（参数与 <see cref="IProjectionCheckpointStore.TryStartAsync"/> 一致）。</summary>
+    ValueTask<ProjectionStartResult> TryStartWithOutcomeAsync(
+        string projectionName,
+        string sourceName,
+        string position,
+        DateTimeOffset startedAt,
+        TimeSpan processingTimeout,
+        CancellationToken ct = default);
+}
