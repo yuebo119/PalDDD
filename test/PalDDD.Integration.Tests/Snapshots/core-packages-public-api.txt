@@ -1235,6 +1235,7 @@ class PalDDD.PalORM.PalOrmUnitOfWork<TProvider>
   method System.Threading.Tasks.ValueTask RollbackAsync(System.Threading.CancellationToken ct)
   method System.Threading.Tasks.ValueTask<System.Int32> SaveChangesAsync(System.Threading.CancellationToken ct)
 class PalDDD.PalORM.Stores.PalOrmEventLog<TProvider>
+  ctor(PalORM.DataSession<TProvider> session, System.Boolean readFromPrimary, System.TimeProvider clock)
   ctor(PalORM.DataSession<TProvider> session, System.TimeProvider clock)
   property System.Boolean UseBinaryEventId
   method System.Threading.Tasks.ValueTask<PalDDD.EventLog.AppendEventsResult> AppendAsync(System.String streamName, PalDDD.EventLog.ExpectedStreamVersion expectedVersion, System.Collections.Generic.IReadOnlyList<PalDDD.EventLog.EventData> events, System.Threading.CancellationToken cancellationToken)

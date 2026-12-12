@@ -57,11 +57,28 @@ public class PalOrmEventLog<TProvider> : IEventLog, IEventLogVersionReader
 
     /// <summary>构造 EventLog。</summary>
     public PalOrmEventLog(DataSession<TProvider> session, TimeProvider? clock = null)
+        : this(session, readFromPrimary: false, clock)
+    {
+    }
+
+    /// <summary>
+    /// T1-18（2026-12-12 审计）读主库开关：<c>readFromPrimary: true</c> 时读路径不走只读副本
+    /// （<c>readFromReplica: false</c>）——配置了 <c>ReadConnectionString</c> 的宿主可借此保证
+    /// 「写后读一致」（副本复制延迟下，写后立即读主库可见）。默认 false 保持既有副本读行为。
+    /// </summary>
+    /// <param name="session">数据库会话。</param>
+    /// <param name="readFromPrimary">读路径是否强制主库（默认 false = 副本优先，未配置副本时上游回落主库）。</param>
+    /// <param name="clock">可选时间提供者。</param>
+    public PalOrmEventLog(DataSession<TProvider> session, bool readFromPrimary, TimeProvider? clock = null)
     {
         ArgumentNullException.ThrowIfNull(session); // v22 C-1
         Session = session;
         _clock = clock ?? TimeProvider.System;
+        _readFromPrimary = readFromPrimary;
     }
+
+    /// <summary>T1-18：读路径副本开关（false = 既有行为：请求副本，未配置时上游回落主库）。</summary>
+    private readonly bool _readFromPrimary;
 
     /// <inheritdoc />
     public async ValueTask<AppendEventsResult> AppendAsync(
@@ -664,7 +681,7 @@ public class PalOrmEventLog<TProvider> : IEventLog, IEventLogVersionReader
                         + (maxCount != int.MaxValue ? $" LIMIT {maxCount}" : string.Empty),
                     streamName, fromVersion);
                 await foreach (var row in Session.QueryAsyncEnumerable<EventLogBinaryRow>(
-                    binarySql, readFromReplica: true, ct: cancellationToken).ConfigureAwait(false))
+                    binarySql, readFromReplica: !_readFromPrimary, ct: cancellationToken).ConfigureAwait(false))
                 {
                     if (--maxCount < 0) yield break;
                     checked { read++; }
@@ -680,7 +697,7 @@ public class PalOrmEventLog<TProvider> : IEventLog, IEventLogVersionReader
             // 上游契约（6.6.0 XML 复核，2026-10-20 升位；6.4.x 系列前核）：readFromReplica=true 且未配置 ReadConnectionString 时
             // 逐位回落主库（未配置=行为不变）；配置后本读流可走副本。6.4.0 ARCH-001 读路由收口（READ-002 opt-in 教义 6.6.0 XML 明示不回归，与 6.4.x 逐字同文）
             // （2026-10-06）后 opt-in 教义明示不回归（CreateReadRoutedCommandAsync 分支③——本调用无事务无并行作用域）。
-            await foreach (var row in Session.QueryAsyncEnumerable<EventLogRow>(readStreamSql, readFromReplica: true, ct: cancellationToken).ConfigureAwait(false))
+            await foreach (var row in Session.QueryAsyncEnumerable<EventLogRow>(readStreamSql, readFromReplica: !_readFromPrimary, ct: cancellationToken).ConfigureAwait(false))
             {
                 if (--maxCount < 0) yield break; // P3 修复：先减后判（maxCount=0 时零产出，对齐 EFCore ThrowIfLessThan(1)）
                 checked { read++; }
@@ -724,7 +741,7 @@ public class PalOrmEventLog<TProvider> : IEventLog, IEventLogVersionReader
                         + (maxCount != int.MaxValue ? $" LIMIT {maxCount}" : string.Empty),
                     fromPosition);
                 await foreach (var row in Session.QueryAsyncEnumerable<EventLogBinaryRow>(
-                    binarySql, readFromReplica: true, ct: cancellationToken).ConfigureAwait(false))
+                    binarySql, readFromReplica: !_readFromPrimary, ct: cancellationToken).ConfigureAwait(false))
                 {
                     if (--maxCount < 0) yield break;
                     checked { read++; }
@@ -734,7 +751,7 @@ public class PalOrmEventLog<TProvider> : IEventLog, IEventLogVersionReader
             }
 
             // 读副本标注（同 ReadStreamAsync——纯读流无 read-after-write 依赖，未配置读串时回落主库）
-            await foreach (var row in Session.QueryAsyncEnumerable<EventLogRow>(readAllSql, readFromReplica: true, ct: cancellationToken).ConfigureAwait(false))
+            await foreach (var row in Session.QueryAsyncEnumerable<EventLogRow>(readAllSql, readFromReplica: !_readFromPrimary, ct: cancellationToken).ConfigureAwait(false))
             {
                 if (--maxCount < 0) yield break; // P3 修复（八轮评审）：先减后判——对齐 ReadStreamAsync 结构
                 checked { read++; }
