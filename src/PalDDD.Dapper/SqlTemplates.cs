@@ -459,6 +459,20 @@ public static class SqlTemplates
         "SELECT * FROM saga_states WHERE saga_id=@id";
 
     /// <summary>
+    /// ADR-041（T1-02）：按 SagaId 定向租约——仅当行未被他人持有（leased_until 为空/已过期）
+    /// 或本 owner 重入时可获取；成功换代 version+1（旧持有者 SaveChangesAsync 版本落后返回 0）。
+    /// 行不存在或他人持有 → 0 行。
+    /// </summary>
+    public const string SagaLeaseById =
+        "UPDATE saga_states SET leased_by=@owner, leased_until=@until, version=version+1 "
+        + "WHERE saga_id=@id AND (leased_until IS NULL OR leased_until <= @now OR leased_by=@owner)";
+
+    /// <summary>ADR-041（T1-02）：按 SagaId 释放本 owner 的租约（owner 守卫，换代 +1 并清租约列）。</summary>
+    public const string SagaReleaseLeaseById =
+        "UPDATE saga_states SET leased_by=NULL, leased_until=NULL, version=version+1 "
+        + "WHERE saga_id=@id AND leased_by=@owner";
+
+    /// <summary>
     /// 更新 Saga 状态（乐观并发控制）。<br/>
     /// 💡 <c>version=version+1</c> + <c>WHERE version=@v</c> 防止并发覆盖。
     /// </summary>

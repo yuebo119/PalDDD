@@ -36,7 +36,7 @@ using PalDDD.Transactions;
 using static PalDDD.Dapper.DapperSqlErrorClassifier;
 namespace PalDDD.Dapper;
 
-public sealed class DapperSagaStateStore<TState> : ISagaStateStore<TState>, ISagaLeaseBatchStore<TState>, ISagaScanCursorStore<TState>, IDueTimeSagaStore<TState>, ISagaBatchStateStore<TState>
+public sealed class DapperSagaStateStore<TState> : ISagaStateStore<TState>, ISagaLeaseBatchStore<TState>, ISagaScanCursorStore<TState>, IDueTimeSagaStore<TState>, ISagaBatchStateStore<TState>, ISagaSingleLeaseStore<TState>
     where TState : SagaState, new()
 {
     private readonly DbConnection _connection;
@@ -190,6 +190,44 @@ public sealed class DapperSagaStateStore<TState> : ISagaStateStore<TState>, ISag
         var row = await conn.QueryFirstOrDefaultAsync<SagaStateRow>(
             SqlTemplates.SagaById, new { id = DapperAotInitializer.ToSqliteParameter(sagaId) }, Tx).ConfigureAwait(false);
         return row is null ? null : Materialize(row);
+    }
+
+    /// <summary>
+    /// ADR-041（T1-02）：单 Saga 定向租约。行不存在或他人持有返回 null；UPDATE 换代 +1
+    /// 后回读（两步；lease 成功后本 owner 持有，回读即租约后状态）。
+    /// </summary>
+    public async ValueTask<TState?> TryLeaseAsync(
+        PalUlid sagaId,
+        string owner,
+        TimeSpan leaseDuration,
+        DateTimeOffset now,
+        CancellationToken ct = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(owner);
+        var conn = await EnsureOpenAsync(ct).ConfigureAwait(false);
+        var affected = await conn.ExecuteAsync(
+            SqlTemplates.SagaLeaseById,
+            new
+            {
+                owner,
+                until = ToTimeParam(now.Add(leaseDuration)),
+                now = ToTimeParam(now),
+                id = DapperAotInitializer.ToSqliteParameter(sagaId),
+            },
+            Tx).ConfigureAwait(false);
+        return affected == 0 ? null : await GetByIdAsync(sagaId, ct).ConfigureAwait(false);
+    }
+
+    /// <summary>ADR-041（T1-02）：释放本 owner 持有的租约（owner 守卫，换代 +1 并清租约列）。</summary>
+    public async ValueTask<bool> ReleaseLeaseAsync(string owner, PalUlid sagaId, CancellationToken ct = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(owner);
+        var conn = await EnsureOpenAsync(ct).ConfigureAwait(false);
+        var affected = await conn.ExecuteAsync(
+            SqlTemplates.SagaReleaseLeaseById,
+            new { owner, id = DapperAotInitializer.ToSqliteParameter(sagaId) },
+            Tx).ConfigureAwait(false);
+        return affected > 0;
     }
 
     /// <summary>UPSERT 持久化 — 存在则更新，不存在则插入</summary>
