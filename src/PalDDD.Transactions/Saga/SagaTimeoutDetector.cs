@@ -100,6 +100,12 @@ internal sealed class SagaTimeoutDetector<TState>
     /// ② InterruptStep 自带 Timeout 超期 → 保留（人工决策失踪兜底）；
     /// ③ Active 态普通步骤已成功 + 超期 → 保留（Saga 卡死兜底）。
     /// 2026-10-21：状态名在注册期固化，扫描不再从 key 切分（原 ExtractState 每步一次分配）。
+    /// <para>
+    /// 2026-12-12 裁决（P定案）：③ 的卡死兜底**保留**。2026-12-12 审计曾提议改为
+    /// 「只测执行中滞留」（步骤已成功即不判超时），用户裁决维持现状：步骤成功后状态不推进
+    /// 且超期属于可疑滞留，补偿兜底是有意设计；且 Dynamic 车道的 key 在失败路径也会写入
+    /// ExecutedStepKeys，「已成功」判据无法用 key 存在性表达。修改本判据须先回应该裁决。
+    /// </para>
     /// </summary>
     private static bool MatchesStep(TState state, in SagaStepRegistration registration)
     {
