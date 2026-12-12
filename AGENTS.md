@@ -40,12 +40,9 @@
   file-based app 产物靠 `.gitignore` 的 `dotnet/`；管道或 `tail` 掩码退出码无门禁，纪律是
   取 `${PIPESTATUS[0]}`、CI 里 `set -o pipefail` 放在首个管道之前；Write 新建文件裸 LF 由
   `encoding-gate` E5 守卫。事故号与根因见脚本头注与 `docs/review/` 历史审计。
-- **Agent 脚本默认 C#**（2026-09-14 用户裁决）：本仓不维护 Python 工具链；
-  全局 `code-economy-check` 只提示不拦截。
-- **审计命中代码内声明注释**（P定案 / 勘正 / 取舍 / 登记延后）：先落 `docs/review/decision-*.md`
-  回应声明，再改代码。`declaration-guard` 只拦净删除，拦不住绕过声明。
-- **声称全绿**：必须同时披露 Skip 数与排除面板。`new-skip-guard` 只拦新增 Skip，不拦口径漂移。
-- **修复验证**：必须指认锁定测试（修复前红、修复后绿）。面板全绿不可替代。
+- **Agent 脚本默认 C#**（2026-09-14 裁决）：本仓不维护 Python 工具链。
+- **审计命中声明注释**：先落 `docs/review/decision-*.md` 再改代码（`declaration-guard` 只拦净删除）。
+- **声称全绿**：披露 Skip 数与排除面板；修复验证指认锁定测试（`new-skip-guard` 只拦新增 Skip）。
 
 ---
 
@@ -82,11 +79,9 @@
 
 ### 性能工程（EPSL）
 
-- 深挖只按触发条件启动：门禁红 / 量级 10× / 新负载类型 / SLO 烧穿 / 阶段边界 / 项目完成；
-  其余场合禁全量地毯扫描。
-- 提性能建议前必查三处决策载体：ADR、`.ai/perf-ledger.md`、代码内「登记延后 / 暂不优化」注释。
-- 单一真源：预算 `perf-budgets.md`、车道 `bench/bench-registry.json`；编排 `scripts/eps-run.cs`；
-  对账 `scripts/perf-registry-check.cs` 与 `node ~/.zcode/scripts/eps-perf-check.mjs --project .`。
+- 深挖只按触发条件启动：门禁红 / 10× / 新负载 / SLO 烧穿 / 阶段边界 / 项目完成；其余禁全量扫描。
+- 单一真源与决策载体：`perf-budgets.md`、`bench/bench-registry.json`、`.ai/perf-ledger.md`；
+  提建议前必查三处（含代码内「登记延后/暂不优化」注释），注释命中呈报用户裁决。
 - 量具分层：分配可作判定，计时只作趋势。
 
 ---

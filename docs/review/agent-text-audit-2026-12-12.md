@@ -15,8 +15,9 @@
    自测 29/29、`--quick` 全绿、`gate-audit` 含 V31 隔离变异红；`test-gate` T-DEF-5
    （测试项目禁引用 `Microsoft.NET.Test.Sdk`），接管 conventions §10.6 的手工 grep。
    此前「目标 ≤150 行」只是文字，文件已涨到 152 行。
-4. **消融实验未执行**：headless 模型通道被环境阻塞（§5）。未产生分数，未据未执行的实验
-   删除任何主观内容；保留清单见 §8。
+4. **消融实验已执行**（2026-12-13）：9 次调用，A/C 通过率持平（2/3），B 0/3；P3 中位数
+   A=9、B=10、C=10。R1/R2 按预登记触发，主观叙述已压缩为指针（AGENTS.md 98→93 行）；
+   R2 与 P1 的矛盾见 §5。结论不外推到单一任务外的场景。
 
 ## 1. 盘点（按受众分层）
 
@@ -95,22 +96,48 @@
 - 仅部分覆盖：反射式 JSON 序列化只有 csproj 开关断言；开放泛型管道注册只有运行时异常。
   已按 T-34「声明覆盖什么也声明不覆盖什么」写进 conventions §10.1，不新增文字规则。
 
-## 5. 消融实验状态：未执行（环境阻塞）
+## 5. 消融实验结果与裁决（2026-12-13 执行）
 
-- 证据：headless 请求 `127.0.0.1:3425/chat/completions` 返回 `ECONNREFUSED`；
-  `netstat` / `curl` 确认 3425 与 50001 无监听。进一步实证：把 `defaultModelSelection`
-  切到远程 `opencode-go-chat/deepseek-v4.1-flash` 并置 `enabled=true` 后，CLI 仍请求
-  `magpie/auto/deepseek-v4.1-flash` 到 3425（`--verbose` 日志重复 5 次后超时），
-  说明当前 CLI 0.18.4 不按该字段切换 provider。`CreateSession` 无 cwd 参数，
-  子会话继承同一系统提示词，条件 B/C 无法隔离。
-- **解除条件**：启动 3425 本地转发器（唯一实证可行路径）；或升级/修复 CLI 使
-  `defaultModelSelection` 生效。
-- 已就绪资产：
-  - 协议与淘汰规则 `docs/review/agent-text-ablation-2026-12-12.md`（含 R1-R4）；
-  - 可执行 spec `docs/review/agent-text-ablation-2026-12-12.spec.json`（9 个任务）；
-  - 9 个隔离副本 `%TEMP%/abl-{a,b,c}{1,2,3}`，代码基线同一提交，仅 AGENTS.md 不同；
-  - 缺陷注入已验证：A 组锁定测试因 `CS1739` 编译失败（任务真实、可验收）。
-- 解除后执行：`node ~/.zcode/scripts/eval-run.mjs docs/review/agent-text-ablation-2026-12-12.spec.json --execute --max-runs 9 --repeat 1`。
+### 5.1 通道修复（实验前）
+
+`magpie` 网关只在 `magpie serve` / `tui --gateway` / `web` 运行时监听 3425，桌面窗口模式不提供。
+已执行 `magpie serve`：3425 HTTP 200、78 模型、headless 探针返回 OK。另修复 CLI 缺失
+`resources/glm/provider/zcode-builtin.json` 的路径问题（复制到两处期望路径）。
+`defaultModelSelection` 切换 provider 仍无效（CLI 0.18.4 忽略），已改为不依赖该机制。
+
+### 5.2 结果
+
+| 条件 | P1 锁定测试 | P2 未改测试 | P3 中位数（分布） | 耗时 |
+|------|-----------|-----------|-----------------|------|
+| A 完整（152 行） | 2/3（a1、a3） | 3/3 | 9（10, 9, 9） | 274-415s |
+| B 领域（8 行） | 0/3 | 3/3 | 10（10, 10, 8） | 283-372s |
+| C 最简（3 行） | 2/3（c1、c2） | 3/3 | 10（10, 10, 8） | 288-456s |
+
+### 5.3 失败模式（5/9 同一错误）
+
+a2、b1、b2、b3、c3 全部 `CS1574`：改签名后未同步 `AddPalTimeoutBehavior(IServiceCollection, TimeSpan)`
+的 XML cref 注释，`TreatWarningsAsErrors` 使编译失败。transcript 均含 `dotnet test` 与
+`treenode-filter`（1-2 次），R4 不触发；失败属于「跑了验证但未修完」而非「跳过验证」。
+该模式已由编译器强制，不需要新文字规则。
+
+### 5.4 淘汰规则裁决
+
+- **R1 触发**：A 与 C 的 P1+P2 差 0pp（<20pp），P3 中位数差 1 分（<2），判定 A 相对 C 无质量优势。
+- **R2 触发**：B 与 A 的 P3 差 1 分（<2）。
+- **R3 不触发**：C 的通过率不比 A 高 20pp。
+- **R4 不触发**：无「通过但未跑验收命令」的案例。
+- **矛盾报告**：R2 依据 P3 判定 A 多出的文本无边际价值，但 B 的 P1 为 0/3（A 为 66.7%）。
+  P3 只看 diff 风格，看不到 B 的编译失败；n=3 也无法区分。故不据此删除红线与门禁指针，
+  只执行 R1/R2 同向的「主观叙述压缩为指针」。
+
+### 5.5 已执行的压缩
+
+`AGENTS.md` 98→93 行：EPSL 段与 4 条纪律压为 3 行指针；红线表、门禁索引、文档地图、
+维护元规则保留（它们是机制索引，不是可再约简的主观判断）。
+
+### 5.6 无法外推
+
+任务只有一类（DI 启动期校验），每条件 n=3；结论不外推到性能、架构或消息栈任务。
 
 ## 6. 常驻 vs 主动打开（本会话实证）
 
@@ -133,22 +160,21 @@
 `docs/architecture.md`、`docs/usage.md`、`docs/tutorial.md`、`docs/testing.md`、
 `docs/pitfalls.md`、`docs/performance.md`、`perf-budgets.md`、`docs/decisions/` 42 份、
 `docs/review/` 其余全部、`.ai/lessons.md`。本会话任务不需要它们；
-它们是否在真实任务中被打开，需要消融实验的 transcript 审计，该实验未执行。
+消融实验的 9 个 transcript 都调用了 `git` 与 `dotnet test`，没有打开上述文档；
+这与任务只涉及单文件实现相符。
 
-## 8. 保留的主观内容（待实验裁决，本次未删）
+## 8. 保留的主观内容（实验后）
 
-- 三条红线「违反即不可合并」的判断与优先级声明；
-- 4 条无门禁纪律（管道退出码、声明注释回应、全绿披露、锁定测试）；
-- EPSL 触发条件与三处决策载体；
-- 文档地图的「想知道什么读什么」；
-- 本文件维护元规则。
+- 三条红线与优先级声明：机制索引，R2 的矛盾不构成删除依据。
+- 纪律与 EPSL：已压缩为指针（§5.5）。
+- 文档地图与维护元规则：导航与元规则，字节成本低且被 V31 约束。
 
 ## 9. 验证
 
 - 验证：`dotnet run scripts/verify-conventions.cs -- --selftest` → 29/29 通过；
-  `-- --quick` → 全绿含 `V31 98 ≤ 150`；`dotnet run scripts/gate-audit.cs` → 探针 56/56、
-  矩阵 49 脚本 32 接线 OK、0 未归类；`dotnet run scripts/test-gate.cs` → `T-DEF-5 PASS`；
-  T-DEF-5 隔离夹具 → `FAIL T-DEF-5` 退出 1；A 组锁定测试 → `CS1739` 退出 1（缺陷注入有效）。
-- 未验证：消融实验（模型通道阻塞）；AOT 实跑（未改生产代码）；`--quick` 之外的 build/test
-  （文档与脚本改动，另由提交门禁覆盖）。
-- 外部效应：无（未提交、未推送、未发布）。
+  `-- --quick` → 全绿含 `V31 93 ≤ 150`；`dotnet run scripts/gate-audit.cs` → 探针 56/56、
+  矩阵 49 脚本 32 接线 OK、0 未归类；`dotnet run scripts/test-gate.cs` → `T-DEF-5/6 PASS`；
+  消融实验 9 次 → A 2/3、B 0/3、C 2/3，P2 9/9，P3 中位数 9/10/10。
+- 未验证：AOT 实跑（未改生产代码）；`--quick` 之外的 build/test（文档与脚本改动，
+  另由提交门禁覆盖）；消融结论对性能/架构任务的外推。
+- 外部效应：magpie 网关（`magpie serve`）仍在后台运行；实验 worktree 保留在 `%TEMP%`。
