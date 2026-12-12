@@ -1267,6 +1267,7 @@ class PalDDD.PalORM.Stores.PalOrmOutboxStore<TProvider>
   method System.Threading.Tasks.ValueTask<System.Int32> SaveChangesAsync(System.Threading.CancellationToken ct)
 class PalDDD.PalORM.Stores.PalOrmProjectionCheckpointStore<TProvider>
   ctor(PalORM.DataSession<TProvider> session)
+  ctor(PalORM.DataSession<TProvider> session, PalORM.IDataSessionFactory<TProvider> sessionFactory)
   method System.Threading.Tasks.ValueTask<PalDDD.Projections.ProjectionCheckpoint> GetAsync(System.String projectionName, System.String sourceName, System.String position, System.Threading.CancellationToken ct)
   method System.Threading.Tasks.ValueTask<System.String> GetResumePositionAsync(System.String projectionName, System.String sourceName, System.Threading.CancellationToken ct)
   method System.Threading.Tasks.ValueTask MarkCompletedAsync(PalDDD.Projections.ProjectionCheckpoint checkpoint, System.DateTimeOffset completedAt, System.Threading.CancellationToken ct)
@@ -1312,6 +1313,7 @@ class PalDDD.PalORM.MySql.MySqlPalOrmUnitOfWork
   ctor(PalORM.DataSession<PalORM.MySql.MySqlProvider> session)
 class PalDDD.PalORM.MySql.MySqlProjectionCheckpointStore
   ctor(PalORM.DataSession<PalORM.MySql.MySqlProvider> session)
+  ctor(PalORM.DataSession<PalORM.MySql.MySqlProvider> session, PalORM.IDataSessionFactory<PalORM.MySql.MySqlProvider> sessionFactory)
 class PalDDD.PalORM.MySql.MySqlSagaStateStore<TState>
   ctor(PalORM.DataSession<PalORM.MySql.MySqlProvider> session, System.Text.Json.Serialization.Metadata.JsonTypeInfo<TState> jsonTypeInfo, System.TimeProvider clock)
 
@@ -1337,6 +1339,7 @@ class PalDDD.PalORM.PostgreSql.PostgreSqlPalOrmUnitOfWork
   ctor(PalORM.DataSession<PalORM.PostgreSql.PostgreSqlProvider> session)
 class PalDDD.PalORM.PostgreSql.PostgreSqlProjectionCheckpointStore
   ctor(PalORM.DataSession<PalORM.PostgreSql.PostgreSqlProvider> session)
+  ctor(PalORM.DataSession<PalORM.PostgreSql.PostgreSqlProvider> session, PalORM.IDataSessionFactory<PalORM.PostgreSql.PostgreSqlProvider> sessionFactory)
 class PalDDD.PalORM.PostgreSql.PostgreSqlSagaStateStore<TState>
   ctor(PalORM.DataSession<PalORM.PostgreSql.PostgreSqlProvider> session, System.Text.Json.Serialization.Metadata.JsonTypeInfo<TState> jsonTypeInfo, System.TimeProvider clock)
 
@@ -1431,6 +1434,7 @@ class PalDDD.PalORM.Sqlite.SqlitePalOrmUnitOfWork
   ctor(PalORM.DataSession<PalORM.Sqlite.SqliteProvider> session)
 class PalDDD.PalORM.Sqlite.SqliteProjectionCheckpointStore
   ctor(PalORM.DataSession<PalORM.Sqlite.SqliteProvider> session)
+  ctor(PalORM.DataSession<PalORM.Sqlite.SqliteProvider> session, PalORM.IDataSessionFactory<PalORM.Sqlite.SqliteProvider> sessionFactory)
 class PalDDD.PalORM.Sqlite.SqliteSagaStateStore<TState>
   ctor(PalORM.DataSession<PalORM.Sqlite.SqliteProvider> session, System.Text.Json.Serialization.Metadata.JsonTypeInfo<TState> jsonTypeInfo, System.TimeProvider clock)
 

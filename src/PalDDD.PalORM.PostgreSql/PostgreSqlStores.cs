@@ -53,7 +53,13 @@ public sealed class PostgreSqlEventLog : PalOrmEventLog<PostgreSqlProvider>
 /// <summary>PostgreSQL 方言 Projection Checkpoint Store。</summary>
 public sealed class PostgreSqlProjectionCheckpointStore : PalOrmProjectionCheckpointStore<PostgreSqlProvider>
 {
+    /// <summary>构造方言 Store（无独立续租会话）。</summary>
     public PostgreSqlProjectionCheckpointStore(DataSession<PostgreSqlProvider> session) : base(session) { }
+
+    /// <summary>构造方言 Store（可注入独立续租会话工厂，见基类 T1-08 声明）。</summary>
+    public PostgreSqlProjectionCheckpointStore(DataSession<PostgreSqlProvider> session, IDataSessionFactory<PostgreSqlProvider>? sessionFactory)
+        : base(session, sessionFactory)
+    { }
 }
 
 /// <summary>PostgreSQL 方言 Idempotency Store。</summary>

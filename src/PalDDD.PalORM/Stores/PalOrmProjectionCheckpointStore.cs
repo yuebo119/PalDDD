@@ -31,11 +31,28 @@ public class PalOrmProjectionCheckpointStore<TProvider> : IProjectionCheckpointS
         Justification = "框架库基类 —— 派生类需直接访问 Session。")]
     protected readonly DataSession<TProvider> Session;
 
-    /// <summary>构造 Projection Checkpoint Store。</summary>
+    /// <summary>
+    /// T1-08（2026-12-12 审计）：可选会话工厂——续租走独立会话，避免与 handler 共享
+    /// 同一 <see cref="DataSession{TProvider}"/> 的连接/环境事务（并发命令冲突会使续租
+    /// 失败、租约到期被抢，抵消 R12 C-02 心跳修复的目的）。null = 回落 Session
+    /// （旧行为；调用方需自行保证续租与业务写不并发使用同一会话）。
+    /// </summary>
+    private readonly IDataSessionFactory<TProvider>? _sessionFactory;
+
+    /// <summary>构造 Projection Checkpoint Store（无独立续租会话，回落共享 Session）。</summary>
     public PalOrmProjectionCheckpointStore(DataSession<TProvider> session)
+        : this(session, sessionFactory: null)
+    {
+    }
+
+    /// <summary>构造 Projection Checkpoint Store（可注入独立续租会话工厂，见 <see cref="_sessionFactory"/>）。</summary>
+    public PalOrmProjectionCheckpointStore(
+        DataSession<TProvider> session,
+        IDataSessionFactory<TProvider>? sessionFactory)
     {
         ArgumentNullException.ThrowIfNull(session); // v22 C-1
         Session = session;
+        _sessionFactory = sessionFactory;
     }
 
     /// <inheritdoc />
@@ -280,12 +297,18 @@ public class PalOrmProjectionCheckpointStore<TProvider> : IProjectionCheckpointS
         ArgumentException.ThrowIfNullOrWhiteSpace(checkpoint.Position, nameof(checkpoint));
 
         var leaseUntil = now + processingTimeout;
-        var affected = await Session.ExecuteAsync(
-            $"UPDATE projection_checkpoints SET updated_at = {now}, lease_until = {leaseUntil} WHERE projection_name = {checkpoint.ProjectionName} AND source_name = {checkpoint.SourceName} AND position = {checkpoint.Position} AND revision = {checkpoint.Revision} AND status = {(int)ProjectionCheckpointStatus.Processing}",
-            ct).ConfigureAwait(false);
-        if (affected == 0)
-            return false;
-        return true;
+        FormattableString renewSql =
+            $"UPDATE projection_checkpoints SET updated_at = {now}, lease_until = {leaseUntil} WHERE projection_name = {checkpoint.ProjectionName} AND source_name = {checkpoint.SourceName} AND position = {checkpoint.Position} AND revision = {checkpoint.Revision} AND status = {(int)ProjectionCheckpointStatus.Processing}";
+
+        // T1-08：优先走独立会话（会话池工厂）——handler 正在业务会话上写投影时，
+        // 续租在另一连接上执行，二者无连接/事务级互斥。
+        if (_sessionFactory is not null)
+        {
+            await using var renewalSession = await _sessionFactory.RentAsync(ct).ConfigureAwait(false);
+            return await renewalSession.ExecuteAsync(renewSql, ct).ConfigureAwait(false) > 0;
+        }
+
+        return await Session.ExecuteAsync(renewSql, ct).ConfigureAwait(false) > 0;
     }
 
     private static void AddParam(DbCommand cmd, string name, object value)

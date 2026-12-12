@@ -46,7 +46,13 @@ public sealed class SqliteEventLog : PalOrmEventLog<SqliteProvider>
 /// <summary>SQLite 方言 Projection Checkpoint Store。</summary>
 public sealed class SqliteProjectionCheckpointStore : PalOrmProjectionCheckpointStore<SqliteProvider>
 {
+    /// <summary>构造方言 Store（无独立续租会话）。</summary>
     public SqliteProjectionCheckpointStore(DataSession<SqliteProvider> session) : base(session) { }
+
+    /// <summary>构造方言 Store（可注入独立续租会话工厂，见基类 T1-08 声明）。</summary>
+    public SqliteProjectionCheckpointStore(DataSession<SqliteProvider> session, IDataSessionFactory<SqliteProvider>? sessionFactory)
+        : base(session, sessionFactory)
+    { }
 }
 
 /// <summary>SQLite 方言 Idempotency Store。</summary>

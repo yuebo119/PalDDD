@@ -47,7 +47,13 @@ public sealed class MySqlEventLog : PalOrmEventLog<MySqlProvider>
 /// <summary>MySQL 方言 Projection Checkpoint Store。</summary>
 public sealed class MySqlProjectionCheckpointStore : PalOrmProjectionCheckpointStore<MySqlProvider>
 {
+    /// <summary>构造方言 Store（无独立续租会话）。</summary>
     public MySqlProjectionCheckpointStore(DataSession<MySqlProvider> session) : base(session) { }
+
+    /// <summary>构造方言 Store（可注入独立续租会话工厂，见基类 T1-08 声明）。</summary>
+    public MySqlProjectionCheckpointStore(DataSession<MySqlProvider> session, IDataSessionFactory<MySqlProvider>? sessionFactory)
+        : base(session, sessionFactory)
+    { }
 }
 
 /// <summary>MySQL 方言 Idempotency Store。</summary>

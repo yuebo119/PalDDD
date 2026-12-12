@@ -166,7 +166,12 @@ public static class SqlitePalOrmExtensions
         // P2/P3 修复（十七轮）：便捷注册 AddPalOrmSqliteSagaSnapshot<TState> 已提供——
         // 以具体泛型覆盖开放泛型并闭包传入 JsonTypeInfo，需 Saga 快照时调用。
         services.AddScoped<IEventLog, SqliteEventLog>();
-        services.AddScoped<IProjectionCheckpointStore, SqliteProjectionCheckpointStore>();
+        // T1-08（2026-12-12 审计）：可选注入会话池工厂——续租走独立会话，与 handler 业务会话解耦
+        // （useSessionPool=false 时 GetService 返回 null，store 回落共享 Session 的旧行为）。
+        services.AddScoped<IProjectionCheckpointStore>(sp =>
+            new SqliteProjectionCheckpointStore(
+                sp.GetRequiredService<DataSession<SqliteProvider>>(),
+                sp.GetService<IDataSessionFactory<SqliteProvider>>()));
         services.AddScoped<IIdempotencyStore, SqliteIdempotencyStore>();
         services.AddScoped<IUnitOfWork, SqlitePalOrmUnitOfWork>();
         // 2026-10-21 审计 P0：保留清理是显式 opt-in（见 RetentionOptions/AddPalRetention 文档）。
