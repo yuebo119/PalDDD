@@ -16,6 +16,14 @@
 
 ### 行为变更
 
+- **Kafka 重投不再丢消息**：升级后请注意——默认配置（自动存储 offset）下 `RejectAsync(requeue: true)` 此前只做 Seek 而不回退存储位点，Seek 与重新消费之间进程崩溃会从「本条之后」恢复，消息被静默跳过；现在 Seek 前先把存储位点拉回本条，自动提交落地的是可重投位点。已关闭自动存储改手动提交的宿主行为不变。
+
+- **内部超时不再被误当关停**：升级后请注意——Saga 步骤、Saga 补偿、周期轮询 tick 与重试执行器的用户回调中，`OperationCanceledException` 此前一律按外部取消处理（不重试、不补偿、不记 tick 失败、回调异常中断重试链）；现在只有传入令牌确实取消才走取消语义，其余 OCE 与普通失败同车道（重试/补偿/上报失败）。依赖「任意 OCE 都立即逃逸」这一旧行为的调用方会在升级后看到重试与补偿发生。
+
+- **Saga 到期扫描不再饿死无延迟行**：升级后请注意——PostgreSQL 的到期扫描（`next_check_at IS NULL` 的存量行参与筛选）此前按 `next_check_at` 升序且未声明 NULL 次序，PG 默认把 NULL 排最后，满批时 NULL 行永远租不到；现在 PG 分支显式 `NULLS FIRST`，Dapper/PalORM/EF 三条路径一致。SQLite 与 MySQL 的 NULL 本就排最前，SQL 文本不变。
+
+- **实体相等性与事件链可观测增强**：升级后请注意——`Entity<TId>.IsTransient()` 改为可覆盖（Id 默认值有合法业务含义时可自定义判据）；新增 `protected virtual EqualityType` 钩子，ORM 代理场景下实体可声明真实类型，代理实例与实体实例同 Id 即相等（默认仍为精确 `GetType()` 比较）；新增 `paldd.entity.event_chain_truncated` 计数器，跨聚合共享同一事件实例导致事件链截断时可观测。内建指标计数 32→33。
+
 - **Inbox 逐消息日志降为 Debug**：升级后请注意——收件箱「已处理」与「已跳过」两条逐条日志从 Information 级降到 Debug 级，默认日志级别下不再逐条输出。逐消息观测改由 `paldd.inbox.processed` / `paldd.inbox.skipped` 计数器承担（零分配、零 tag）；需要逐条排查时把日志级别临时调到 Debug 即可恢复原文案，EventId（1001/1002）保持不变。
 
 - **PG 通知器退化为信号源**：升级后请注意——注册了 `AddPalOutbox()` 的宿主，LISTEN/NOTIFY 收到通知后不再由通知器自己再跑一条批处理循环，而是唤醒后台轮询循环立即执行（经 `IOutboxWakeUpSignal`）。效果是消除轮询周期延迟，且同一时刻只有一条投递循环在跑；未调用 `AddPalOutbox()` 时回退为原形态。

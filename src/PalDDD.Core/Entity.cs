@@ -10,6 +10,7 @@
 // ═══════════════════════════════════════════════════════════════
 
 using System.Diagnostics.CodeAnalysis;
+using PalDDD.Core.Diagnostics;
 
 namespace PalDDD.Core;
 
@@ -52,6 +53,12 @@ public abstract class Entity
         //    Raise 给实体 B 会清掉其 Next，A 的链从此断为 [该事件]，后续事件静默不可达。
         //    事件不可跨聚合共享；确需同一事实传播给多个聚合时请各自 Raise 新实例。
         if (ReferenceEquals(_tail, @event)) return;
+        // T0-04（2026-12-12 审计）：事件链截断检测。@event.Next 非空说明该事件已挂在
+        // 另一条链中（或本链中部）——下方的 Next=null 会把原链从此处截断，后续事件静默
+        // 不可达。这是调用方违反「事件不可跨聚合共享」契约的可观测信号：计数 + 继续
+        //（不抛异常，保持既有防御性行为）。
+        if (@event.Next is not null)
+            PalMetrics.DomainEventChainTruncated.Add(1);
         @event.Next = null;
         if (_head is null) { _head = _tail = @event; }
         else { _tail!.Next = @event; _tail = @event; }
@@ -98,8 +105,27 @@ public abstract class Entity<TId> : Entity
         Id = id;
     }
 
-    /// <summary>判断实体是否为瞬时状态（尚未持久化，Id 为默认值）</summary>
-    public bool IsTransient() => EqualityComparer<TId>.Default.Equals(Id, default);
+    /// <summary>
+    /// 判断实体是否为瞬时状态（尚未持久化，Id 为默认值）。
+    /// <para>
+    /// T0-04（2026-12-12 审计）：改为 virtual——默认策略是「Id 等于 <c>default(TId)</c>」，
+    /// 当 Id 类型的默认值有合法业务含义（如 int 自增主键从 0 开始且 0 可持久化）时，
+    /// 派生实体可覆盖本方法给出自定义判据。覆盖时须同步 <see cref="GetHashCode"/> 依赖的
+    /// 同一判据（两者都经本方法，覆盖一处即一致）。
+    /// </para>
+    /// </summary>
+    public virtual bool IsTransient() => EqualityComparer<TId>.Default.Equals(Id, default);
+
+    /// <summary>
+    /// 相等性比较使用的实体类型——默认 <see cref="object.GetType"/>。
+    /// <para>
+    /// T0-04（2026-12-12 审计）：ORM 懒加载代理（EF Core / Castle DynamicProxy）的运行时类型
+    /// 是实体的动态子类，精确 GetType 比较会把「代理实例 vs 实体实例」判为不等（同 Id 也
+    /// 判不等）。命中该场景的实体覆盖本属性返回真实实体类型（如 <c>typeof(Order)</c>），
+    /// Equals 即按覆盖后的类型比较。
+    /// </para>
+    /// </summary>
+    protected virtual Type EqualityType => GetType();
 
     /// <summary>
     /// 判断两个实体是否相等 —— 基于 Id 的值相等性。
@@ -114,7 +140,8 @@ public abstract class Entity<TId> : Entity
         // Contains(同一实例) 找不到自身。引用相等先行短路，与 GetHashCode 的
         // "瞬态以引用相等性为准" 设计声明对齐。
         if (ReferenceEquals(this, obj)) return true;
-        if (obj is not Entity<TId> other || GetType() != other.GetType()) return false;
+        // T0-04：经 EqualityType 钩子比较——ORM 代理场景由实体覆盖返回真实类型。
+        if (obj is not Entity<TId> other || EqualityType != other.EqualityType) return false;
         if (IsTransient() || other.IsTransient()) return false;
         return EqualityComparer<TId>.Default.Equals(Id, other.Id);
     }

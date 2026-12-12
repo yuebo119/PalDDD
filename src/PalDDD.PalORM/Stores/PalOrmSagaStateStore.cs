@@ -144,8 +144,14 @@ public class PalOrmSagaStateStore<TProvider, TState> : ISagaStateStore<TState>, 
         if (TProvider.SupportsReturningClause)
         {
             var dueClause = dueOnly ? " AND (next_check_at IS NULL OR next_check_at <= @p4)" : string.Empty;
+            // T0-03（2026-12-12 审计）：PG 的 ASC 排序默认 NULLS LAST——due 扫描里
+            // next_check_at 为 NULL（立即可执行哨兵）的行会被满批非 NULL 行永久挤出。
+            // 显式 NULLS FIRST 对齐 leased_until 的非 due 分支；SQLite/MySQL ASC 天然
+            // NULL 最前，保持原句。哨兵语义与列可空性不动。
             var orderClause = dueOnly
-                ? " ORDER BY next_check_at, created_at"
+                ? TProvider.Dialect == global::PalORM.SqlDialect.PostgreSql
+                    ? " ORDER BY next_check_at NULLS FIRST, created_at"
+                    : " ORDER BY next_check_at, created_at"
                 : TProvider.Dialect == global::PalORM.SqlDialect.PostgreSql
                     ? " ORDER BY leased_until NULLS FIRST, created_at"
                     : " ORDER BY (leased_until IS NULL) DESC, leased_until, created_at";

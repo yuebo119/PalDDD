@@ -369,9 +369,11 @@ TState>(DbContextOptions options) : DbContext(options), ISagaStateStore<TState>,
         var dueClause = dueBefore is null
             ? string.Empty
             : $"AND ({ids.NextCheckAt} IS NULL OR {ids.NextCheckAt} <= {{6}})";
+        // T0-03（2026-12-12 审计）：due 扫描排序必须显式 NULLS FIRST——PG 的 ASC 默认
+        // NULLS LAST，next_check_at 为 NULL（立即可执行哨兵）的行在满批时被永久挤出。
         var orderBy = dueBefore is null
             ? $"{ids.LeasedUntil} NULLS FIRST, {ids.SagaId}"
-            : $"{ids.NextCheckAt}, {ids.SagaId}";
+            : $"{ids.NextCheckAt} NULLS FIRST, {ids.SagaId}";
 
         var sql = $@"UPDATE {ids.Table}
 SET {ids.LeasedBy} = {{0}}, {ids.LeasedUntil} = {{1}}, {ids.Version} = {ids.Version} + 1

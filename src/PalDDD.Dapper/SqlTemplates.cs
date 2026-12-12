@@ -426,6 +426,9 @@ public static class SqlTemplates
     // RETURNING/MySQL 变体用 `ORDER BY next_check_at, created_at`。**在用形态才是权威**——
     // 到期扫描按到期时刻取批（先到期的先租），按创建序会饿死后创建的已到期 Saga。
     // 若未来把某分支改回非 RETURNING 形态，必须同步排序键，否则会静默改变公平性。
+    // T0-03（2026-12-12 审计）：PG 的 ASC 默认 NULLS LAST——在用 PG 变体必须显式
+    // NULLS FIRST，否则 next_check_at 为 NULL（立即可执行哨兵）的存量行在满批时被
+    // 非 NULL 到期行永久挤出。SQLite/MySQL 的 ASC 天然 NULL 最前，句面不动。
 
     public const string SagaLeaseActiveDue =
         "UPDATE saga_states SET leased_by=@owner, leased_until=@until, version=version+1 WHERE saga_id IN (SELECT saga_id FROM saga_states WHERE status IN (0, 5) AND (leased_until IS NULL OR leased_until <= @now) AND (next_check_at IS NULL OR next_check_at <= @now) ORDER BY created_at LIMIT @n)";
@@ -434,7 +437,7 @@ public static class SqlTemplates
         "UPDATE saga_states SET leased_by=@owner, leased_until=@until, version=version+1 WHERE saga_id IN (SELECT saga_id FROM saga_states WHERE status IN (0, 5) AND (leased_until IS NULL OR leased_until <= @now) AND (next_check_at IS NULL OR next_check_at <= @now) ORDER BY created_at LIMIT @n FOR UPDATE SKIP LOCKED)";
 
     public const string SagaLeaseActiveDuePGReturning =
-        "UPDATE saga_states SET leased_by=@owner, leased_until=@until, version=version+1 WHERE saga_id IN (SELECT saga_id FROM saga_states WHERE status IN (0, 5) AND (leased_until IS NULL OR leased_until <= @now) AND (next_check_at IS NULL OR next_check_at <= @now) ORDER BY next_check_at, created_at LIMIT @n FOR UPDATE SKIP LOCKED) RETURNING *";
+        "UPDATE saga_states SET leased_by=@owner, leased_until=@until, version=version+1 WHERE saga_id IN (SELECT saga_id FROM saga_states WHERE status IN (0, 5) AND (leased_until IS NULL OR leased_until <= @now) AND (next_check_at IS NULL OR next_check_at <= @now) ORDER BY next_check_at NULLS FIRST, created_at LIMIT @n FOR UPDATE SKIP LOCKED) RETURNING *";
 
     public const string SagaLeaseActiveDueSqliteReturning =
         "UPDATE saga_states SET leased_by=@owner, leased_until=@until, version=version+1 WHERE saga_id IN (SELECT saga_id FROM saga_states WHERE status IN (0, 5) AND (leased_until IS NULL OR leased_until <= @now) AND (next_check_at IS NULL OR next_check_at <= @now) ORDER BY next_check_at, created_at LIMIT @n) RETURNING *";

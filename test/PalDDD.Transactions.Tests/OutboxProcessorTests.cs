@@ -111,8 +111,10 @@ public sealed class OutboxProcessorTests
     [Test]
     public async Task ExecuteAsync_CancellationDuringTick_ContinuesWhenStopTokenIsNotCancelled(CancellationToken cancellationToken)
     {
-        // 💡 下游 lease 抛 OperationCanceledException(非 stoppingToken) 时，
-        //   ｜ 轮询循环视为「下游取消但 Host 未关停」——静默忽略，不记 error。
+        // 💡 下游 lease 抛 OperationCanceledException(非 stoppingToken) 时：
+        //   ｜ 轮询循环必须继续（不中断服务），且按一次 tick 失败上报——
+        //   ｜ T0-02（2026-12-12 审计）修正了旧语义：修前该 OCE 被静默吞掉，
+        //   ｜ 失败信号永久丢失（修前断言 ErrorCount==0 锁定的正是该吞弃行为）。
         var store = new CancellingOutboxStore();
         var logger = new CapturingLogger<OutboxProcessor>();
         var timeProvider = new FakeTimeProvider(DateTimeOffset.Parse("2026-09-17T12:00:00+00:00"));
@@ -131,8 +133,10 @@ public sealed class OutboxProcessorTests
         using var stopCts = new CancellationTokenSource(TimeSpan.FromSeconds(2));
         await processor.StopAsync(stopCts.Token);
 
-        await Assert.That(store.LeaseCallCount >= 2).IsTrue();
-        await Assert.That(logger.ErrorCount).IsEqualTo(0);
+        await Assert.That(store.LeaseCallCount >= 2).IsTrue()
+            .Because("tick 失败不得中断轮询循环");
+        await Assert.That(logger.ErrorCount).IsGreaterThanOrEqualTo(1)
+            .Because("非外部取消的 OCE 必须上报 OnTickFailed（修前被静默吞掉）");
     }
 
     // ─── T1.2 自适应排空（2026-10-11 优化实施轮）─────────────────

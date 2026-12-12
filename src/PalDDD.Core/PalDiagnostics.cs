@@ -212,13 +212,14 @@ public static class PalActivitySource
 /// EventsConsumed/OutboxPending/SagaActive/BehaviorDuration）——声明但框架零调用，
 /// 误导用户认为会产出数据。需要这些指标时在调用方自行 Meter.CreateCounter 并 Add。
 /// <para>
-/// 📐 <b>零 tag 设计声明（v25 P3 勘正族 C11 · ITM-229 精神显式化）</b>：全部 32 个活 Counter
+/// 📐 <b>零 tag 设计声明（v25 P3 勘正族 C11 · ITM-229 精神显式化）</b>：全部 33 个活 Counter
 /// （计数沿革：v71 增 SagaScanFailed；v72 勘正同步为当时计数；v3.0.0 增
 /// <c>paldd.outbox.dead</c> 与 <c>paldd.outbox.persist_failed</c> 后此处计数再次未同步，
 /// 2026-09-23 复查修正为 23；2026-10-18 ADR-030 遥测接入增五个 <c>paldd.stream.*</c> 计数器
 /// 后为 28；2026-10-21 评审补计 ADR-031 的 <c>paldd.stream.attached</c> /
 /// <c>paldd.stream.gap</c> 后为 30；2026-11-07 审计 S3 补计
-/// <c>paldd.broker.consume_failed</c> / <c>paldd.broker.publish_failed</c> 后为 32）
+/// <c>paldd.broker.consume_failed</c> / <c>paldd.broker.publish_failed</c> 后为 32；
+/// 2026-12-12 T0-04 增 <c>paldd.entity.event_chain_truncated</c> 后为 33）
 /// 有意零 tag——框架层零分配纪律（无 tag 的 <c>Add(T)</c> 是零额外分配路径，带 tag 调用引入
 /// 键值对构造开销）+ 指标基数安全（事件类型/投影名/流名等维度随业务无界增长，tag 化会造成
 /// 时序库基数爆炸）。调用方需要维度时用自身 <c>Meter.CreateCounter</c> 自建带 tag Counter；
@@ -232,6 +233,14 @@ public static class PalMetrics
     /// <summary>领域事件处理器成功调用总数</summary>
     public static readonly Counter<long> EventHandlersHandled = Meter.CreateCounter<long>(
         "paldd.event_handlers.handled", description: "领域事件处理器成功调用总数");
+
+    /// <summary>
+    /// 领域事件链被截断的次数（T0-04，2026-12-12）——RaiseEvent 发现事件已挂在另一条链中
+    /// （或本链中部）而将其 Next 清零时计数。非零表示调用方违反「事件不可跨聚合共享」契约，
+    /// 原链的后续事件静默不可达。
+    /// </summary>
+    public static readonly Counter<long> DomainEventChainTruncated = Meter.CreateCounter<long>(
+        "paldd.entity.event_chain_truncated", description: "领域事件链截断次数（跨聚合共享事件实例）");
 
     /// <summary>领域事件处理器失败调用总数</summary>
     public static readonly Counter<long> EventHandlersFailed = Meter.CreateCounter<long>(

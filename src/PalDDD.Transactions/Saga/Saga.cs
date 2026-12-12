@@ -523,8 +523,11 @@ public abstract class Saga<TState> where TState : SagaState, new()
             {
                 return await attempt(ct).ConfigureAwait(false);
             }
-            catch (OperationCanceledException)
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
             {
+                // T0-02（2026-12-12 审计）：只有外部取消才直接逃逸。修前任意 OCE 都被当
+                // 关停——步骤内部 linked-CTS 超时（TaskCanceledException）既不重试也不补偿，
+                // 与「瞬时失败」语义相悖。非外部取消的 OCE 落入下方重试/补偿车道。
                 throw;
             }
             catch (Exception ex) when (attemptNo < MaxRetries)
@@ -534,9 +537,11 @@ public abstract class Saga<TState> where TState : SagaState, new()
                 (failures ??= []).Add(ex);
                 await Task.Delay(ComputeRetryDelaySafely(attemptNo + 1), Clock, ct).ConfigureAwait(false);
             }
-            catch (Exception ex) when (ex is not OperationCanceledException)
+            catch (Exception ex)
             {
                 // 所有重试耗尽 — 补偿所有已成功执行的步骤（含当前步骤如果有补偿）
+                // T0-02：过滤放宽为全部异常——外部取消已被上一 catch 拦截，此处残留的
+                // OCE 只可能是非外部取消（超时），须与普通失败同样进入补偿。
                 (failures ??= []).Add(ex);
 
                 // 三十八轮 P3：观察者异常被吞，原始步骤异常 ex 继续传播

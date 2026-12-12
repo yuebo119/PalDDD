@@ -2257,6 +2257,9 @@ public sealed class SagaTimeoutProcessorTests
     {
         // R11 F7 回归锁：批内第二个 saga 补偿抛 OCE 时，第一个已补偿 saga 的终态必须
         // 在抛出前落库；原实现直接 throw，循环后的 flush 不可达。
+        // T0-02（2026-12-12 审计）语义变更：OCE 来自补偿动作自身而外部令牌未取消，
+        // 不再当关停逃逸——现在按补偿失败收集（AggregateException 落单条 Saga 失败日志），
+        // CheckTimeoutsAsync 正常完成。本用例的「第一个终态必须落库」断言保持不变。
         var first = new OrderSagaState { CurrentState = "Waiting" };
         first.StepStartedAt["Waiting|OrderPlacedSagaEvent"] = DateTimeOffset.UnixEpoch;
         first.ExecutedStepKeys.Add("Waiting|OrderPlacedSagaEvent");
@@ -2271,8 +2274,7 @@ public sealed class SagaTimeoutProcessorTests
             new FixedOptionsMonitor<SagaProcessorOptions>(new SagaProcessorOptions()),
             TimeProvider.System);
 
-        await Assert.That(async () => await processor.CheckTimeoutsAsync(CancellationToken.None))
-            .Throws<OperationCanceledException>();
+        await processor.CheckTimeoutsAsync(CancellationToken.None);
 
         await Assert.That(store.SavedTerminals.Any(s => s.SagaId == first.SagaId && s.Status == SagaStatus.Compensated)).IsTrue();
         // 第二个 saga 的 OCE 路径只落租约释放（Active），不得被误标补偿终态。

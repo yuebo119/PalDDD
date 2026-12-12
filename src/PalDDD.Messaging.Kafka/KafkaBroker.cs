@@ -700,6 +700,18 @@ public sealed class KafkaBroker : MessageBrokerBase, IAsyncDisposable, IMessageB
                             case AckKind.Seek:
                                 // Seek 回到本条 offset；分区跟踪状态作废（其后的确认都不再有效）。
                                 offsetTracker.Reset(command.Offset.TopicPartition);
+                                // P0 勘正（2026-12-12 全量审计）：自动存储模式下 Seek 前必须先回退
+                                // 存储位点。librdkafka 在 Consume 返回消息时即自动存储 offset+1；
+                                // 只 Seek 不回退时，Seek 与重新消费之间若进程崩溃/提交周期落地，
+                                // 恢复后从 offset+1 继续——Reject(requeue:true) 声称的重投被静默
+                                // 吞掉（默认配置下的丢消息）。先 StoreOffset(本条) 把存储位点拉回，
+                                // 自动提交随后提交的即是可重投位点。
+                                // 残余窗口：自动提交若已提交更高位点且崩溃发生在 StoreOffset 之前
+                                // 的下一个提交周期内，仍会跳过本条——这是 auto.commit 固有的
+                                // at-most-once 窗口，封死需关闭 auto store 改手动提交（T0-01 另选项，
+                                // 未采纳以保持默认配置行为不变）。
+                                if (!manualStore)
+                                    consumer.StoreOffset(command.Offset);
                                 consumer.Seek(command.Offset);
                                 consecutiveSeeks = Math.Min(consecutiveSeeks + 1, MaxSeekBackoffShift);
                                 // 测试缝取值（SeekBackoffInitialMs/MaxMs）须在 SubscribeAsync 之前设置；

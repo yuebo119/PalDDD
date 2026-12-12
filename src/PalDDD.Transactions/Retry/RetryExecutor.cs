@@ -96,9 +96,11 @@ public static class RetryExecutor
                 var failures = attempt;
                 // FIX-020 次级（2026-11-08）：用户回调异常隔离——避免回调异常中止重试链
                 // 并掩盖原始 operation 异常。ShouldRetry 异常按「不重试」降级；OnRetry 异常吞掉。
-                if (failures > options.MaxRetries || !TryEvaluateShouldRetry(options, ex))
+                // T0-02（2026-12-12 审计）：只有外部取消的 OCE 才传播；回调自身抛的 OCE
+                // 与普通回调异常同口径降级（见 TryEvaluateShouldRetry 注释）。
+                if (failures > options.MaxRetries || !TryEvaluateShouldRetry(options, ex, cancellationToken))
                     throw;
-                TryInvokeOnRetry(options, ex, failures);
+                TryInvokeOnRetry(options, ex, failures, cancellationToken);
                 await Task.Delay(ComputeDelaySafely(options.BackoffPolicy, failures), clock, cancellationToken)
                     .ConfigureAwait(false);
             }
@@ -131,9 +133,9 @@ public static class RetryExecutor
             {
                 var failures = attempt;
                 // FIX-020 次级（2026-11-08）：用户回调异常隔离（同无返回值版本）。
-                if (failures > options.MaxRetries || !TryEvaluateShouldRetry(options, ex))
+                if (failures > options.MaxRetries || !TryEvaluateShouldRetry(options, ex, cancellationToken))
                     throw;
-                TryInvokeOnRetry(options, ex, failures);
+                TryInvokeOnRetry(options, ex, failures, cancellationToken);
                 await Task.Delay(ComputeDelaySafely(options.BackoffPolicy, failures), clock, cancellationToken)
                     .ConfigureAwait(false);
             }
@@ -144,22 +146,28 @@ public static class RetryExecutor
     /// <summary>
     /// 回调异常隔离（FIX-020 次级，2026-11-08）：用户回调异常不得中止重试链或掩盖原始异常。
     /// ShouldRetry 异常按「不重试」降级；OnRetry 异常吞掉。
+    /// T0-02（2026-12-12 审计）：OCE 只在调用方已取消时传播，回调自身抛的 OCE 按回调异常
+    /// 降级——修前过滤无条件排除 OCE，回调的 TaskCanceledException 会冒充外部取消中断链。
     /// </summary>
-    private static bool TryEvaluateShouldRetry(RetryOptions options, Exception ex)
+    private static bool TryEvaluateShouldRetry(
+        RetryOptions options, Exception ex, CancellationToken cancellationToken)
     {
         try { return options.ShouldRetry?.Invoke(ex) ?? true; }
-        catch (Exception callbackEx) when (callbackEx is not OperationCanceledException)
+        catch (Exception callbackEx) when (
+            callbackEx is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
         {
             return false;
         }
     }
 
-    private static void TryInvokeOnRetry(RetryOptions options, Exception ex, int failures)
+    private static void TryInvokeOnRetry(
+        RetryOptions options, Exception ex, int failures, CancellationToken cancellationToken)
     {
         try { options.OnRetry?.Invoke(ex, failures); }
-        catch (Exception callbackEx) when (callbackEx is not OperationCanceledException)
+        catch (Exception callbackEx) when (
+            callbackEx is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
         {
-            // OnRetry 异常仅吞掉（不中断重试链）。
+            // OnRetry 异常仅吞掉（不中断重试链）；外部取消的 OCE 照旧传播。
         }
     }
 

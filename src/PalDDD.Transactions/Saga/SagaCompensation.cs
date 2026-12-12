@@ -124,14 +124,19 @@ internal sealed class SagaCompensation<TState>
             {
                 await targets[i].CompensateAsync!(state, ct).ConfigureAwait(false);
             }
-            catch (OperationCanceledException)
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
             {
-                // P3 声明（OCE 丢 failures 边界，不动行为）：前序补偿已失败（failures 非空）
-                // 而后续补偿抛 OCE 时，此处 throw 使已收集的 failures 随之丢弃——调用方只见
-                // OCE，AggregateException 不再抛出。取舍：把 OCE 嫁接进 AggregateException
-                // 会改变取消语义优先级（取消应立即传播），且补偿动作的幂等契约（SagaStep.
-                // CompensateAsync remarks）保证重入补偿可再次产生失败信息；保留 OCE 立即
-                // 逃逸的现有语义，运维侧由 SagaCompensationFailed 指标（计数不丢）兜底观测。
+                // T0-02 勘正（2026-12-12 审计）：原 P3 声明的「OCE 一律立即逃逸」把补偿
+                // 动作内部 linked-CTS 超时也当关停——后续步骤不再补偿、failures 丢弃。
+                // 现在只有外部取消才逃逸；非外部 OCE 落入下方 catch，与普通失败同样
+                // 计数并继续后续补偿。
+                // P3 声明（OCE 丢 failures 边界，外部取消时行为不变）：前序补偿已失败
+                //（failures 非空）而后续补偿抛外部取消 OCE 时，此处 throw 使已收集的
+                // failures 随之丢弃——调用方只见 OCE，AggregateException 不再抛出。取舍：
+                // 把 OCE 嫁接进 AggregateException 会改变取消语义优先级（取消应立即传播），
+                // 且补偿动作的幂等契约（SagaStep.CompensateAsync remarks）保证重入补偿可
+                // 再次产生失败信息；保留 OCE 立即逃逸的现有语义，运维侧由
+                // SagaCompensationFailed 指标（计数不丢）兜底观测。
                 throw;
             }
             catch (Exception ex)

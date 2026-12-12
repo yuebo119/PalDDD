@@ -113,13 +113,13 @@ public abstract partial class PeriodicBackgroundProcessor : BackgroundService
 
                 try { await ExecuteTickAsync(stoppingToken).ConfigureAwait(false); }
                 catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { break; }
-                // ITM-166 修复（声明）：此分支为 OCE 吞弃的边界声明——当前 ExecuteTickAsync
+                // ITM-166 修复（声明）：此分支为外部取消的边界声明——当前 ExecuteTickAsync
                 // 只接收 stoppingToken，tick 内部无 linked-CTS 超时（OutboxBatchProcessor/
-                // SagaProcessor 均未创建带独立超时的 CTS），因此"下游取消但 Host 未关停"
-                // 的 OCE 理论不可达。保留该分支是防御性边界：若未来 tick 引入内部超时
-                // linked-CTS，其 OCE 不应计入 OnTickFailed（失败指标/日志不应记录取消），
-                // 也不应中断整个轮询循环。语义：静默忽略是设计性吞弃，非异常处理遗漏。
-                catch (OperationCanceledException) { /* 下游取消但 Host 未关停，静默忽略（见上方边界声明） */ }
+                // SagaProcessor 均未创建带独立超时的 CTS）。
+                // T0-02 勘正（2026-12-12 审计）：修前任意 OCE 都静默吞弃（过滤缺 when），
+                // 未来 tick 引入内部超时 linked-CTS 时该 OCE 既不记 OnTickFailed 也不中断
+                // 循环，失败信号永久静默。现在只有外部关停取消才静默；非外部 OCE 落入
+                // 下方 catch (Exception) 按一次 tick 失败上报 OnTickFailed。
                 catch (ObjectDisposedException) when (_disposed)
                 {
                     // v20 A-P3-1 机理勘正：Dispose 与等待/执行竞态——_disposed 为 true
