@@ -153,8 +153,20 @@ internal sealed class SagaCompensation<TState>
         }
 
         if (failures is not null)
+        {
+            // T1-03（2026-12-12 审计）：补偿失败必须迁移终态——修前 Status 停留在原值，
+            // 超时扫描（只租 Active/AWD）再次命中同一 Saga 并重复触发补偿，而
+            // CompensationFailed 终态永不落库。CurrentState 同步为失败态名（对齐
+            // SagaProcessor 超时车道 :342-343 的形态）。
+            state.CurrentState = SagaState.CompensationFailedStateName;
+            state.Status = SagaStatus.CompensationFailed;
             throw new AggregateException(
                 $"Compensation failed for {failures.Count} of {targets.Count} steps.", failures);
+        }
+
+        // T1-03：补偿全成功迁移 Compensated 终态——二次扫描不再命中，重复补偿消除；
+        // 终态随调用方下一次 SaveChangesAsync 落库（超时车道已自行置同值，幂等）。
+        state.Status = SagaStatus.Compensated;
 
         // v4 批 D（S4）：重试耗尽/故障补偿车道的成功补偿计数。此前只有 SagaProcessor 的超时
         // 兜底车道计 SagaCompensated（PalDiagnostics.cs 的 description 写「Saga 补偿总数」，

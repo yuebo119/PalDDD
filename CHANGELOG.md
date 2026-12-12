@@ -16,6 +16,8 @@
 
 ### 行为变更
 
+- **Saga 补偿后迁移终态**：升级后请注意——补偿动作执行完成后 Saga 不再停留在原状态：全部成功迁移为 `Compensated`，有失败迁移为 `CompensationFailed` 且 `CurrentState` 同步为该态名。效果是超时扫描（只租 `Active`/`AwaitingHumanDecision`）不会再次命中同一 Saga 重复补偿，`CompensationFailed` 终态会随下一次保存落库。依赖「补偿后 Status 仍为 Active」的调用方需按新终态分支处理。
+
 - **Kafka 重投不再丢消息**：升级后请注意——修前默认配置（自动存储 offset）下 `RejectAsync(requeue: true)` 只做 Seek 而不回退存储位点，Seek 与重新消费之间进程崩溃或自动提交先行落地会从「本条之后」恢复，消息被静默跳过。librdkafka 在自动存储模式下禁止手动 `StoreOffset`（`ERR__INVALID_ARG`，真库实证「Local: Invalid argument or configuration」），因此修法是订阅时强制关闭自动 offset 存储：位点改由框架确认水印在确认/拒绝时显式推进（成功确认才前进，拒绝不前进，重启按最后提交位点重投）。默认语义随之变化：Kafka 订阅由 at-most-once 变为确认驱动的 at-least-once——handler 抛异常或未结算的消息不再被自动跳过，会在重启后重投；`EnableAutoCommit` 默认仍为 true（按周期提交存储位点），显式关闭时每次确认会立即 `Commit`。
 
 - **内部超时不再被误当关停**：升级后请注意——Saga 步骤、Saga 补偿、周期轮询 tick 与重试执行器的用户回调中，`OperationCanceledException` 此前一律按外部取消处理（不重试、不补偿、不记 tick 失败、回调异常中断重试链）；现在只有传入令牌确实取消才走取消语义，其余 OCE 与普通失败同车道（重试/补偿/上报失败）。依赖「任意 OCE 都立即逃逸」这一旧行为的调用方会在升级后看到重试与补偿发生。
