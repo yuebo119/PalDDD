@@ -83,6 +83,23 @@ public sealed class ProjectionCrossStackMatrixTests
         await store.ResetAsync("matrix-projection", "matrix-source", ct);
         var afterReset = await store.TryStartAsync("matrix-projection", "matrix-source", "pos-1", now.AddSeconds(6), timeout, ct);
         await Assert.That(afterReset).IsTypeOf<ProjectionCheckpoint>();
+
+        // T1-07：四栈三态能力——Started / HeldByOther / AlreadyCompleted 可区分。
+        var three = (IProjectionStartStateStore)store;
+        var s1 = await three.TryStartWithOutcomeAsync(
+            "matrix-projection", "matrix-source", "pos-3", now.AddSeconds(7), timeout, ct);
+        await Assert.That(s1.Outcome).IsEqualTo(ProjectionStartOutcome.Started);
+        await Assert.That(s1.Checkpoint is null).IsFalse();
+
+        var s2 = await three.TryStartWithOutcomeAsync(
+            "matrix-projection", "matrix-source", "pos-3", now.AddSeconds(8), timeout, ct);
+        await Assert.That(s2.Outcome).IsEqualTo(ProjectionStartOutcome.HeldByOther)
+            .Because("同位置租约未到期，必须区分于已完成");
+
+        await store.MarkCompletedAsync(s1.Checkpoint!, now.AddSeconds(9), ct);
+        var s3 = await three.TryStartWithOutcomeAsync(
+            "matrix-projection", "matrix-source", "pos-3", now.AddSeconds(10), timeout, ct);
+        await Assert.That(s3.Outcome).IsEqualTo(ProjectionStartOutcome.AlreadyCompleted);
     }
 
     private static async Task ExecuteAsync(DbConnection connection, CancellationToken ct)

@@ -36,7 +36,7 @@
 
 - **Saga 失效栅栏取消窗口**：`AcquireInvalidationFenceAsync` 改为先获取 per-saga 栅栏再写失效集——修前在取消/关停窗口获取栅栏失败时，失效标记已永久写入而补偿从未执行，该 Saga 的后续决策与中断注册被永久拒绝。取消路径现在零副作用，可重试。〔内部〕
 
-- **投影检查点三态启动**：新增 `IProjectionStartStateStore` 能力接口与 `ProjectionStartOutcome`（Started / AlreadyCompleted / HeldByOther / NotReady）——区分「已完成」与「被他人持有」。处理器分组路径遇 `HeldByOther` 直接放弃本组且不改写组首锚点（修前标 Failed 让下一轮重试并再次撞上持有者，形成 Failed 翻转与重试风暴）；未实现该接口的自定义存储回落旧 null 语义，行为不变。本轮落地 InMemory 栈，Dapper/PalORM/EF 三栈随 T1-07 实现。〔内部〕
+- **投影检查点三态启动**：新增 `IProjectionStartStateStore` 能力接口与 `ProjectionStartOutcome`（Started / AlreadyCompleted / HeldByOther / NotReady）——区分「已完成」与「被他人持有」。处理器分组路径遇 `HeldByOther` 直接放弃本组且不改写组首锚点（修前标 Failed 让下一轮重试并再次撞上持有者，形成 Failed 翻转与重试风暴）；未实现该接口的自定义存储回落旧 null 语义，行为不变。四栈（InMemory / Dapper / PalORM / EF Core）均已实现，跨栈矩阵含三态断言。〔内部〕
 
 - **消费健康位按订阅聚合**：Kafka 与 RabbitMQ 的 `IsConsumingHealthy` 由 broker 级单值改为按订阅条目聚合——一个订阅恢复不再掩盖另一个订阅的死亡，正常退订窗口的在飞 ack/nack 失败也不再拉红整体健康态（Kafka 的退订会移除本订阅条目；Rabbit 的失败置位判据并入订阅 CTS 检查）。〔内部〕
 

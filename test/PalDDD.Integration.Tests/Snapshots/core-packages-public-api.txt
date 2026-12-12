@@ -433,6 +433,7 @@ class PalDDD.Dapper.DapperProjectionCheckpointStore
   method System.Threading.Tasks.ValueTask<System.Boolean> RenewLeaseAsync(PalDDD.Projections.ProjectionCheckpoint checkpoint, System.DateTimeOffset now, System.TimeSpan processingTimeout, System.Threading.CancellationToken ct)
   method System.Threading.Tasks.ValueTask ResetAsync(System.String projectionName, System.String sourceName, System.Threading.CancellationToken ct)
   method System.Threading.Tasks.ValueTask<PalDDD.Projections.ProjectionCheckpoint> TryStartAsync(System.String projectionName, System.String sourceName, System.String position, System.DateTimeOffset startedAt, System.TimeSpan processingTimeout, System.Threading.CancellationToken ct)
+  method System.Threading.Tasks.ValueTask<PalDDD.Projections.ProjectionStartResult> TryStartWithOutcomeAsync(System.String projectionName, System.String sourceName, System.String position, System.DateTimeOffset startedAt, System.TimeSpan processingTimeout, System.Threading.CancellationToken ct)
 class PalDDD.Dapper.DapperRetentionStore
   ctor(System.Data.Common.DbConnection connection, PalDDD.Dapper.DapperDbType dbType)
   method System.Threading.Tasks.ValueTask<System.Int32> DeleteExpiredIdempotencyAsync(System.DateTimeOffset now, System.Int32 batchSize, System.Threading.CancellationToken ct)
@@ -1273,6 +1274,7 @@ class PalDDD.PalORM.Stores.PalOrmProjectionCheckpointStore<TProvider>
   method System.Threading.Tasks.ValueTask<System.Boolean> RenewLeaseAsync(PalDDD.Projections.ProjectionCheckpoint checkpoint, System.DateTimeOffset now, System.TimeSpan processingTimeout, System.Threading.CancellationToken ct)
   method System.Threading.Tasks.ValueTask ResetAsync(System.String projectionName, System.String sourceName, System.Threading.CancellationToken ct)
   method System.Threading.Tasks.ValueTask<PalDDD.Projections.ProjectionCheckpoint> TryStartAsync(System.String projectionName, System.String sourceName, System.String position, System.DateTimeOffset startedAt, System.TimeSpan processingTimeout, System.Threading.CancellationToken ct)
+  method System.Threading.Tasks.ValueTask<PalDDD.Projections.ProjectionStartResult> TryStartWithOutcomeAsync(System.String projectionName, System.String sourceName, System.String position, System.DateTimeOffset startedAt, System.TimeSpan processingTimeout, System.Threading.CancellationToken ct)
 class PalDDD.PalORM.Stores.PalOrmRetentionStore<TProvider>
   ctor(PalORM.DataSession<TProvider> session)
   method System.Threading.Tasks.ValueTask<System.Int32> DeleteExpiredIdempotencyAsync(System.DateTimeOffset now, System.Int32 batchSize, System.Threading.CancellationToken ct)
@@ -1568,6 +1570,7 @@ class PalDDD.Projections.ProjectionCheckpointDbContext
   method System.Threading.Tasks.ValueTask<System.Boolean> RenewLeaseAsync(PalDDD.Projections.ProjectionCheckpoint checkpoint, System.DateTimeOffset now, System.TimeSpan processingTimeout, System.Threading.CancellationToken ct)
   method System.Threading.Tasks.ValueTask ResetAsync(System.String projectionName, System.String sourceName, System.Threading.CancellationToken ct)
   method System.Threading.Tasks.ValueTask<PalDDD.Projections.ProjectionCheckpoint> TryStartAsync(System.String projectionName, System.String sourceName, System.String position, System.DateTimeOffset startedAt, System.TimeSpan processingTimeout, System.Threading.CancellationToken ct)
+  method System.Threading.Tasks.ValueTask<PalDDD.Projections.ProjectionStartResult> TryStartWithOutcomeAsync(System.String projectionName, System.String sourceName, System.String position, System.DateTimeOffset startedAt, System.TimeSpan processingTimeout, System.Threading.CancellationToken ct)
 static class PalDDD.Projections.ServiceCollectionExtensions
   method Microsoft.Extensions.DependencyInjection.IServiceCollection AddPalProjectionsEfCore(Microsoft.Extensions.DependencyInjection.IServiceCollection services)
 

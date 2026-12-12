@@ -12,7 +12,7 @@ using PalDDD.Projections;
 namespace PalDDD.Dapper;
 
 /// <summary>Dapper 投影 checkpoint 存储 — 实现 <see cref="IProjectionCheckpointStore"/>。</summary>
-public sealed class DapperProjectionCheckpointStore : IProjectionCheckpointStore, IResumableProjectionCheckpointStore, IProjectionLeaseRenewalStore
+public sealed class DapperProjectionCheckpointStore : IProjectionCheckpointStore, IResumableProjectionCheckpointStore, IProjectionLeaseRenewalStore, IProjectionStartStateStore
 {
     private readonly DbConnection _connection;
     private readonly DbTransaction? _transaction;
@@ -55,6 +55,35 @@ public sealed class DapperProjectionCheckpointStore : IProjectionCheckpointStore
                 Tx).ConfigureAwait(false) is { } row
             ? row.ToCheckpoint()
             : null;
+    }
+
+    /// <summary>
+    /// T1-07（2026-12-12 审计）：三态启动——先走既有 <see cref="TryStartAsync"/>（语义零变化），
+    /// 零结果时回查既有检查点区分「已完成」与「被他人持有」（处理器据此停止本组而不标
+    /// Failed，详见 T1-06 的处理器语义）。
+    /// </summary>
+    public async ValueTask<ProjectionStartResult> TryStartWithOutcomeAsync(
+        string projectionName,
+        string sourceName,
+        string position,
+        DateTimeOffset startedAt,
+        TimeSpan processingTimeout,
+        CancellationToken ct = default)
+    {
+        var checkpoint = await TryStartAsync(
+            projectionName, sourceName, position, startedAt, processingTimeout, ct).ConfigureAwait(false);
+        if (checkpoint is not null)
+            return new ProjectionStartResult(ProjectionStartOutcome.Started, checkpoint);
+
+        var existing = await GetAsync(projectionName, sourceName, position, ct).ConfigureAwait(false);
+        return existing?.Status switch
+        {
+            ProjectionCheckpointStatus.Completed =>
+                new ProjectionStartResult(ProjectionStartOutcome.AlreadyCompleted, null),
+            ProjectionCheckpointStatus.Processing =>
+                new ProjectionStartResult(ProjectionStartOutcome.HeldByOther, null),
+            _ => new ProjectionStartResult(ProjectionStartOutcome.NotReady, null),
+        };
     }
 
     public async ValueTask<ProjectionCheckpoint?> TryStartAsync(

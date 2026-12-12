@@ -24,7 +24,7 @@ namespace PalDDD.PalORM.Stores;
 /// 未挂 cmd.Transaction 的命令抛 InvalidOperationException（MySqlConnector 严格校验）。
 /// </para>
 /// </summary>
-public class PalOrmProjectionCheckpointStore<TProvider> : IProjectionCheckpointStore, IResumableProjectionCheckpointStore, IProjectionLeaseRenewalStore
+public class PalOrmProjectionCheckpointStore<TProvider> : IProjectionCheckpointStore, IResumableProjectionCheckpointStore, IProjectionLeaseRenewalStore, IProjectionStartStateStore
     where TProvider : IDbProvider
 {
     [SuppressMessage("Performance", "CA1051:Do not declare visible instance fields",
@@ -70,6 +70,35 @@ public class PalOrmProjectionCheckpointStore<TProvider> : IProjectionCheckpointS
     }
 
     /// <inheritdoc />
+    /// <summary>
+    /// T1-07（2026-12-12 审计）：三态启动——先走既有 <see cref="TryStartAsync"/>（语义零变化），
+    /// 零结果时回查既有检查点区分「已完成」与「被他人持有」（处理器据此停止本组而不标
+    /// Failed，详见 T1-06 的处理器语义）。
+    /// </summary>
+    public async ValueTask<ProjectionStartResult> TryStartWithOutcomeAsync(
+        string projectionName,
+        string sourceName,
+        string position,
+        DateTimeOffset startedAt,
+        TimeSpan processingTimeout,
+        CancellationToken ct = default)
+    {
+        var checkpoint = await TryStartAsync(
+            projectionName, sourceName, position, startedAt, processingTimeout, ct).ConfigureAwait(false);
+        if (checkpoint is not null)
+            return new ProjectionStartResult(ProjectionStartOutcome.Started, checkpoint);
+
+        var existing = await GetAsync(projectionName, sourceName, position, ct).ConfigureAwait(false);
+        return existing?.Status switch
+        {
+            ProjectionCheckpointStatus.Completed =>
+                new ProjectionStartResult(ProjectionStartOutcome.AlreadyCompleted, null),
+            ProjectionCheckpointStatus.Processing =>
+                new ProjectionStartResult(ProjectionStartOutcome.HeldByOther, null),
+            _ => new ProjectionStartResult(ProjectionStartOutcome.NotReady, null),
+        };
+    }
+
     public async ValueTask<ProjectionCheckpoint?> TryStartAsync(
         string projectionName, string sourceName, string position,
         DateTimeOffset startedAt, TimeSpan processingTimeout, CancellationToken ct = default)
