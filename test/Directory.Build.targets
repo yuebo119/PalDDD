@@ -1,0 +1,17 @@
+<Project>
+  <!-- 根 targets 有 ConfigureGitHooks，必须手动导入（自动导入规则只取最近的一个） -->
+  <Import Project="$([MSBuild]::GetPathOfFileAbove('Directory.Build.targets', '$(MSBuildThisFileDirectory)../'))" />
+
+  <!-- MTP（Microsoft.Testing.Platform）三属性必须在项目体求值之后设置。
+       2026-12-12 实证：这些设置原在 test/Directory.Build.props，但其 Condition
+       `IsTestProject == 'true'` 在 props 阶段恒为 false——IsTestProject 由项目文件或
+       NuGet 包 props（TUnit）在更晚阶段定义，而 props 先于项目体求值。属性从未生效，
+       `dotnet test` 把测试项目判为 VSTest 运行器，与 global.json 的
+       test.runner=Microsoft.Testing.Platform 冲突（9 道守卫全红）。
+       targets 在项目体之后导入，此时 IsTestProject 已就绪。 -->
+  <PropertyGroup Condition="'$(IsTestProject)' == 'true'">
+    <IsTestingPlatformApplication>true</IsTestingPlatformApplication>
+    <TestingPlatformDotnetTestSupport>true</TestingPlatformDotnetTestSupport>
+    <UseTestingPlatformProtocol>true</UseTestingPlatformProtocol>
+  </PropertyGroup>
+</Project>

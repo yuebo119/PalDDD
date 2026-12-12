@@ -7,10 +7,9 @@
     <IsTrimmable>false</IsTrimmable>
     <!-- 测试项目不需要生成文档 -->
     <GenerateDocumentationFile>false</GenerateDocumentationFile>
-    <!-- MTP (Microsoft.Testing.Platform) 模式 — TUnit dotnet test 集成所需（仅测试项目） -->
-    <IsTestingPlatformApplication Condition="'$(IsTestProject)' == 'true'">true</IsTestingPlatformApplication>
-    <TestingPlatformDotnetTestSupport Condition="'$(IsTestProject)' == 'true'">true</TestingPlatformDotnetTestSupport>
-    <UseTestingPlatformProtocol Condition="'$(IsTestProject)' == 'true'">true</UseTestingPlatformProtocol>
+    <!-- MTP 三属性（IsTestingPlatformApplication / TestingPlatformDotnetTestSupport /
+         UseTestingPlatformProtocol）在 test/Directory.Build.targets 设置：
+         它们依赖 IsTestProject，而该属性在 props 求值阶段尚未定义（旧配置 Condition 恒 false 从未生效）。 -->
   </PropertyGroup>
 
   <PropertyGroup>
