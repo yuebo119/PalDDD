@@ -818,6 +818,11 @@ Pal.DDD 的 AOT 兼容性建立在 DIM 桥接 + 源码生成器之上。AI 生�
 | `Type.GetType(string)` | `typeof(T)` 编译时常量 | AOT 编译失败 |
 | 反射式 JSON 序列化 | `[JsonSerializable]` 源生成 `JsonTypeInfo` | `JsonSerializerIsReflectionEnabledByDefault=false` |
 
+> **机械覆盖核对（2026-12-12）**：前四类反射 API 由 `SourceCodeGuardTests` 守卫 1（G7+V1）全仓扫描，
+> 含 `MakeGenericMethod`；`Expression.Compile` / `Expression.Invoke` / `dynamic` 由守卫 2（G8）覆盖。
+> 两处仅部分覆盖：反射式 JSON 序列化只有 csproj 开关断言（`ArchitectureBoundaryTests`），
+> 开放泛型管道注册只有运行时 `AotCannotCreateGenericValueType` 异常，均无静态源码扫描。
+
 ### 10.2 表达式树组合
 
 组合规约（`ISpecification<T>.And/Or/Not`）的表达式树生成**禁止用 `Expression.Invoke`**——EF Core 的 LINQ 提供器无法将其翻译为 SQL。

@@ -87,6 +87,14 @@
   可能回退 VSTest，历史实测表现为守卫测试全红且报错是运行器错误。
 - 自证：真实仓库 `PASS`；隔离探针用只含 `sdk.version` 的 global.json → `FAIL T-DEF-6`、退出 1。
 
+### 覆盖核对：§10.1/§10.2 的声称与实测
+
+- 已有静态守卫：`MakeGenericType` / `MakeGenericMethod` / `Activator.CreateInstance` /
+  `Assembly.GetTypes` / `Type.GetType`（`SourceCodeGuardTests` 守卫 1，G7+V1）；
+  `Expression.Compile` / `Expression.Invoke` / `dynamic`（守卫 2，G8）。
+- 仅部分覆盖：反射式 JSON 序列化只有 csproj 开关断言；开放泛型管道注册只有运行时异常。
+  已按 T-34「声明覆盖什么也声明不覆盖什么」写进 conventions §10.1，不新增文字规则。
+
 ## 5. 消融实验状态：未执行（环境阻塞）
 
 - 证据：headless 请求 `127.0.0.1:3425/chat/completions` 返回 `ECONNREFUSED`；
