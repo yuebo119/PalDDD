@@ -99,7 +99,7 @@ public static class ServiceRegistration
     /// <para><b>互斥语义</b>：与闭合注册版先到先得——服务集合已存在开放泛型 <c>IPipelineBehavior&lt;,&gt;</c>
     /// 注册（本方法重复调用）或闭合注册（AddPalCommandHandler/AddPalQueryHandler 自动注册）时本方法跳过，
     /// 避免两种注册叠加导致 behavior 重复执行（验证/日志各跑两次）。
-    /// 超时行为（<see cref="AddPalTimeoutBehavior(IServiceCollection, TimeSpan)"/>）不计入此互斥判定。
+    /// 超时行为（<see cref="AddPalTimeoutBehavior(IServiceCollection, TimeSpan, bool)"/>）不计入此互斥判定。
     /// v25 P3 勘正族 C10：闭合注册的匹配范围是<b>任意</b> <c>IPipelineBehavior&lt;,&gt;</c> 闭合注册——
     /// 含用户自定义 behavior，不仅限内置 Validation/Logging；用户先注册任意闭合 behavior 即抑制
     /// 内置 Validation/Logging 开放注册（先到先得）。匹配行为保持不变，仅显式声明。</para>
@@ -185,10 +185,26 @@ public static class ServiceRegistration
     /// <param name="services">服务集合</param>
     /// <param name="timeout">请求级超时预算，必须大于 <see cref="TimeSpan.Zero"/></param>
     public static IServiceCollection AddPalTimeoutBehavior(this IServiceCollection services, TimeSpan timeout)
+        => AddPalTimeoutBehavior(services, timeout, scopedHandlerDependencies: false);
+
+    /// <summary>添加请求级超时行为（含 T1-14 的 Scoped 依赖显式确认；见一参重载 remarks）。</summary>
+    /// <param name="services">服务集合</param>
+    /// <param name="timeout">请求级超时预算，必须大于 <see cref="TimeSpan.Zero"/></param>
+    /// <param name="scopedHandlerDependencies">handler 是否依赖 Scoped 服务；<c>true</c> 即禁止组合（抛错）。</param>
+    public static IServiceCollection AddPalTimeoutBehavior(
+        this IServiceCollection services, TimeSpan timeout, bool scopedHandlerDependencies)
     {
         ArgumentNullException.ThrowIfNull(services);
         if (timeout <= TimeSpan.Zero)
             throw new ArgumentOutOfRangeException(nameof(timeout), timeout, "Timeout must be greater than zero.");
+        if (scopedHandlerDependencies)
+        {
+            throw new InvalidOperationException(
+                "AddPalTimeoutBehavior is not allowed for handlers that depend on scoped services "
+                + "(DbContext/repositories): the request scope is disposed when the timeout returns while the "
+                + "handler may still be running in the background. Manage the scope inside the handler, or use "
+                + "WaitAsync(timeout) at the call site instead.");
+        }
 
         ThrowIfAotNotSupported();
 
@@ -213,10 +229,29 @@ public static class ServiceRegistration
     public static IServiceCollection AddPalTimeoutBehavior<TRequest, TResponse>(
         this IServiceCollection services, TimeSpan timeout)
         where TRequest : CQRS.IRequest<TResponse>
+        => AddPalTimeoutBehavior<TRequest, TResponse>(services, timeout, scopedHandlerDependencies: false);
+
+    /// <summary>添加请求级超时行为（闭合泛型，含 T1-14 的 Scoped 依赖显式确认）。</summary>
+    /// <typeparam name="TRequest">请求类型</typeparam>
+    /// <typeparam name="TResponse">响应类型</typeparam>
+    /// <param name="services">服务集合</param>
+    /// <param name="timeout">请求级超时预算，必须大于 <see cref="TimeSpan.Zero"/></param>
+    /// <param name="scopedHandlerDependencies">handler 是否依赖 Scoped 服务；<c>true</c> 即禁止组合（抛错）。</param>
+    public static IServiceCollection AddPalTimeoutBehavior<TRequest, TResponse>(
+        this IServiceCollection services, TimeSpan timeout, bool scopedHandlerDependencies)
+        where TRequest : CQRS.IRequest<TResponse>
     {
         ArgumentNullException.ThrowIfNull(services);
         if (timeout <= TimeSpan.Zero)
             throw new ArgumentOutOfRangeException(nameof(timeout), timeout, "Timeout must be greater than zero.");
+        if (scopedHandlerDependencies)
+        {
+            throw new InvalidOperationException(
+                "AddPalTimeoutBehavior is not allowed for handlers that depend on scoped services "
+                + "(DbContext/repositories): the request scope is disposed when the timeout returns while the "
+                + "handler may still be running in the background. Manage the scope inside the handler, or use "
+                + "WaitAsync(timeout) at the call site instead.");
+        }
 
         services.AddSingleton(new CQRS.PalTimeoutBehaviorOptions(timeout));
 
