@@ -62,9 +62,12 @@ public abstract class PersistenceBenchBase
                 error TEXT, locked_by TEXT, locked_until TEXT,
                 created_at TEXT NOT NULL, correlation_id TEXT, causation_id TEXT,
                 trace_parent TEXT, trace_state TEXT);
+            -- 2026-12-12：对齐 docs/sql/sqlite/000_schema.sql。此前缺 event_id_bin 列与 event_id
+            -- 唯一索引，致 Dapper/PalORM 的 EventLog_AppendSingle 基准静默失败（BDN 记 NA 且退出 0）。
             CREATE TABLE IF NOT EXISTS events (
                 global_position INTEGER PRIMARY KEY AUTOINCREMENT,
-                event_id TEXT NOT NULL, event_name TEXT NOT NULL, stream_name TEXT NOT NULL,
+                event_id TEXT NOT NULL, event_id_bin BLOB,
+                event_name TEXT NOT NULL, stream_name TEXT NOT NULL,
                 stream_version INTEGER NOT NULL,
                 schema_version INTEGER NOT NULL DEFAULT 1,
                 content_type TEXT NOT NULL DEFAULT 'application/json',
@@ -72,6 +75,7 @@ public abstract class PersistenceBenchBase
                 actor_id TEXT, reason TEXT, correlation_id TEXT, causation_id TEXT,
                 trace_parent TEXT, trace_state TEXT);
             CREATE UNIQUE INDEX IF NOT EXISTS idx_events_stream ON events(stream_name, stream_version);
+            CREATE UNIQUE INDEX IF NOT EXISTS idx_events_event_id ON events(event_id);
             CREATE TABLE IF NOT EXISTS idempotency_records (
                 operation_name TEXT NOT NULL, idempotency_key TEXT NOT NULL,
                 status INTEGER NOT NULL DEFAULT 0, locked_until TEXT NOT NULL,
