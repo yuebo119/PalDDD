@@ -63,7 +63,8 @@ if (flat.Count == 0)
 
 var caseCounts = ParseCaseCounts(root, flat);
 var skipCases = args.Contains("--skip-cases", StringComparer.Ordinal);
-var errors = Validate(registry, flat, caseCounts, expectedCases: skipCases ? -1 : 173);
+// 2026-12-12：173 → 167。MediatR 对比 4 方法 + CAP 对比 2 方法随外来对比基准移除。
+var errors = Validate(registry, flat, caseCounts, expectedCases: skipCases ? -1 : 167);
 if (args.Contains("--inventory", StringComparer.Ordinal))
     PrintInventory(registry, flat, caseCounts);
 

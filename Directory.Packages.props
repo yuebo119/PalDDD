@@ -262,15 +262,8 @@
     <PackageVersion Include="SQLitePCLRaw.bundle_e_sqlite3" Version="3.0.5" />
     <PackageVersion Include="SQLitePCLRaw.core" Version="3.0.5" />
     <PackageVersion Include="Npgsql" Version="11.0.0" />
-    <!-- 2026-10-09 横向对比轮：bench 对比车道消费——MediatR 锚定 12.x 最后开源线
-         （13.0.0 起 Lucky Penny 商业许可，对齐 license-policy「禁商业许可」裁决；
-         12.5.0 nuspec 为 Apache-2.0 白名单内）；CAP 全家 MIT。
-         2026-10-17 用户裁决「预发布版可入包线」：CAP ×3 10.0.2 → 10.1.0-preview-308323494
-         （bench 对比车道专用，nuspec 许可随 gate 复验） -->
-    <PackageVersion Include="MediatR" Version="12.5.0" />
-    <PackageVersion Include="DotNetCore.CAP" Version="10.1.0" />
-    <PackageVersion Include="DotNetCore.CAP.RabbitMQ" Version="10.1.0" />
-    <PackageVersion Include="DotNetCore.CAP.MySql" Version="10.1.0" />
+    <!-- 2026-12-12：MediatR 12.5.0 与 DotNetCore.CAP ×3 随「去除外来对比基准」裁决移除
+         （原为 bench 横向对比车道专用；MediatR 12.x 是最后 Apache-2.0 开源线） -->
     <PackageVersion Include="MySqlConnector" Version="3.0.0" />
     <PackageVersion Include="Microsoft.Extensions.Options" Version="11.0.1" />
     <!-- 消息代理适配器（可选） -->

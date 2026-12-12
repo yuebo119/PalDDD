@@ -6,7 +6,7 @@
 
 ## 当前结论（2026-10-08 首轮；2026-10-18 口径校正见下）
 
-**2026-10-21 当前口径**：**38 个基准类**（Framework 5 + App 2 + Feature 5 + Infra 7 + Persistence 4 + SagaLane 1 + Concurrency 2 + Remote 5 + Delivery 4 + Comparison 2 + Stream 1），入口以 `bench/PalDDD.Benchmarks/Program.cs` 为单一真源；`--smoke` 6/6 分配预算已接入 CI `perf-smoke`（每次提交）；BDN 0.16.0-preview.2 已恢复默认 Switcher 入口（2026-10-17），显式 InProcess 路径保留；EPSL v1.6 系统对账与修复见 `docs/review/review-2026-10-18-epsl-system.md`（当前系统版本 v1.7，2026-10-19 全局升位）。**2026-10-23 增**：车道、profile 与每类采样档的单一真源是 `bench/bench-registry.json`；`--profile standard|full|remote-smoke|remote-full` 的命令与预算见 `perf-budgets.md` §2.1，优化归因与前后对照见 `docs/review/perf-system-optimization-2026-10-23.md`。下面 2026-10-08 段保留首轮口径（22 类），不回溯改写。
+**2026-12-12 当前口径**：**36 个基准类**（Framework 5 + App 2 + Feature 5 + Infra 7 + Persistence 4 + SagaLane 1 + Concurrency 2 + Remote 5 + Delivery 4 + Stream 1；原 Comparison 2 类随外来对比基准移除），入口以 `bench/PalDDD.Benchmarks/Program.cs` 为单一真源；`--smoke` 6/6 分配预算已接入 CI `perf-smoke`（每次提交）；BDN 0.16.0-preview.2 已恢复默认 Switcher 入口（2026-10-17），显式 InProcess 路径保留；EPSL v1.6 系统对账与修复见 `docs/review/review-2026-10-18-epsl-system.md`（当前系统版本 v1.7，2026-10-19 全局升位）。**2026-10-23 增**：车道、profile 与每类采样档的单一真源是 `bench/bench-registry.json`；`--profile standard|full|remote-smoke|remote-full` 的命令与预算见 `perf-budgets.md` §2.1，优化归因与前后对照见 `docs/review/perf-system-optimization-2026-10-23.md`。下面 2026-10-08 段保留首轮口径（22 类），不回溯改写。
 
 2026-10-08 性能测试系统优化后，**22 个基准类（Framework 5 + App 2 + Infra 7 + Persistence 3 + SagaLane 1 + Concurrency 2 + Remote 2）全部具备正式报告入口**：`--framework` / `--app` / `--infra` / `--concurrency` / `--persist-pg` / `--persist-mysql` / `--persist` / `--persist-medium` / `--saga` / `--compression` 以模式级 ManualConfig（`Job.MediumRun` + InProcessEmitToolchain + MemoryDiagnoser）绕过 net11-rc moniker 限制（当时 BDN 0.15.8 默认 Switcher 入口不可用；2026-10-17 升 0.16.0-preview.2 后已恢复；根因与 jobs-union 双 job 坑详见 `bench/PalDDD.Benchmarks/Program.cs` 头注——类级 `[ShortRunJob]` 已全部移除，同 `--persist` 五十四轮先例）。`--smoke` 新增分配预算断言（Success/FromValue ≤1、Failed ≤50、RaiseEvent ≤140 B/op，超限退出码 1；变异验红实证：预算压至 1 时 RaiseEvent 判 ⛔ 退出码 1；R1 轮 2026-10-14 增 Start* 遥测入口 ≤1 B/op 两条——断言落 bench 进程：测试宿主订阅全局 ActivitySource 使 HasListeners 恒真，旧码 int tag 装箱 24.000/24.002 B/op 判红、守卫前置后 0 过）。
 
@@ -104,47 +104,12 @@ Inbox 口径注：三方法为 1-op / 3-op / 2-op 捆绑（重复拒绝必然含
 >
 > 五车道注（2026-10-08）：① Specification 内存路径**零分配 ~1.7ns**——Expression.Compile 在规约构造期一次完成，IsSatisfiedBy 走缓存委托调用；README「AOT 已知限制③」的内存路径由此量化为非热区。② 演化链式（V1→V3 两跳）仅比单跳 +3%/+64B——成本在反/序列化对而非转换器跳数，多级演化的边际开销可忽略。③ 端到端 InMemory 链 470ns/968B 给出「框架开销层」单命令全链路基线（分发+序列化+Outbox 落入；不含 DB I/O——真库形态见各持久化车道）。④ 异常中间件直通 +29ns（+7%）/请求；MapCommand 端点全周期 2.5μs/3.5KB（含 JSON 双向，Error 0.5%）。⑤ 演化契约实录：升级步必须同 wire name + 递增 schemaVersion（管线校验「stable wire name」——首跑用 .v1/.v2 命名被拒，属 API 契约的基准侧实录）。
 
-## 横向对比与绝对 QPS（2026-10-09 新维度轮：`--compare` / `--qps`）
+## 绝对 QPS（2026-10-09 新维度轮：`--qps`）
 
-> 新维度背景：此前四轮评估的覆盖面结论不包含「跨框架对比」与「多线程聚合吞吐」——
-> BDN 单线程 ns/op 不可直接外推多线程聚合（锁竞争/分配压力/GC 并发），跨框架亦无
-> 同 harness 数据。本轮两个专门量具补齐。
-
-### MediatR 对比（`--compare`，MediatR 12.5.0 vs PalDDD 3.3.0，同进程同 harness 四点）
-
-> MediatR 锚定 12.5.0：13.0.0 起转商业许可，对齐本仓开源许可裁决。公平性：同 handler
-> 形态（同步完成、每次 new 结果含 Guid）、同管道形态（零行为+单直通）、同 MediumRun
-> InProcess 同轮执行。⚠️ 引用须带完整口径：MediatR 是纯进程内分发器（无 Outbox/Saga/
-> EventLog），此对比只回答「分发层开销」——PalDDD 的增量价值在分发之外（见 README 对比表）。
-
-| 基准 | PalDDD | MediatR 12.5.0 | 差距 |
-|---|---:|---:|---|
-| 零行为分发 | 183.9 ns / 216 B（E1.8%） | **125.9 ns** / 224 B（E2.6%） | MediatR 快 ~31% |
-| 单直通行为 | 270.0 ns / 432 B（E0.5%） | **216.3 ns** / 528 B（E1.7%） | MediatR 快 ~20%，PalDDD 分配少 18% |
-
-> MediatR 分发裸快 20~31%（同步完成的内联优化更深）；但 PalDDD 的 IsCompletedSuccessfully
-> 零堆路径在**分配**上占优（单行为 432B vs 528B），且自带租约 Outbox/Saga/EventLog 等
-> MediatR 没有的基础设施——「分发是起点不是终点」的 README 主张与实测一致。
-> 引用边界：两轮 PalDDD 数字（183.9/270.0 vs 此前 188.2/280.8）为跨进程 JIT 状态波动，
-> 同轮内比值可信。
-
-### CAP 对比（`--compare` + `PALDDD_BENCH_CAP_*`，DotNetCore.CAP 8.4.1，MIT）
-
-> 公平口径：两侧同为「同步写本地消息表 + 后台异步送 broker」——CAP.PublishAsync 内联
-> 写 cap.published 行并入队后台 sender（RabbitMQ 传输）；PalDDD 侧为序列化+outbox_messages
-> 写行（MySQL 真库同容器；broker 投递由 OutboxProcessor 后台负责，语义对位 CAP sender）。
-> 一次性容器：rabbitmq 4.3.6-management（独立 bench 用户）+ mysql 8.4.11。
-
-| 基准 | Mean | Allocated |
-|---|---:|---:|
-| CAP.PublishAsync（RabbitMQ 传输 + MySQL cap.published 表） | **5.054 ms**（E6.2% 环境敏感带） | 24.44 KB |
-| PalDDD 序列化+OutboxAdd（MySQL outbox_messages 表） | **1.872 ms**（E7.6% 环境敏感带） | 10.36 KB |
-
-> PalDDD 同语义路径快 **2.7×**（1.87ms vs 5.05ms）、分配少 **58%**（10.36KB vs 24.44KB）。
-> 口径注：两侧各自的序列化器均在被测路径内（CAP 用自带 JSON 序列化，PalDDD 用源生成
-> JSON——各自生态的真实成本，非第三方差异剔除后的纯 SQL 差）；CAP 的消息送 RabbitMQ 在
-> 后台异步完成、PalDDD 的送 broker 同样在 OutboxProcessor 后台——「消息表写入+入队」
-> 对位公平。Error 6~8% 属 5-15% 环境敏感带（真库网络往返主导）。
+> 新维度背景：此前四轮评估的覆盖面结论不包含「多线程聚合吞吐」——BDN 单线程 ns/op
+> 不可直接外推多线程聚合（锁竞争/分配压力/GC 并发）。本轮专门量具补齐。
+> 2026-12-12：外来对比基准（MediatR 12.5.0 / DotNetCore.CAP 10.1.0）连同 bench 车道移除，
+> 原 `--compare` 读数留 git 历史（本文件此前版本）。
 
 ### 绝对 QPS（`--qps` harness，非 BDN：1/4/8 线程 × 3s 实测聚合）
 

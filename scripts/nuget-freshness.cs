@@ -15,7 +15,7 @@
 //   dotnet run scripts/nuget-freshness.cs -- --upgrade --include-prerelease
 //   dotnet run scripts/nuget-freshness.cs -- --verify    # 升级后 build 验证并输出错误
 //   dotnet run scripts/nuget-freshness.cs -- --json      # 机器可读输出
-//   dotnet run scripts/nuget-freshness.cs -- --ignore MediatR,Verify.TUnit
+//   dotnet run scripts/nuget-freshness.cs -- --ignore Verify.TUnit,Microsoft.NETCore.Platforms
 //   dotnet run scripts/nuget-freshness.cs -- --selftest  # 纯函数自测
 //
 // 退出码：0 = 全部最新（或 --upgrade 后无残留待办）
@@ -582,10 +582,10 @@ static int SelfTest()
     Check("Attr 缺失返回 null", Attr("<PackageVersion Include=\"A\" />", "Version") is null);
 
     // 选项解析
-    var o = Options.Parse(["--upgrade", "--allow-major", "--ignore", "MediatR, Verify.TUnit"]);
+    var o = Options.Parse(["--upgrade", "--allow-major", "--ignore", "Verify.TUnit, Microsoft.NETCore.Platforms"]);
     Check("选项：upgrade", o.Upgrade);
     Check("选项：allow-major", o.AllowMajor);
-    Check("选项：ignore 两包（含空格）", o.Ignore.Count == 2 && o.Ignore.Contains("MediatR") && o.Ignore.Contains("Verify.TUnit"));
+    Check("选项：ignore 两包（含空格）", o.Ignore.Count == 2 && o.Ignore.Contains("Verify.TUnit") && o.Ignore.Contains("Microsoft.NETCore.Platforms"));
     Check("选项：默认不升 major", !Options.Parse([]).AllowMajor);
     Check("选项：默认不含预发布", !Options.Parse([]).IncludePrerelease);
 

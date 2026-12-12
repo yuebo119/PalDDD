@@ -63,8 +63,6 @@ var runners = new Dictionary<string, Action<IConfig>>(StringComparer.Ordinal)
     ["OutboxDeliveryCadenceBenchmarks"] = c => BenchmarkRunner.Run<OutboxDeliveryCadenceBenchmarks>(c),
     ["OutboxDeliveryRemoteDrainBenchmarks"] = c => BenchmarkRunner.Run<OutboxDeliveryRemoteDrainBenchmarks>(c),
     ["OutboxDeliveryRemoteAutoDrainBenchmarks"] = c => BenchmarkRunner.Run<OutboxDeliveryRemoteAutoDrainBenchmarks>(c),
-    ["MediatRComparisonBenchmarks"] = c => BenchmarkRunner.Run<MediatRComparisonBenchmarks>(c),
-    ["CapComparisonBenchmarks"] = c => BenchmarkRunner.Run<CapComparisonBenchmarks>(c),
     ["DapperRemoteOutboxThroughputBenchmarks"] = c => BenchmarkRunner.Run<DapperRemoteOutboxThroughputBenchmarks>(c),
     ["DapperRemoteOutboxConcurrencyBenchmarks"] = c => BenchmarkRunner.Run<DapperRemoteOutboxConcurrencyBenchmarks>(c),
     ["PalOrmRemoteOutboxBenchmarks"] = c => BenchmarkRunner.Run<PalOrmRemoteOutboxBenchmarks>(c),
@@ -77,11 +75,6 @@ if (TryValue(args, "--profile", out var profile))
 
 if (TryValue(args, "--lane", out var laneName))
     return await RunLaneByNameAsync(laneName, args, registry, runners);
-
-// 2026-10-09 新维度轮②：--compare——横向对比（MediatR 12.5.0 同进程同 harness；
-// CAP 发布对比经 PALDDD_BENCH_CAP 环境变量 opt-in）。--lane compare 与旧旗标同路。
-if (args.Contains("--compare", StringComparer.OrdinalIgnoreCase))
-    return RunCompare(args);
 
 if (args.Contains("--verify-persist", StringComparer.OrdinalIgnoreCase))
     return await PersistenceVerifyRunner.RunAsync();
@@ -319,7 +312,6 @@ static async Task<int> RunLaneAsync(
         "smoke" => SmokeBenchmarks.Run(),
         "verify-persist" => await PersistenceVerifyRunner.RunAsync().ConfigureAwait(false),
         "qps" => QpsHarness.Run(),
-        "compare" => RunCompare(args),
         "persist-pg" => await RunRemoteDialectAsync(isPostgreSql: true, lane, strict).ConfigureAwait(false),
         "persist-mysql" => await RunRemoteDialectAsync(isPostgreSql: false, lane, strict).ConfigureAwait(false),
         "delivery-pg" => await RunRemoteDeliveryAsync(isPostgreSql: true).ConfigureAwait(false),
@@ -389,27 +381,6 @@ static ManualConfig ModeConfig(string modeName)
         .AddJob(job)
         .AddDiagnoser(MemoryDiagnoser.Default)
         .WithArtifactsPath(Path.Combine(AppContext.BaseDirectory, artifactsName));
-}
-
-static int RunCompare(string[] args)
-{
-    var strict = args.Contains("--strict", StringComparer.OrdinalIgnoreCase);
-    BenchmarkRunner.Run<MediatRComparisonBenchmarks>(ModeConfig(strict ? "strict" : "auto"));
-    if (!string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("PALDDD_BENCH_CAP_MYSQL"))
-        && !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("PALDDD_BENCH_CAP_RABBIT")))
-    {
-        // 2026-10-10 前置检查门配套：BDN BenchmarkRunner 不因基准失败（如 GlobalSetup 抛出）
-        // 置非零进程退出码——曾使重试风暴垃圾数字以 exit 0 静默通过。此处消费 Summary
-        // 判定失败并返回 1（Report.Success=false 覆盖 setup 异常/执行异常两形态）。
-        var capSummary = BenchmarkRunner.Run<CapComparisonBenchmarks>(ModeConfig("medium"));
-        if (capSummary.Reports.Any(r => !r.Success))
-            return 1;
-    }
-    else
-    {
-        Console.WriteLine("⏭ CAP 对比跳过（需 PALDDD_BENCH_CAP_MYSQL + PALDDD_BENCH_CAP_RABBIT 环境变量，见 CapComparisonBenchmarks 头注）");
-    }
-    return 0;
 }
 
 static void PrintRegistryLanes(BenchRegistry registry)

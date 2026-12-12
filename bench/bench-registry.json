@@ -387,30 +387,6 @@
       ]
     },
     {
-      "name": "compare",
-      "flag": "compare",
-      "purpose": "MediatR \u4E0E CAP \u5BF9\u6BD4\uFF08CAP \u9700\u73AF\u5883\u53D8\u91CF\uFF09",
-      "profiles": [
-        "full"
-      ],
-      "mode": "auto",
-      "overrides": {
-        "CapComparisonBenchmarks": "medium"
-      },
-      "timeoutMinutes": 45,
-      "remote": false,
-      "expectedSeconds": 18,
-      "classes": [
-        "MediatRComparisonBenchmarks",
-        "CapComparisonBenchmarks"
-      ],
-      "paths": [
-        "src/PalDDD.Core/**",
-        "src/PalDDD.CQRS/**",
-        "src/PalDDD.Serialization*/**"
-      ]
-    },
-    {
       "name": "sqlgen",
       "flag": "sqlgen",
       "purpose": "SQLite FTS/JSON SQL \u751F\u6210\uFF08\u5206\u914D\u5224\u5B9A\uFF09",
