@@ -74,6 +74,9 @@ public sealed class RabbitMqBroker : MessageBrokerBase, IAsyncDisposable, IMessa
     // v29 P3：订阅句柄登记（consumerTag → 句柄）——DisposeAsync 兜底释放（镜像 KafkaBroker
     // _consumers 持有列表）；多线程订阅/释放并发安全用 ConcurrentDictionary
     private readonly System.Collections.Concurrent.ConcurrentDictionary<string, IAsyncDisposable> _subscriptions = new();
+    // T1-16（2026-12-12 审计）：订阅注册与 Dispose 的互斥锁——消除「入口守卫通过 → Dispose
+    // 完成遍历 → 本订阅迟到登记」的泄漏窗口（对齐 KafkaBroker _consumersLock 形态）。
+    private readonly Lock _subscriptionsLock = new();
 
     /// <summary>初始化 RabbitMQ Broker。</summary>
     /// <param name="prefetchCount">每消费者 unacked 消息上限（BasicQos prefetch，默认 10）。</param>
@@ -845,9 +848,9 @@ public sealed class RabbitMqBroker : MessageBrokerBase, IAsyncDisposable, IMessa
         // 消费者悬挂至 channel 关闭。现以 consumerTag 为键登记进 _subscriptions（v26 初始化
         // 清理 try 成功后、返回前）；DisposeAsync 在 channel 释放前遍历 Dispose 全部句柄
         //（句柄级幂等门已防双释放）；句柄闭包正常释放时同步移除登记，防长驻 Broker 反复
-        // 订阅/退订下登记表无界增长。残留窗口声明：DisposeAsync 遍历后并发完成登记的句柄
-        //（SubscribeAsync 入口的 _disposed 守卫之后的飞行中订阅）不在兜底范围——句柄随
-        // channel 释放终结，仅 tokenReg 沿调用方 ct 生命周期滞留（修复前常态，收敛不改恶）
+        // 订阅/退订下登记表无界增长。T1-16（2026-12-12 审计）：原「DisposeAsync 遍历后并发
+        // 完成登记的句柄不在兜底范围」的残留窗口已由 _subscriptionsLock 关闭——注册与
+        // Dispose 幂等门/快照互斥，已释放时注册方自行释放句柄并抛 ObjectDisposedException。
         var subscription = new AsyncSubscription(async () =>
         {
             _subscriptions.TryRemove(consumerTag, out _);
@@ -860,7 +863,20 @@ public sealed class RabbitMqBroker : MessageBrokerBase, IAsyncDisposable, IMessa
             await DisposeConsumerChannelSafeAsync(consumerChannel, ownsConsumerChannel, queueName).ConfigureAwait(false);
             linkedCts.Dispose();
         });
-        _subscriptions[consumerTag] = subscription;
+        // T1-16：锁内复查 _disposed 并登记——Dispose 的幂等门与快照在同一锁内，二者互斥；
+        // 已释放时在锁外释放本订阅（句柄 unsubscribe 收尾）后抛错，不留无主消费者。
+        bool registered;
+        lock (_subscriptionsLock)
+        {
+            registered = _disposed == 0;
+            if (registered)
+                _subscriptions[consumerTag] = subscription;
+        }
+        if (!registered)
+        {
+            await subscription.DisposeAsync().ConfigureAwait(false);
+            throw new ObjectDisposedException(GetType().FullName);
+        }
         return subscription;
     }
 
@@ -887,10 +903,18 @@ public sealed class RabbitMqBroker : MessageBrokerBase, IAsyncDisposable, IMessa
         // 显式门消除对下游幂等性的依赖假设
         // v29 P3：订阅句柄兜底释放——channel 释放前遍历 Dispose 全部登记句柄（调用方
         // 已自行释放时句柄幂等门使再释放为 no-op）
-        if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
-        foreach (var subscription in _subscriptions.Values)
+        // T1-16：幂等门与快照在同一锁内——与订阅注册互斥后，「已释放」判定之后不可能再有
+        // 新订阅登记（修前该窗口的句柄不在遍历范围，随 channel 释放终结且 tokenReg 滞留）。
+        IAsyncDisposable[] snapshot;
+        lock (_subscriptionsLock)
+        {
+            if (Interlocked.Exchange(ref _disposed, 1) != 0)
+                return;
+            snapshot = [.. _subscriptions.Values];
+            _subscriptions.Clear();
+        }
+        foreach (var subscription in snapshot)
             await subscription.DisposeAsync().ConfigureAwait(false);
-        _subscriptions.Clear();
         await _channel.DisposeAsync().ConfigureAwait(false);
     }
 
