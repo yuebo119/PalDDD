@@ -463,6 +463,22 @@ var probes = new List<Probe>
             return [".ai/README.md"];
         }),
     new(
+        Name: "test-gate 拒绝测试项目引用 Microsoft.NET.Test.Sdk（T-DEF-5，2026-12-12 增）",
+        Gate: "test-gate",
+        ExpectExit: 1,
+        MustContainInStdout: "T-DEF-5",
+        CopyScriptIntoIsolation: true,
+        Setup: dir =>
+        {
+            // 最小夹具下 T9/T12/T-DEF-1/T-DEF-4 也会红（bench/slnx/薄壳/ci.yml 缺失），
+            // 探针只断言 T-DEF-5 的检出面；退出码语义是 failCount>0 → 1。
+            var t = Path.Combine(dir, "test", "Fake.Tests");
+            Directory.CreateDirectory(t);
+            File.WriteAllText(Path.Combine(t, "Fake.Tests.csproj"),
+                "<Project Sdk=\"Microsoft.NET.Sdk\"><ItemGroup><PackageReference Include=\"Microsoft.NET.Test.Sdk\" Version=\"17.0.0\" /></ItemGroup></Project>\n");
+            return ["test/Fake.Tests/Fake.Tests.csproj"];
+        }),
+    new(
         Name: "test-gate 在缺 ci.yml 时 fail-closed（T-DEF-4）",
         Gate: "test-gate",
         ExpectExit: 1,

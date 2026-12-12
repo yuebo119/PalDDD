@@ -32,7 +32,7 @@
 | `gate-lite` | 根目录快速门禁 |
 | `tech-debt` | Obsolete/TODO/空 catch/超长行/测试数/版本统一等 15 检查 |
 | `doc-consistency` | D7 .ai 文件地图（其余 D 族已下沉测试） |
-| `test-gate` | T1–T12 测试规范 / 薄壳缺失 / CI job timeout |
+| `test-gate` | T1–T12 测试规范 / 薄壳缺失 / CI job timeout / T-DEF-5 测试项目禁引用 VSTest SDK |
 | `ci-coverage` | 覆盖率阈值（CI 0.70 / LOCAL 0.65）与模块降幅门禁 |
 | `ci-failed-tests` | CI 测试失败日志聚合 |
 | `quality-baseline` | 构建警告计数 + 基线比较 |

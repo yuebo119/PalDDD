@@ -11,9 +11,10 @@
    `AGENTS.md`（24,696 B / 152 行）；其余是按需查询的档案，不占总线上下文。
 2. **精简**：`AGENTS.md` 降到 **98 行 / 5,835 B**（行数 −35%，字节 −76%）。删除的是门禁表、
    CI job 列表、陷阱详解、性能 profile 数字等已在别处有权威副本的叙述，全部逐条对照见 §3。
-3. **强制化**：新增 `verify-conventions` V31（`AGENTS.md` ≤150 行，缺失 fail-closed），
-   自测 29/29、`--quick` 全绿、`gate-audit` 54/54 探针含 V31 隔离变异红。此前「目标 ≤150 行」
-   只是文字，文件已涨到 152 行。
+3. **强制化**：新增两个机械载体。`verify-conventions` V31（`AGENTS.md` ≤150 行，缺失 fail-closed），
+   自测 29/29、`--quick` 全绿、`gate-audit` 含 V31 隔离变异红；`test-gate` T-DEF-5
+   （测试项目禁引用 `Microsoft.NET.Test.Sdk`），接管 conventions §10.6 的手工 grep。
+   此前「目标 ≤150 行」只是文字，文件已涨到 152 行。
 4. **消融实验未执行**：headless 模型通道被环境阻塞（§5）。未产生分数，未据未执行的实验
    删除任何主观内容；保留清单见 §8。
 
@@ -57,22 +58,37 @@
 | 性能 profile 时限（≤10/45/5/90/2 分钟） | `perf-budgets.md`、`bench/bench-registry.json` | 单一真源，本次未改 |
 | `conventions` 1039 行、ADR 42 份、基准 36 类等计数 | 删除（doc 自身或 `docs/decisions/` 推导） | `count-audit` 对缺失不判红（PD34） |
 
-## 4. 新增机械载体：V31
+## 4. 新增机械载体
+
+### V31：AGENTS.md 行数预算
 
 - 位置：`scripts/verify-conventions.cs`（`--quick` 也会执行）。
 - 判定：`AGENTS.md` 行数 >150 → FAIL 并给出修法；文件缺失 → fail-closed。
 - 自证三层：
   1. `--selftest` 29/29（新增 3 条：151 必报 / 150 放行 / 90 放行）；
   2. 真实仓库 `--quick` 输出 `V31 AGENTS.md 行数预算合规（98 ≤ 150）`；
-  3. `gate-audit` 隔离探针「注入 151 行 AGENTS.md → 退出 1 且输出含 V31」通过，
-     `probedGates` 增至 54 项全过。
+  3. `gate-audit` 隔离探针「注入 151 行 AGENTS.md → 退出 1 且输出含 V31」通过。
 - 已知不覆盖：行数达标但内容重复的文件；语义膨胀仍需人工审查。
+
+### T-DEF-5：测试项目禁引用 VSTest SDK
+
+- 位置：`scripts/test-gate.cs`（已接 CI 与 pre-commit 的 test-gate 触发面）。
+- 判定：`test/**/*.csproj|*.props`（排除 obj/bin）或根 `Directory.Packages.props`
+  出现 `Microsoft.NET.Test.Sdk` → FAIL。此前 conventions §10.6 只给了手工 grep，无门禁。
+- 自证：真实仓库 `PASS`；隔离探针注入引用该包的最小 csproj → `FAIL T-DEF-5`、退出 1；
+  `gate-audit` 已登记对应隔离探针。
+- 同步改动：conventions §10.6 的手工 grep 段改为指向 T-DEF-5 的一句说明。
 
 ## 5. 消融实验状态：未执行（环境阻塞）
 
 - 证据：headless 请求 `127.0.0.1:3425/chat/completions` 返回 `ECONNREFUSED`；
-  `netstat` / `curl` 确认 3425 与 50001 无监听。`CreateSession` 无 cwd 参数，
+  `netstat` / `curl` 确认 3425 与 50001 无监听。进一步实证：把 `defaultModelSelection`
+  切到远程 `opencode-go-chat/deepseek-v4.1-flash` 并置 `enabled=true` 后，CLI 仍请求
+  `magpie/auto/deepseek-v4.1-flash` 到 3425（`--verbose` 日志重复 5 次后超时），
+  说明当前 CLI 0.18.4 不按该字段切换 provider。`CreateSession` 无 cwd 参数，
   子会话继承同一系统提示词，条件 B/C 无法隔离。
+- **解除条件**：启动 3425 本地转发器（唯一实证可行路径）；或升级/修复 CLI 使
+  `defaultModelSelection` 生效。
 - 已就绪资产：
   - 协议与淘汰规则 `docs/review/agent-text-ablation-2026-12-12.md`（含 R1-R4）；
   - 可执行 spec `docs/review/agent-text-ablation-2026-12-12.spec.json`（9 个任务）；
@@ -114,8 +130,9 @@
 ## 9. 验证
 
 - 验证：`dotnet run scripts/verify-conventions.cs -- --selftest` → 29/29 通过；
-  `-- --quick` → 全绿含 `V31 98 ≤ 150`；`dotnet run scripts/gate-audit.cs` → 探针 54/54、
-  矩阵 49 脚本 32 接线 OK、0 未归类；A 组锁定测试 → `CS1739` 退出 1（缺陷注入有效）。
+  `-- --quick` → 全绿含 `V31 98 ≤ 150`；`dotnet run scripts/gate-audit.cs` → 探针 55/55、
+  矩阵 49 脚本 32 接线 OK、0 未归类；`dotnet run scripts/test-gate.cs` → `T-DEF-5 PASS`；
+  T-DEF-5 隔离夹具 → `FAIL T-DEF-5` 退出 1；A 组锁定测试 → `CS1739` 退出 1（缺陷注入有效）。
 - 未验证：消融实验（模型通道阻塞）；AOT 实跑（未改生产代码）；`--quick` 之外的 build/test
   （文档与脚本改动，另由提交门禁覆盖）。
 - 外部效应：无（未提交、未推送、未发布）。

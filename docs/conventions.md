@@ -893,10 +893,8 @@ dotnet run scripts/verify-conventions.cs
 - 直接执行：`./test/{Project}/bin/Debug/net11.0/{Project}.exe`
 - 单项目：`dotnet run --project test/{Project}`
 
-**验证 `Microsoft.NET.Test.Sdk` 零残留**：
-```bash
-grep -rn 'Microsoft\.NET\.Test\.Sdk' --include='*.csproj' --include='*.props' . | grep -v obj/  # 应为空
-```
+**验证 `Microsoft.NET.Test.Sdk` 零残留**：由 `scripts/test-gate.cs` 的 T-DEF-5 机械强制
+（2026-12-12 增；扫 `test/**/*.csproj|*.props` 与根 `Directory.Packages.props`），无需手工 grep。
 
 > ⚠️ **历史教训**：曾误判 `dotnet test` 需要 `-e "TESTINGPLATFORM_COMMANDLINE_VERSION=2"` 环境变量，实为 `global.json` runner 未生效时的表象。诊断时若同时改动多个变量（csproj + MSBuild 属性 + 环境变量），无法归因真正的修复因子。任何"修复"采纳前必须做反向验证（见 §14 诊断三步骤）。
 

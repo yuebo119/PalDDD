@@ -1,7 +1,7 @@
 // ============================================================================
 // test-gate.cs——Pal.DDD 测试规范门禁（MIG-012-A1，2026-09-11）
 // 由 .ai/scripts/test-gate.sh 等价迁移为 C#（dotnet file-based app）。
-// 检查项：T9（bench 存在性哨兵）/ T12（VersionPrefix）/ T-DEF-1 / T-DEF-4 +
+// 检查项：T9（bench 存在性哨兵）/ T12（VersionPrefix）/ T-DEF-1 / T-DEF-4 / T-DEF-5 +
 // OSC 翻转检测段（Process 调 scripts/osc-check.cs，MIG-011c 已迁的 file-based app）。
 // T4/T6/T8/T11 及 post-fix-check 三项已下沉 TestGateGuardTests（编号保留不重排）。
 //
@@ -45,7 +45,7 @@ bool selftest = args.Contains("--oscillation-selftest");
 int failCount = 0;
 
 Console.WriteLine(bar);
-Console.WriteLine(" Pal.DDD 测试规范门禁（T9/T12 + T-DEF-1/T-DEF-4）");
+Console.WriteLine(" Pal.DDD 测试规范门禁（T9/T12 + T-DEF-1/T-DEF-4/T-DEF-5）");
 Console.WriteLine($" 时间: {DateTime.Now:yyyy-MM-dd HH:mm:ss}");
 Console.WriteLine(bar);
 
@@ -138,6 +138,44 @@ else if (timeouts < totalJobs)
 else
 {
     Console.WriteLine($"PASS  T-DEF-4  所有 CI job 均有 timeout-minutes（{totalJobs} 个）");
+}
+
+// ─── T-DEF-5：测试项目禁止引用 Microsoft.NET.Test.Sdk（2026-12-12 增）───
+// 来源：conventions §10.6 规则 1——VSTest 入口包与 TUnit 自带 MTP 冲突，违反会导致
+// `dotnet test` 发现零测试或构建冲突。此前只有文档中的手工 grep，无门禁。
+// 扫描面：test/**/*.csproj|*.props（排除 obj/bin）与根 Directory.Packages.props（CPM 版本条目也算引入面）。
+Console.WriteLine();
+Console.WriteLine("─── T-DEF-5: 测试项目禁止引用 Microsoft.NET.Test.Sdk ───");
+{
+    var offenders = new List<string>();
+    var testDir = Path.Combine(ROOT, "test");
+    if (Directory.Exists(testDir))
+    {
+        var manifests = Directory.EnumerateFiles(testDir, "*.*proj", SearchOption.AllDirectories)
+            .Concat(Directory.EnumerateFiles(testDir, "*.props", SearchOption.AllDirectories));
+        foreach (var f in manifests)
+        {
+            var rel = Path.GetRelativePath(ROOT, f).Replace('\\', '/');
+            if (rel.Contains("/obj/") || rel.Contains("/bin/")) continue;
+            if (File.ReadLines(f).Any(l => l.Contains("Microsoft.NET.Test.Sdk", StringComparison.Ordinal)))
+                offenders.Add(rel);
+        }
+    }
+    var cpmFile = Path.Combine(ROOT, "Directory.Packages.props");
+    if (File.Exists(cpmFile)
+        && File.ReadLines(cpmFile).Any(l => l.Contains("Microsoft.NET.Test.Sdk", StringComparison.Ordinal)))
+        offenders.Add("Directory.Packages.props");
+
+    if (offenders.Count > 0)
+    {
+        Console.WriteLine($"FAIL  T-DEF-5  {offenders.Count} 处引用 Microsoft.NET.Test.Sdk（VSTest 与 MTP 冲突，会导致零测试发现）");
+        foreach (var o in offenders.Take(10)) Console.WriteLine($"      {o}");
+        failCount++;
+    }
+    else
+    {
+        Console.WriteLine("PASS  T-DEF-5  测试项目与 CPM 均无 Microsoft.NET.Test.Sdk 引用");
+    }
 }
 
 // ─── T12: 版本管理一致性（DDD 用 Directory.Build.props 统一管）──────────────
