@@ -203,9 +203,15 @@ public sealed class DefaultSagaManager : ISagaManager
     /// </remarks>
     public async ValueTask<IAsyncDisposable> AcquireInvalidationFenceAsync(PalUlid sagaId, CancellationToken ct)
     {
-        _invalidated[sagaId] = 1;
         var gate = _fences.GetOrAdd(sagaId, static _ => new SemaphoreSlim(1, 1));
+        // T1-05（2026-12-12 审计）：先取门再写失效集——修前「写失效集 → WaitAsync(ct)」
+        // 在取消/关停窗口抛 OCE 时补偿从未执行、状态未迁移，而失效集已永久写入：该 Saga
+        // 的后续决策与中断注册被永久拒绝（进程生命周期内不可恢复）。
+        // 顺序调整的正确性：决策派发（ResumeAsync）与中断注册（RegisterInterrupted，
+        // 仅由持门的中断步骤执行）都经同一门；门内写标记对决策可见性不变（决策在门内
+        // 检查失效集），且等待窗口内的 RegisterInterrupted 已受同一门约束。
         await gate.WaitAsync(ct).ConfigureAwait(false);
+        _invalidated[sagaId] = 1;
         return new GateFence(gate);
     }
 

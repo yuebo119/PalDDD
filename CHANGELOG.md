@@ -34,6 +34,8 @@
 
 - **Saga 事件路径租约执行（ADR-041）**：新增 `ISagaSingleLeaseStore<TState>` 能力接口与 `Saga<TState>.ExecuteLeasedAsync`——事件驱动路径按 sagaId 定向获取「执行所有权」（租约 + 版本 fencing）：租约不可用抛 `SagaLeaseUnavailableException`（可重试，零步骤执行），保存时版本落后抛 `SagaFenceLostException`（不可重试，需重新加载）。`ProcessEventAsync` 保留并标注「调用方保证串行」。本轮落地四栈（InMemory / Dapper / PalORM / EF Core，含 7 项锁定测试），未实现能力的自定义存储显式抛 `NotSupportedException`，不静默降级为无租约执行。〔内部〕
 
+- **Saga 失效栅栏取消窗口**：`AcquireInvalidationFenceAsync` 改为先获取 per-saga 栅栏再写失效集——修前在取消/关停窗口获取栅栏失败时，失效标记已永久写入而补偿从未执行，该 Saga 的后续决策与中断注册被永久拒绝。取消路径现在零副作用，可重试。〔内部〕
+
 - **消费健康位按订阅聚合**：Kafka 与 RabbitMQ 的 `IsConsumingHealthy` 由 broker 级单值改为按订阅条目聚合——一个订阅恢复不再掩盖另一个订阅的死亡，正常退订窗口的在飞 ack/nack 失败也不再拉红整体健康态（Kafka 的退订会移除本订阅条目；Rabbit 的失败置位判据并入订阅 CTS 检查）。〔内部〕
 
 - **UoW 提交失败不再自动回滚**：`ExecuteInTransactionAsync` 两个重载在提交失败时不再执行回滚（对可能已提交的事务回滚会失败并掩盖原始异常），统一抛新增的 `CommitOutcomeUnknownException`（外部取消仍原样传播）；工作体失败的自动回滚语义不变。调用方应以幂等键读回结果判断，不要假定已回滚。〔内部〕
