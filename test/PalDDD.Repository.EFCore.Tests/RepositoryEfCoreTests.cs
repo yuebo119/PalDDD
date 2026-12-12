@@ -174,8 +174,12 @@ public sealed class OutboxDomainEventInterceptorTests
     // 走单次 AddMessagesAsync 批量（含全部事件、零逐条 AddMessage），同步钩子（无异步
     // 可用）维持逐条路径。改前两路径均逐条（批量断言红），构成红→绿锁定
     [Test]
-    public async Task SavingChangesAsync_ImmediateStore_SingleBatchCallWithAllEvents(CancellationToken cancellationToken)
+    public async Task SavingChangesAsync_ForeignImmediateStore_IsRejected(CancellationToken cancellationToken)
     {
+        // T1-13（2026-12-12 审计）：EF 上下文 + 非上下文立即写 store 的组合被禁止——跨栈
+        // 立即写在独立事务中提交，业务 SaveChanges 失败会留下 outbox 残留。原用例锁定
+        // 「批量单次调用」性能语义（ADR-026）；该路径在 EF 栈随组合禁止退役（EF store 为
+        // 跟踪添加，非 IImmediateWriteOutboxStore），用例改为锁定 async 钩子的守卫拦截。
         var store = new RecordingImmediateOutboxStore();
         var serializer = new PassthroughSerializer();
         var catalog = new SingleDescriptorCatalog(TestDescriptor);
@@ -193,18 +197,17 @@ public sealed class OutboxDomainEventInterceptorTests
         entity.AppendEventDirectly(new TestDomainEvent());
         context.TestEntities.Add(entity);
 
-        await context.SaveChangesAsync(cancellationToken);
-
-        await Assert.That(store.Batches).Count().IsEqualTo(1);
-        await Assert.That(store.Batches[0]).Count().IsEqualTo(3);
-        await Assert.That(store.AddedViaSingle).Count().IsEqualTo(0);
-        await Assert.That(store.Batches[0][0].Type).IsEqualTo(TestDescriptor.Name);
-        await Assert.That(store.Batches[0][2].SchemaVersion).IsEqualTo(TestDescriptor.SchemaVersion);
+        await Assert.That(async () => await context.SaveChangesAsync(cancellationToken))
+            .Throws<InvalidOperationException>();
+        await Assert.That(store.Batches).Count().IsEqualTo(0)
+            .Because("守卫必须在写入任何 outbox 行之前拦截");
     }
 
     [Test]
-    public async Task SavingChanges_SyncHook_OnImmediateStore_BatchesOnce(CancellationToken cancellationToken)
+    public async Task SavingChanges_SyncHook_ForeignImmediateStore_IsRejected(CancellationToken cancellationToken)
     {
+        // T1-13（2026-12-12 审计）：同步钩子同款守卫——原用例锁定「同步钩子批量单次调用」
+        //（ADR-026），组合禁止后改为锁定 sync 钩子的拦截。
         var store = new RecordingImmediateOutboxStore();
         var serializer = new PassthroughSerializer();
         var catalog = new SingleDescriptorCatalog(TestDescriptor);
@@ -221,12 +224,8 @@ public sealed class OutboxDomainEventInterceptorTests
         entity.AppendEventDirectly(new TestDomainEvent());
         context.TestEntities.Add(entity);
 
-        context.SaveChanges();
-
-        // 2026-10-19：同步钩子对立即写 store 改走单次批量（原逐事件阻塞 k 次往返）
-        await Assert.That(store.Batches).Count().IsEqualTo(1);
-        await Assert.That(store.Batches[0]).Count().IsEqualTo(2);
-        await Assert.That(store.AddedViaSingle).Count().IsEqualTo(0);
+        await Assert.That(() => context.SaveChanges()).Throws<InvalidOperationException>();
+        await Assert.That(store.Batches).Count().IsEqualTo(0);
     }
 
     [Test]

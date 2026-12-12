@@ -114,6 +114,26 @@ public sealed class OutboxDomainEventInterceptor : SaveChangesInterceptor
     /// OutboxMessage ID）。2026-10-21：由拦截器实例字段移入按上下文键控的弱表，
     /// 拦截器因此可以随 <c>AddDbContextPool</c> 共享复用，不再有跨请求交叉写入。
     /// </summary>
+    /// <summary>
+    /// T1-13（2026-12-12 审计）：立即写 store 必须是当前 EF 上下文本身——跨栈立即写
+    /// （EF 上下文 + Dapper/PalORM store）在独立事务中提交，业务 SaveChanges 失败时
+    /// outbox 行残留（事件已可投递而业务状态未确认）。DI 路径已有装配校验；本守卫覆盖
+    /// 手动装配（显式 store 构造拦截器）的同一组合。
+    /// </summary>
+    private static void EnsureImmediateStoreSharesContext(
+        Transactions.IImmediateWriteOutboxStore store,
+        Microsoft.EntityFrameworkCore.DbContext? context)
+    {
+        if (context is not null && !ReferenceEquals(store, context))
+        {
+            throw new InvalidOperationException(
+                $"Pal Outbox wiring is invalid: immediate-write store '{store.GetType().FullName}' is not the EF context "
+                + $"'{context.GetType().FullName}'. Domain events would be committed in a separate transaction and survive "
+                + "a failed SaveChanges (outbox residue). Register the context itself as IPalOutboxStore (tracked-add path "
+                + "shares the SaveChanges transaction), or use a non-immediate store.");
+        }
+    }
+
     private sealed class PendingState
     {
         public List<Core.DomainEvent> Events { get; } = [];
@@ -197,7 +217,10 @@ public sealed class OutboxDomainEventInterceptor : SaveChangesInterceptor
         // 同步钩子 SavingChanges 无异步可用，两类 store 均走 WriteEventsToOutbox 的
         // 单点阻塞桥（v4.0 ③ 文档化形态）
         if (state.Events.Count > 0 && ResolveOutboxStore(eventData.Context) is Transactions.IImmediateWriteOutboxStore immediate)
+        {
+            EnsureImmediateStoreSharesContext(immediate, eventData.Context);
             await WriteEventsToOutboxImmediateAsync(eventData.Context, state, immediate, cancellationToken).ConfigureAwait(false);
+        }
         else if (state.Events.Count > 0)
             await WriteEventsToOutboxAsync(eventData.Context, state).ConfigureAwait(false);
         return await base.SavingChangesAsync(eventData, result, cancellationToken).ConfigureAwait(false);
@@ -356,6 +379,7 @@ public sealed class OutboxDomainEventInterceptor : SaveChangesInterceptor
             // EF store 的 AddMessageAsync 是跟踪添加（同步完成），走下方逐条路径。
             if (ResolveOutboxStore(context) is Transactions.IImmediateWriteOutboxStore immediate)
             {
+                EnsureImmediateStoreSharesContext(immediate, context);
                 var messages = new List<Transactions.OutboxMessage>(state.Events.Count);
                 foreach (var evt in state.Events)
                     messages.Add(BuildOutboxMessage(evt));
