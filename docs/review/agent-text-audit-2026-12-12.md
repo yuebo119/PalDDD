@@ -79,6 +79,14 @@
   `gate-audit` 已登记对应隔离探针。
 - 同步改动：conventions §10.6 的手工 grep 段改为指向 T-DEF-5 的一句说明。
 
+### T-DEF-6：global.json 必须启用 MTP runner
+
+- 位置：`scripts/test-gate.cs`。
+- 判定：`global.json` 缺失、非良构 JSON、或 `test.runner != "Microsoft.Testing.Platform"` → FAIL。
+- 来源：conventions §10.6 规则 2 的「勿删除该节点」只有文字。删节点后 `dotnet test`
+  可能回退 VSTest，历史实测表现为守卫测试全红且报错是运行器错误。
+- 自证：真实仓库 `PASS`；隔离探针用只含 `sdk.version` 的 global.json → `FAIL T-DEF-6`、退出 1。
+
 ## 5. 消融实验状态：未执行（环境阻塞）
 
 - 证据：headless 请求 `127.0.0.1:3425/chat/completions` 返回 `ECONNREFUSED`；
@@ -130,7 +138,7 @@
 ## 9. 验证
 
 - 验证：`dotnet run scripts/verify-conventions.cs -- --selftest` → 29/29 通过；
-  `-- --quick` → 全绿含 `V31 98 ≤ 150`；`dotnet run scripts/gate-audit.cs` → 探针 55/55、
+  `-- --quick` → 全绿含 `V31 98 ≤ 150`；`dotnet run scripts/gate-audit.cs` → 探针 56/56、
   矩阵 49 脚本 32 接线 OK、0 未归类；`dotnet run scripts/test-gate.cs` → `T-DEF-5 PASS`；
   T-DEF-5 隔离夹具 → `FAIL T-DEF-5` 退出 1；A 组锁定测试 → `CS1739` 退出 1（缺陷注入有效）。
 - 未验证：消融实验（模型通道阻塞）；AOT 实跑（未改生产代码）；`--quick` 之外的 build/test

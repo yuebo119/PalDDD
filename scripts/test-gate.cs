@@ -1,7 +1,7 @@
 // ============================================================================
 // test-gate.cs——Pal.DDD 测试规范门禁（MIG-012-A1，2026-09-11）
 // 由 .ai/scripts/test-gate.sh 等价迁移为 C#（dotnet file-based app）。
-// 检查项：T9（bench 存在性哨兵）/ T12（VersionPrefix）/ T-DEF-1 / T-DEF-4 / T-DEF-5 +
+// 检查项：T9（bench 存在性哨兵）/ T12（VersionPrefix）/ T-DEF-1 / T-DEF-4 / T-DEF-5 / T-DEF-6 +
 // OSC 翻转检测段（Process 调 scripts/osc-check.cs，MIG-011c 已迁的 file-based app）。
 // T4/T6/T8/T11 及 post-fix-check 三项已下沉 TestGateGuardTests（编号保留不重排）。
 //
@@ -45,7 +45,7 @@ bool selftest = args.Contains("--oscillation-selftest");
 int failCount = 0;
 
 Console.WriteLine(bar);
-Console.WriteLine(" Pal.DDD 测试规范门禁（T9/T12 + T-DEF-1/T-DEF-4/T-DEF-5）");
+Console.WriteLine(" Pal.DDD 测试规范门禁（T9/T12 + T-DEF-1/T-DEF-4/T-DEF-5/T-DEF-6）");
 Console.WriteLine($" 时间: {DateTime.Now:yyyy-MM-dd HH:mm:ss}");
 Console.WriteLine(bar);
 
@@ -175,6 +175,47 @@ Console.WriteLine("─── T-DEF-5: 测试项目禁止引用 Microsoft.NET.Tes
     else
     {
         Console.WriteLine("PASS  T-DEF-5  测试项目与 CPM 均无 Microsoft.NET.Test.Sdk 引用");
+    }
+}
+
+// ─── T-DEF-6：global.json 必须启用 MTP runner（2026-12-12 增）───
+// 来源：conventions §10.6 规则 2——.NET 10+ SDK 启用 MTP 原生 dotnet test 的官方开关。
+// 该节点被删或值错误时，dotnet test 可能回退 VSTest 握手（本仓 2026-12-12 实测：
+// MTP 属性 Condition 恒 false 时 9 道守卫全红，报错是运行器错误而非断言失败）。
+// 此前只有文档里的「勿删除该节点」文字。
+Console.WriteLine();
+Console.WriteLine("─── T-DEF-6: global.json 启用 Microsoft.Testing.Platform runner ───");
+{
+    var gj = Path.Combine(ROOT, "global.json");
+    if (!File.Exists(gj))
+    {
+        Console.WriteLine("FAIL  T-DEF-6  global.json 不存在（MTP runner 开关缺失，dotnet test 可能回退 VSTest）");
+        failCount++;
+    }
+    else
+    {
+        try
+        {
+            using var doc = System.Text.Json.JsonDocument.Parse(File.ReadAllText(gj));
+            var runner = doc.RootElement.TryGetProperty("test", out var testNode)
+                && testNode.TryGetProperty("runner", out var runnerNode)
+                ? runnerNode.GetString()
+                : null;
+            if (runner == "Microsoft.Testing.Platform")
+            {
+                Console.WriteLine("PASS  T-DEF-6  global.json 已启用 MTP runner");
+            }
+            else
+            {
+                Console.WriteLine($"FAIL  T-DEF-6  global.json 的 test.runner 为「{runner ?? "(缺失)"}」，须为 Microsoft.Testing.Platform");
+                failCount++;
+            }
+        }
+        catch (System.Text.Json.JsonException ex)
+        {
+            Console.WriteLine($"FAIL  T-DEF-6  global.json 非良构 JSON（{ex.Message}）");
+            failCount++;
+        }
     }
 }
 

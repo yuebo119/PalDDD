@@ -885,7 +885,7 @@ dotnet run scripts/verify-conventions.cs
 **硬性规则**（违反导致 `dotnet test` 发现零测试或构建冲突）：
 
 1. **禁止引用 `Microsoft.NET.Test.Sdk`** — VSTest 的入口包，与 TUnit 自带的 MTP 冲突。测试项目只引用 `TUnit`（+ 可选 `TUnit.FsCheck`）。覆盖率走 MTP 原生 `--coverage`（见 ci-coverage.cs），不得再引用 coverlet.collector（`--collect` 触发 VSTest 握手 exit 5，已实测弃用）。MTP 运行器 + MSBuild 集成由 TUnit 传递依赖自动引入，无需显式引用。
-2. **`global.json` 必须配 `test.runner=Microsoft.Testing.Platform`** — 这是 .NET 10+ SDK 启用 MTP 原生 `dotnet test` 的官方开关。配好后 `dotnet test` **无需任何额外参数**即可发现并运行测试。本仓库 `global.json` 已配置，勿删除该节点。
+2. **`global.json` 必须配 `test.runner=Microsoft.Testing.Platform`** — 这是 .NET 10+ SDK 启用 MTP 原生 `dotnet test` 的官方开关。配好后 `dotnet test` **无需任何额外参数**即可发现并运行测试。该节点由 `scripts/test-gate.cs` 的 T-DEF-6 机械守卫（2026-12-12 增），删除或改值即红。
 3. **MTP 参数在 `--` 之后** — `dotnet test` 的 `--filter`、`--treenode-filter` 等 MTP 参数需放在 `--` 分隔符后，构建参数在前。
 4. **测试项目属性**（`test/Directory.Build.props` 已条件化设置，勿在单项目重复）：`IsTestProject=true` 时自动启用 `IsTestingPlatformApplication` / `TestingPlatformDotnetTestSupport` / `UseTestingPlatformProtocol`。共享工具库（如 `PalDDD.Testing`，`IsTestProject` 未设）不受影响。
 

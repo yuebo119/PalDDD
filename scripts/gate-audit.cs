@@ -479,6 +479,18 @@ var probes = new List<Probe>
             return ["test/Fake.Tests/Fake.Tests.csproj"];
         }),
     new(
+        Name: "test-gate 拒绝缺 MTP runner 的 global.json（T-DEF-6，2026-12-12 增）",
+        Gate: "test-gate",
+        ExpectExit: 1,
+        MustContainInStdout: "T-DEF-6",
+        CopyScriptIntoIsolation: true,
+        Setup: dir =>
+        {
+            // 最小夹具下 T9/T12/T-DEF-1/T-DEF-4 也会红；探针只断言 T-DEF-6 的检出面。
+            File.WriteAllText(Path.Combine(dir, "global.json"), "{\"sdk\":{\"version\":\"11.0.101\"}}\n");
+            return ["global.json"];
+        }),
+    new(
         Name: "test-gate 在缺 ci.yml 时 fail-closed（T-DEF-4）",
         Gate: "test-gate",
         ExpectExit: 1,
