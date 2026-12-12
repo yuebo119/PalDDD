@@ -150,11 +150,16 @@ public sealed class OutboxBatchMarkProcessorTests
     }
 
     [Test]
+    [NotInParallel]
     public async Task BatchMark_PartialFencingRejection_EmitsWarning()
     {
         // R13 F16：store 按契约返回 affected < 批大小（部分 fencing 拒绝）时，处理器
         // 丢弃返回值——未命中行仍 Pending 并持过期租约，到期重租重发（重复投递），
         // 全程零日志零指标。修复后至少一条带 EventId 的 Warning。
+        // T1-11（2026-12-12 审计）：计数按真实命中数——processed += affected，
+        // 未命中行 retried += 批大小 - affected（修前 processed += 批大小，指标虚高）。
+        using var processedCounter = new RecordingMeterListener("paldd.outbox.processed");
+        using var failedCounter = new RecordingMeterListener("paldd.outbox.failed");
         var builder = new MessageCatalogBuilder();
         builder.Add<BatchMarkMessage>(BatchMarkJsonContext.Default.BatchMarkMessage, "test.batchmark.v1");
         var catalog = builder.Build();
@@ -178,6 +183,13 @@ public sealed class OutboxBatchMarkProcessorTests
         await Assert.That(logger.Rows.Any(r =>
             r.EventId == PalLogEventIds.OutboxBatchMarkFailed
             && r.Message.Contains("partially", StringComparison.Ordinal))).IsTrue();
+
+        // 阈值 2 → 4 条分两批冲刷，每批 affected = 批大小 - 1 = 1：真实命中合计 2
+        //（修前按批大小记 2+2=4）。
+        await Assert.That(processedCounter.Measurements.Sum()).IsEqualTo(2)
+            .Because("processed 必须记真实命中数（两批各 1），修前按批大小记 4");
+        await Assert.That(failedCounter.Measurements.Sum()).IsEqualTo(2)
+            .Because("未命中行必须计入 retried（两批各 1；OutboxFailed 聚合 Dead + Retried）");
     }
 
     private sealed class CaptureLogger : IPalLogger<OutboxBatchProcessor>

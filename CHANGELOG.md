@@ -52,6 +52,8 @@
 
 - **SQLite 时间写入归一 UTC**：Dapper 的 `DateTimeOffset` 参数写入口统一转 UTC（`+00:00` 文本），非零偏移入参不再产生混合偏移文本导致字符串比较与时间序错位；读路径兼容旧格式。PalORM Outbox 的 `processed_at`/`next_attempt_at` 写入口同归一。〔内部〕
 
+- **Outbox 批量标记按真实命中数计数**：批量冲刷返回 store 的真实 affected 计数，处理器按命中数记 `processed`、未命中行记 `retried`（修前一律按批大小记 processed，部分拒绝时指标虚高）。配合整批回滚语义，部分命中在指标上完整可见。〔内部〕
+
 - **Kafka 消费循环恢复事件唤醒**：修前消费线程在有界通道写满后固定睡 100ms 且无人唤醒，默认并发下单个订阅吞吐被钉在「每 100ms 一条」量级（与 handler 快慢无关）；现由取走消息的 worker 立即释放唤醒位，并保留 100ms 兜底以防 ack 排空饿死。
 
 - **RabbitMQ 批量订阅按批宽抬升 prefetch**：修前批量订阅批宽默认 64 而 prefetch 固定 10，批凑不满只能等满时间界，吞吐上限约每秒 200 条/订阅；现在 `SubscribeBatchAsync` 把 prefetch 抬到 `max(配置值, 批宽)`（在途未确认上限仍为有界值）。

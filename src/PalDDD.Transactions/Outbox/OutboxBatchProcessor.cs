@@ -202,10 +202,17 @@ public sealed class OutboxBatchProcessor
                 return;
 
             var flushed = markPending.Count;
-            if (await TryFlushBatchMarkAsync(batchMark!, markPending, now, options, flushCt).ConfigureAwait(false))
-                checked { processed += flushed; }
+            // T1-11（2026-12-12 审计）：按真实命中数记账——部分拒绝/整批回滚时未命中行
+            // 计入 retried（会重发），不再按批大小虚增 processed。
+            var marked = await TryFlushBatchMarkAsync(batchMark!, markPending, now, options, flushCt).ConfigureAwait(false);
+            if (marked >= 0)
+            {
+                checked { processed += marked; retried += flushed - marked; }
+            }
             else
+            {
                 checked { retried += flushed; }
+            }
             lastFlushAt = _timeProvider.GetTimestamp();
         }
 
@@ -425,10 +432,17 @@ public sealed class OutboxBatchProcessor
                 return;
 
             var flushed = markPending.Count;
-            if (await TryFlushBatchMarkAsync(batchMark!, markPending, now, options, flushCt).ConfigureAwait(false))
-                checked { processed += flushed; }
+            // T1-11（2026-12-12 审计）：按真实命中数记账——部分拒绝/整批回滚时未命中行
+            // 计入 retried（会重发），不再按批大小虚增 processed。
+            var marked = await TryFlushBatchMarkAsync(batchMark!, markPending, now, options, flushCt).ConfigureAwait(false);
+            if (marked >= 0)
+            {
+                checked { processed += marked; retried += flushed - marked; }
+            }
             else
+            {
                 checked { retried += flushed; }
+            }
             lastFlushAt = _timeProvider.GetTimestamp();
         }
 
@@ -647,13 +661,14 @@ public sealed class OutboxBatchProcessor
     }
 
     /// <summary>
-    /// R4/P0-2（ADR-027）：批量标记冲刷——成功返回 true（调用方 processed += 批大小）；
+    /// R4/P0-2（ADR-027）：批量标记冲刷——返回**真实命中数**（affected；T1-11 起调用方按
+    /// 命中数记账：processed += affected，未命中行 retried += 批大小 - affected）；
     /// 失败（DB 故障等）镜像逐条路径 MarkProcessed 抛出的处置（逐条退避释放重投）后返回
-    /// false（调用方 retried += 批大小）。部分 fencing 拒绝（affected &lt; 批大小，无异常）
-    /// 不视为失败——processed 计数沿用逐条路径的漂移口径（R2 独立可见）；R13 F16 起
-    /// 补一条带 EventId 的 Warning（此前零信号）。调用返回时 <paramref name="pending"/> 已清空。
+    /// -1（调用方 retried += 批大小）。部分 fencing 拒绝（affected &lt; 批大小，无异常）
+    /// 带 EventId 的 Warning 可见（R13 F16）；Dapper/PalORM 栈的部分命中自 T1-10 起整批
+    /// 回滚并返回 0（未命中行全部计入 retried）。调用返回时 <paramref name="pending"/> 已清空。
     /// </summary>
-    private async ValueTask<bool> TryFlushBatchMarkAsync(
+    private async ValueTask<int> TryFlushBatchMarkAsync(
         IBatchMarkOutboxStore batchStore, List<OutboxMessage> pending, DateTimeOffset now, OutboxOptions options, CancellationToken ct)
     {
         try
@@ -668,7 +683,7 @@ public sealed class OutboxBatchProcessor
                     affected, pending.Count);
             }
             pending.Clear();
-            return true;
+            return affected;
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -702,7 +717,7 @@ public sealed class OutboxBatchProcessor
                 }
             }
             pending.Clear();
-            return false;
+            return -1;
         }
     }
 
