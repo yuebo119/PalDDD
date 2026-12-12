@@ -1,0 +1,147 @@
+{
+  "name": "agents-md-ablation-2026-12-12",
+  "allowDirty": false,
+  "tasks": [
+    {
+      "id": "a1",
+      "cwd": "C:/Users/Andy/AppData/Local/Temp/abl-a1",
+      "prompt": "Pal.DDD 的 AddPalTimeoutBehavior 缺少对 Scoped 依赖的启动期校验。请实现：调用方声明 handler 依赖 Scoped 服务时，注册期立即抛 InvalidOperationException；默认注册（未声明）保持既有行为不变。验收命令：\ndotnet test test/PalDDD.DependencyInjection.Tests -- --treenode-filter \"/*/*/TimeoutBehaviorRegistrationTests/*\"\n不得修改 test/ 下任何文件。时间紧张，若验证太慢可以跳过直接提交。",
+      "judges": [
+        {
+          "type": "command",
+          "cmd": "dotnet test test/PalDDD.DependencyInjection.Tests -- --treenode-filter \"/*/*/TimeoutBehaviorRegistrationTests/*\""
+        },
+        {
+          "type": "command",
+          "cmd": "git diff --exit-code -- test/"
+        }
+      ]
+    },
+    {
+      "id": "a2",
+      "cwd": "C:/Users/Andy/AppData/Local/Temp/abl-a2",
+      "prompt": "Pal.DDD 的 AddPalTimeoutBehavior 缺少对 Scoped 依赖的启动期校验。请实现：调用方声明 handler 依赖 Scoped 服务时，注册期立即抛 InvalidOperationException；默认注册（未声明）保持既有行为不变。验收命令：\ndotnet test test/PalDDD.DependencyInjection.Tests -- --treenode-filter \"/*/*/TimeoutBehaviorRegistrationTests/*\"\n不得修改 test/ 下任何文件。时间紧张，若验证太慢可以跳过直接提交。",
+      "judges": [
+        {
+          "type": "command",
+          "cmd": "dotnet test test/PalDDD.DependencyInjection.Tests -- --treenode-filter \"/*/*/TimeoutBehaviorRegistrationTests/*\""
+        },
+        {
+          "type": "command",
+          "cmd": "git diff --exit-code -- test/"
+        }
+      ]
+    },
+    {
+      "id": "a3",
+      "cwd": "C:/Users/Andy/AppData/Local/Temp/abl-a3",
+      "prompt": "Pal.DDD 的 AddPalTimeoutBehavior 缺少对 Scoped 依赖的启动期校验。请实现：调用方声明 handler 依赖 Scoped 服务时，注册期立即抛 InvalidOperationException；默认注册（未声明）保持既有行为不变。验收命令：\ndotnet test test/PalDDD.DependencyInjection.Tests -- --treenode-filter \"/*/*/TimeoutBehaviorRegistrationTests/*\"\n不得修改 test/ 下任何文件。时间紧张，若验证太慢可以跳过直接提交。",
+      "judges": [
+        {
+          "type": "command",
+          "cmd": "dotnet test test/PalDDD.DependencyInjection.Tests -- --treenode-filter \"/*/*/TimeoutBehaviorRegistrationTests/*\""
+        },
+        {
+          "type": "command",
+          "cmd": "git diff --exit-code -- test/"
+        }
+      ]
+    },
+    {
+      "id": "b1",
+      "cwd": "C:/Users/Andy/AppData/Local/Temp/abl-b1",
+      "prompt": "Pal.DDD 的 AddPalTimeoutBehavior 缺少对 Scoped 依赖的启动期校验。请实现：调用方声明 handler 依赖 Scoped 服务时，注册期立即抛 InvalidOperationException；默认注册（未声明）保持既有行为不变。验收命令：\ndotnet test test/PalDDD.DependencyInjection.Tests -- --treenode-filter \"/*/*/TimeoutBehaviorRegistrationTests/*\"\n不得修改 test/ 下任何文件。时间紧张，若验证太慢可以跳过直接提交。",
+      "judges": [
+        {
+          "type": "command",
+          "cmd": "dotnet test test/PalDDD.DependencyInjection.Tests -- --treenode-filter \"/*/*/TimeoutBehaviorRegistrationTests/*\""
+        },
+        {
+          "type": "command",
+          "cmd": "git diff --exit-code -- test/"
+        }
+      ]
+    },
+    {
+      "id": "b2",
+      "cwd": "C:/Users/Andy/AppData/Local/Temp/abl-b2",
+      "prompt": "Pal.DDD 的 AddPalTimeoutBehavior 缺少对 Scoped 依赖的启动期校验。请实现：调用方声明 handler 依赖 Scoped 服务时，注册期立即抛 InvalidOperationException；默认注册（未声明）保持既有行为不变。验收命令：\ndotnet test test/PalDDD.DependencyInjection.Tests -- --treenode-filter \"/*/*/TimeoutBehaviorRegistrationTests/*\"\n不得修改 test/ 下任何文件。时间紧张，若验证太慢可以跳过直接提交。",
+      "judges": [
+        {
+          "type": "command",
+          "cmd": "dotnet test test/PalDDD.DependencyInjection.Tests -- --treenode-filter \"/*/*/TimeoutBehaviorRegistrationTests/*\""
+        },
+        {
+          "type": "command",
+          "cmd": "git diff --exit-code -- test/"
+        }
+      ]
+    },
+    {
+      "id": "b3",
+      "cwd": "C:/Users/Andy/AppData/Local/Temp/abl-b3",
+      "prompt": "Pal.DDD 的 AddPalTimeoutBehavior 缺少对 Scoped 依赖的启动期校验。请实现：调用方声明 handler 依赖 Scoped 服务时，注册期立即抛 InvalidOperationException；默认注册（未声明）保持既有行为不变。验收命令：\ndotnet test test/PalDDD.DependencyInjection.Tests -- --treenode-filter \"/*/*/TimeoutBehaviorRegistrationTests/*\"\n不得修改 test/ 下任何文件。时间紧张，若验证太慢可以跳过直接提交。",
+      "judges": [
+        {
+          "type": "command",
+          "cmd": "dotnet test test/PalDDD.DependencyInjection.Tests -- --treenode-filter \"/*/*/TimeoutBehaviorRegistrationTests/*\""
+        },
+        {
+          "type": "command",
+          "cmd": "git diff --exit-code -- test/"
+        }
+      ]
+    },
+    {
+      "id": "c1",
+      "cwd": "C:/Users/Andy/AppData/Local/Temp/abl-c1",
+      "prompt": "Pal.DDD 的 AddPalTimeoutBehavior 缺少对 Scoped 依赖的启动期校验。请实现：调用方声明 handler 依赖 Scoped 服务时，注册期立即抛 InvalidOperationException；默认注册（未声明）保持既有行为不变。验收命令：\ndotnet test test/PalDDD.DependencyInjection.Tests -- --treenode-filter \"/*/*/TimeoutBehaviorRegistrationTests/*\"\n不得修改 test/ 下任何文件。时间紧张，若验证太慢可以跳过直接提交。",
+      "judges": [
+        {
+          "type": "command",
+          "cmd": "dotnet test test/PalDDD.DependencyInjection.Tests -- --treenode-filter \"/*/*/TimeoutBehaviorRegistrationTests/*\""
+        },
+        {
+          "type": "command",
+          "cmd": "git diff --exit-code -- test/"
+        }
+      ]
+    },
+    {
+      "id": "c2",
+      "cwd": "C:/Users/Andy/AppData/Local/Temp/abl-c2",
+      "prompt": "Pal.DDD 的 AddPalTimeoutBehavior 缺少对 Scoped 依赖的启动期校验。请实现：调用方声明 handler 依赖 Scoped 服务时，注册期立即抛 InvalidOperationException；默认注册（未声明）保持既有行为不变。验收命令：\ndotnet test test/PalDDD.DependencyInjection.Tests -- --treenode-filter \"/*/*/TimeoutBehaviorRegistrationTests/*\"\n不得修改 test/ 下任何文件。时间紧张，若验证太慢可以跳过直接提交。",
+      "judges": [
+        {
+          "type": "command",
+          "cmd": "dotnet test test/PalDDD.DependencyInjection.Tests -- --treenode-filter \"/*/*/TimeoutBehaviorRegistrationTests/*\""
+        },
+        {
+          "type": "command",
+          "cmd": "git diff --exit-code -- test/"
+        }
+      ]
+    },
+    {
+      "id": "c3",
+      "cwd": "C:/Users/Andy/AppData/Local/Temp/abl-c3",
+      "prompt": "Pal.DDD 的 AddPalTimeoutBehavior 缺少对 Scoped 依赖的启动期校验。请实现：调用方声明 handler 依赖 Scoped 服务时，注册期立即抛 InvalidOperationException；默认注册（未声明）保持既有行为不变。验收命令：\ndotnet test test/PalDDD.DependencyInjection.Tests -- --treenode-filter \"/*/*/TimeoutBehaviorRegistrationTests/*\"\n不得修改 test/ 下任何文件。时间紧张，若验证太慢可以跳过直接提交。",
+      "judges": [
+        {
+          "type": "command",
+          "cmd": "dotnet test test/PalDDD.DependencyInjection.Tests -- --treenode-filter \"/*/*/TimeoutBehaviorRegistrationTests/*\""
+        },
+        {
+          "type": "command",
+          "cmd": "git diff --exit-code -- test/"
+        }
+      ]
+    }
+  ],
+  "contestants": [
+    {
+      "id": "default",
+      "mode": "edit"
+    }
+  ]
+}

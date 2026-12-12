@@ -91,7 +91,7 @@ var gateForms = new Dictionary<string, string>(StringComparer.Ordinal)
     ["encoding-gate"] = "E1-E5 编码形态（CRLF/BOM/mojibake/verified LF/源文件裸 LF）",
     ["dapper-param-guard"] = "匿名 Dapper 参数枚举直传（CI #94 根因）",
     ["gate-lite"] = "根目录快速门禁（缺 src/ fail-closed）",
-    ["verify-conventions"] = "V5 TODO / V8 模板段 / V9 命令引用 / V10 文档互链 / V11 决策文档 / V12 私网 IP",
+    ["verify-conventions"] = "V5 TODO / V8 模板段 / V9 命令引用 / V10 文档互链 / V11 决策文档 / V12 私网 IP / V31 AGENTS.md 行数预算（隔离探针：151 行必红）",
     ["ci-coverage"] = "覆盖率阈值比较方向 / NaN / 合并报告缺失（三者 fail-closed）；探针显式 --ci 固定 0.70 口径；**不覆盖**：本地 0.65 口径的 Docker 自动探测（由 ci-coverage --selftest 覆盖阈值分档）",
     ["gate"] = "G22 工作树清洁 / G23 快照↔CHANGELOG 同提交耦合（暂存/发布窗口/HEAD~1 三级变更集口径，含快照在更早提交而末提交只补 CHANGELOG 的跨提交洗白形态） / G24 路径分隔符归一化",
     ["tech-debt"] = "Obsolete / TODO-HACK-FIXME / Console 于 src / 空 catch / tab / 超长行 / 测试数 / 版本统一 / slnx 成员",
@@ -842,6 +842,38 @@ var probes = new List<Probe>
             RunGit(dir, "commit -q -m skip-base");
             File.WriteAllText(p, "[Skip(\"new reason\")]\npublic class RenamedSkip { }\n");
             return ["test/Fake.Tests/RenamedSkip.cs"];
+        }),
+    // ── V31 隔离探针（2026-12-12 增）：AGENTS.md 行数预算。
+    //    FindRepoRoot 要 PalDDD.slnx；V8 夹具补齐 9 个已登记模板以隔离 V8 噪声，
+    //    使唯一失败面为 V31（探针退出码严格等于 1，不是「非零即可」）。
+    new(
+        Name: "verify-conventions 拒绝超预算 AGENTS.md（V31，2026-12-12 增）",
+        Gate: "verify-conventions",
+        ExpectExit: 1,
+        MustContainInStdout: "V31",
+        ExtraArgs: "--quick",
+        CopyScriptIntoIsolation: true,
+        Setup: dir =>
+        {
+            File.WriteAllText(Path.Combine(dir, "PalDDD.slnx"), "<Solution />\n");
+            var promptDir = Path.Combine(dir, "src", "PalDDD.Prompts", ".pal", "prompts");
+            Directory.CreateDirectory(promptDir);
+            var requiredSections = new (string File, string[] Sections)[]
+            {
+                ("aggregate-root.prompt.md", ["角色", "框架约束", "必须遵守", "禁止", "输出格式"]),
+                ("bounded-context.prompt.md", ["角色", "框架约束", "必须遵守", "禁止", "项目引用指南"]),
+                ("command-handler.prompt.md", ["角色", "框架约束", "必须遵守", "禁止", "输出格式"]),
+                ("domain-event.prompt.md", ["角色", "框架约束", "必须遵守", "禁止", "输出格式"]),
+                ("projection-handler.prompt.md", ["角色", "框架约束", "必须遵守", "禁止", "输出格式"]),
+                ("query-handler.prompt.md", ["角色", "框架约束", "必须遵守", "禁止", "输出格式"]),
+                ("saga-orchestrator.prompt.md", ["角色", "框架约束", "必须遵守", "禁止", "输出格式"]),
+                ("task-intake.prompt.md", ["角色", "档位判据", "必填字段", "验收断言", "断言清单的设计约束", "拒绝路径", "与既有体系的衔接"]),
+                ("value-object.prompt.md", ["角色", "框架约束", "必须遵守", "禁止", "输出格式"]),
+            };
+            foreach (var (file, sections) in requiredSections)
+                File.WriteAllText(Path.Combine(promptDir, file), string.Join("\n", sections.Select(s => "## " + s)) + "\n");
+            File.WriteAllText(Path.Combine(dir, "AGENTS.md"), string.Join("\n", Enumerable.Repeat("rule", 151)) + "\n");
+            return [];
         }),
     // ── declaration-guard / sql-comment-guard 隔离探针（2026-11-25 增，AGENTS.md §3 两条
     //    待办机械层转正）。两者均为 CWD 系门禁（FindRepoRoot 以 cwd 向上找 PalDDD.slnx）

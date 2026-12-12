@@ -1,6 +1,6 @@
 # scripts/ 索引
 
-> 42 个 file-based C# 脚本（零 package 依赖，`dotnet run scripts/<name>.cs` 运行）。
+> 49 个 file-based C# 脚本（零 package 依赖，`dotnet run scripts/<name>.cs` 运行；计数以 `gate-audit --inventory` 为准，2026-12-12）。
 > **权威分类与可信度**：`dotnet run scripts/gate-audit.cs -- --inventory` 的矩阵（WIRED/SELFTEST/PROBED/退出码/五态判定）——本索引只给「分组 + 一句话职责」，用法与退出码语义以各脚本头部注释为准。新增脚本必须在 gate-audit 矩阵归入 TOOL 或 UNWIRED-GATE（REVIEW 桶非空即 CI 红）。
 
 ## 提交/推送守卫（.githooks/pre-commit、pre-push 自动调用）
@@ -14,12 +14,15 @@
 | `guard` | 8 道守卫测试 + 守卫命名类注册完整性（.cs 入暂存集触发） |
 | `test-change-guard` | 只改 test/ 不改 src/ 的拦截（豁免 `ALLOW_TEST_ONLY_CHANGE=1`） |
 | `xml-guard` | 暂存 XML 良构性 |
-| `verify-conventions` | V5 TODO · V8 模板段 · V9 命令引用 · V10 文档互链 · V11 决策文档 · V12 私网 IP |
+| `verify-conventions` | V5 TODO · V8 模板段 · V9 命令引用 · V10 文档互链 · V11 决策文档 · V12 私网 IP · V31 AGENTS.md 行数预算 |
 | `dapper-param-guard` | 匿名 Dapper 参数枚举直传（PG 拒绝形态） |
 | `config-policy` | dependabot 词表 / Directory.Build Exec 副作用 / Actions 钉 SHA / CI requirements 平台标记 |
 | `license-policy` | 依赖许可白名单（deny-by-default）+ 包级禁令 + gap 台账 |
 | `count-audit` | README/docs 计数声明 ↔ 源码推导（16 项）对账 |
 | `new-skip-guard` | test/** 新增 Skip 标注净增拦截（豁免须带到期日） |
+| `agent-sample` | 参考样本断言回归（退出码非零即拦截） |
+| `declaration-guard` | src 决策声明注释净删除拦截（暂存集含决策文档即放行） |
+| `sql-comment-guard` | SQL 字面量内嵌 `--` 自噬扫描（扫全树） |
 
 ## CI 门禁（ci.yml / mutation.yml / perf-nightly.yml 接线）
 
@@ -37,6 +40,7 @@
 | `eps-run` | EPSL 基准编排（--quick/--full/--profile；perf-nightly 调用） |
 | `perf-registry-check` | bench/bench-registry.json ↔ 车道实现双向对账 |
 | `review-freshness` | review 债双层新鲜度与豁免（pre-push） |
+| `mutation-probe` | 变异探针（mutation.yml 唯一权威门禁，退出码 1 即 fail） |
 
 ## 发布流程（docs/release.md §十二）
 

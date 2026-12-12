@@ -15,6 +15,9 @@
 //   V11. docs/review/decision-*.md 三必填段（消费状态/证据锚点表/开放决策点）
 //       + 锚点表数据行必含 `文件.md:行号` 或 `文件.cs:行号` 锚（2026-09-18 增，
 //       模板 docs/review/DECISION_TEMPLATE.md）
+//   V31. AGENTS.md 行数预算 ≤150（2026-12-12 增：元规则「规则膨胀即失效」的机械载体；
+//       文件缺失 fail-closed——根目录指令是 agent 的唯一常驻项目文本）
+//       注：V 编号是本脚本自身序列（V1-V4 已下沉测试），与 verify-ai 的 V1-V30 是两个编号空间。
 //
 // 已下沉判定（MIG-007/008/009，与原 bash 头注释一致）：
 //   V1 零反射族 / V2 async void / V3 .Result / V4 .Wait() 由
@@ -314,6 +317,30 @@ Console.WriteLine();
     else Console.WriteLine($"✅ V12 文档无私网 IP 泄露（{docFilesV12.Count} 个文档）");
 }
 
+// ─── V31：AGENTS.md 行数预算（2026-12-12 增）───
+// 来源：AGENTS.md 自身声明「目标 ≤150 行」，但该元规则此前无载体，文件涨到 152 行。
+// 最小闭环：预算写在被约束文件里、检查在门禁里、超限即红——规则不再靠自觉。
+{
+    var agentsPath = Path.Combine(rootDir, "AGENTS.md");
+    if (!File.Exists(agentsPath))
+    {
+        Console.WriteLine("❌ V31 缺 AGENTS.md（根目录指令文件缺失，fail-closed）");
+        fail++;
+    }
+    else
+    {
+        var lineCount = File.ReadLines(agentsPath).Count();
+        var problem = CheckAgentsMdBudget(lineCount, 150);
+        if (problem is not null)
+        {
+            Console.WriteLine($"❌ V31 {problem}");
+            Console.WriteLine("   修法：删去已有权威副本（门禁矩阵/脚本头注/docs）的叙述，只留指针与不可机械化判断。");
+            fail++;
+        }
+        else Console.WriteLine($"✅ V31 AGENTS.md 行数预算合规（{lineCount} ≤ 150）");
+    }
+}
+
 // ─── --quick 模式：仅 grep 检查，跳过 build/test ───
 if (mode == "--quick")
 {
@@ -573,6 +600,10 @@ static List<(int LineNo, string Text)> AnchorTableRows(IEnumerable<string> lines
     return rows;
 }
 
+// V31：AGENTS.md 行数预算判定（>max 即问题；纯函数供 --selftest 覆盖）
+static string? CheckAgentsMdBudget(int lineCount, int maxLines) =>
+    lineCount > maxLines ? $"AGENTS.md 有 {lineCount} 行，超过预算 {maxLines} 行" : null;
+
 // ══════════════ 自测 ══════════════
 
 static int SelfTest()
@@ -669,6 +700,11 @@ static int SelfTest()
         "## 开放决策点",
     };
     Case("V11 如实申报行豁免", CheckDecisionDoc(declared).Count == 0);
+
+    // V31 行数预算（正例与负例，防判定恒真）
+    Case("V31 超预算被报", CheckAgentsMdBudget(151, 150) is not null);
+    Case("V31 等于预算放行", CheckAgentsMdBudget(150, 150) is null);
+    Case("V31 远低于预算放行", CheckAgentsMdBudget(90, 150) is null);
 
     Console.WriteLine();
     Console.WriteLine($"SELFTEST {passed}/{total} 通过");
