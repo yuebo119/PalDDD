@@ -39,6 +39,14 @@ TState>(DbContextOptions options) : DbContext(options), ISagaStateStore<TState>,
     public DbSet<TState> SagaStates => Set<TState>();
 
     /// <summary>
+    /// T1-17（2026-12-12 审计）物理结构对齐开关：<c>true</c> 时表/列名对齐
+    /// <c>docs/sql/000_schema.sql</c>（<c>saga_states</c> + snake_case 列），与 Dapper/PalORM
+    /// 栈共用同一物理契约；默认 <c>false</c> 保持既有 EF 约定表名（<c>SagaStates</c> + PascalCase，
+    /// 存量部署零迁移），Major 版本再切换默认值（方案 D-3）。
+    /// </summary>
+    protected virtual bool UseSqlSchemaNames => false;
+
+    /// <summary>
     /// 当前 UTC 时间（P3 修复：时钟双轨清零）——虚方法模式与 OutboxDbContext.GetUtcNow 对齐，
     /// 测试子类可覆写注入 FakeTimeProvider。
     /// </summary>
@@ -916,7 +924,38 @@ SET t.{ids.LeasedBy} = {{0}}, t.{ids.LeasedUntil} = {{1}}, t.{ids.Version} = t.{
             // Npgsql EF 物化返回 List<string>，属性类型同步为 List<string>）
             // 替代了手写 HasConversion + ValueComparer，由 EF Core 自动管理变更追踪
             e.PrimitiveCollection(x => x.ExecutedStepKeys).ElementType().HasMaxLength(256);
+
+            // T1-17：可选物理名对齐（默认关闭，见 UseSqlSchemaNames 声明）。
+            if (UseSqlSchemaNames)
+                MapSqlSchemaNames(e);
         });
+    }
+
+    /// <summary>
+    /// T1-17：把 TState 映射到 <c>docs/sql/000_schema.sql</c> 的 saga_states 物理契约。
+    /// <para>
+    /// EF 独有两列（<c>step_started_at</c> / <c>executed_step_keys</c>）已补入该 DDL 的
+    /// 表定义（TEXT/JSON 形态）；<c>saga_data</c> 列仅 Dapper/PalORM 栈使用（EF 以强类型
+    /// 列完整建模，不写快照列），共用表时该列对 EF 为 NULL。
+    /// </para>
+    /// </summary>
+    private static void MapSqlSchemaNames(
+        Microsoft.EntityFrameworkCore.Metadata.Builders.EntityTypeBuilder<TState> e)
+    {
+        e.ToTable("saga_states");
+        e.Property(x => x.SagaId).HasColumnName("saga_id");
+        e.Property(x => x.CurrentState).HasColumnName("current_state");
+        e.Property(x => x.Status).HasColumnName("status");
+        e.Property(x => x.CreatedAt).HasColumnName("created_at");
+        e.Property(x => x.CompletedAt).HasColumnName("completed_at");
+        e.Property(x => x.Error).HasColumnName("error");
+        e.Property(x => x.ErrorAt).HasColumnName("error_at");
+        e.Property(x => x.Version).HasColumnName("version");
+        e.Property(x => x.LeasedBy).HasColumnName("leased_by");
+        e.Property(x => x.LeasedUntil).HasColumnName("leased_until");
+        e.Property(x => x.NextCheckAt).HasColumnName("next_check_at");
+        e.Property(x => x.StepStartedAt).HasColumnName("step_started_at");
+        e.Property(x => x.ExecutedStepKeys).HasColumnName("executed_step_keys");
     }
 
     // ─────────────────────────────────────────────────────────────

@@ -64,7 +64,9 @@ CREATE TABLE saga_states (
     version       INTEGER NOT NULL DEFAULT 0,  -- 乐观并发控制
     saga_data     TEXT,                        -- 完整 Saga 状态快照（provider schema 可用 JSON/JSONB）
     leased_by     TEXT,
-    leased_until  TIMESTAMP
+    leased_until  TIMESTAMP,
+    step_started_at    TEXT,                    -- EF 栈：步骤开始时间字典（JSON），T1-17 补列
+    executed_step_keys TEXT                     -- EF 栈：已执行步骤 key 列表（JSON），T1-17 补列
 );
 
 CREATE INDEX idx_saga_status ON saga_states(status, created_at);
