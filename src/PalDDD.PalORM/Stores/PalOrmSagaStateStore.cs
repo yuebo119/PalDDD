@@ -36,7 +36,7 @@ namespace PalDDD.PalORM.Stores;
 /// 未挂 cmd.Transaction 的命令抛 InvalidOperationException（MySqlConnector 严格校验）。
 /// </para>
 /// </summary>
-public class PalOrmSagaStateStore<TProvider, TState> : ISagaStateStore<TState>, ISagaLeaseBatchStore<TState>, ISagaScanCursorStore<TState>, IDueTimeSagaStore<TState>, ISagaBatchStateStore<TState>
+public class PalOrmSagaStateStore<TProvider, TState> : ISagaStateStore<TState>, ISagaLeaseBatchStore<TState>, ISagaScanCursorStore<TState>, IDueTimeSagaStore<TState>, ISagaBatchStateStore<TState>, ISagaSingleLeaseStore<TState>
     where TProvider : IDbProvider
     where TState : SagaState, new()
 {
@@ -213,6 +213,41 @@ public class PalOrmSagaStateStore<TProvider, TState> : ISagaStateStore<TState>, 
         await using var reader = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
         if (!await reader.ReadAsync(ct).ConfigureAwait(false)) return null;
         return Materialize(ReadSagaRow(reader));
+    }
+
+    /// <summary>
+    /// ADR-041（T1-02）：单 Saga 定向租约。raw command + AddParam（时间参数经 ADR-027
+    /// 三方言编码纪律）；影响行数为授予信号，0 行（不存在/他人持有）返回 null。
+    /// </summary>
+    public async ValueTask<TState?> TryLeaseAsync(
+        PalUlid sagaId,
+        string owner,
+        TimeSpan leaseDuration,
+        DateTimeOffset now,
+        CancellationToken ct = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(owner);
+        await using var cmd = CreateRawCommand();
+        cmd.CommandText = "UPDATE saga_states SET leased_by = @p0, leased_until = @p1, version = version + 1 "
+            + "WHERE saga_id = @p2 AND (leased_until IS NULL OR leased_until <= @p3 OR leased_by = @p0)";
+        AddParam(cmd, "@p0", owner);
+        AddParam(cmd, "@p1", now + leaseDuration);
+        AddParam(cmd, "@p2", sagaId.ToString(null, System.Globalization.CultureInfo.InvariantCulture));
+        AddParam(cmd, "@p3", now);
+        var affected = await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+        return affected == 0 ? null : await GetByIdAsync(sagaId, ct).ConfigureAwait(false);
+    }
+
+    /// <summary>ADR-041（T1-02）：释放本 owner 持有的租约（owner 守卫，换代 +1 并清租约列）。</summary>
+    public async ValueTask<bool> ReleaseLeaseAsync(string owner, PalUlid sagaId, CancellationToken ct = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(owner);
+        await using var cmd = CreateRawCommand();
+        cmd.CommandText = "UPDATE saga_states SET leased_by = NULL, leased_until = NULL, version = version + 1 "
+            + "WHERE saga_id = @p0 AND leased_by = @p1";
+        AddParam(cmd, "@p0", sagaId.ToString(null, System.Globalization.CultureInfo.InvariantCulture));
+        AddParam(cmd, "@p1", owner);
+        return await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false) > 0;
     }
 
     /// <inheritdoc />

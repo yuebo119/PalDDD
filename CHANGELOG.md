@@ -30,7 +30,7 @@
 
 ### 变更要点
 
-- **Saga 事件路径租约执行（ADR-041）**：新增 `ISagaSingleLeaseStore<TState>` 能力接口与 `Saga<TState>.ExecuteLeasedAsync`——事件驱动路径按 sagaId 定向获取「执行所有权」（租约 + 版本 fencing）：租约不可用抛 `SagaLeaseUnavailableException`（可重试，零步骤执行），保存时版本落后抛 `SagaFenceLostException`（不可重试，需重新加载）。`ProcessEventAsync` 保留并标注「调用方保证串行」。本轮落地 InMemory 与 Dapper（SQLite）两栈（含 5 项锁定测试），PalORM/EF 两栈随后；未实现能力的自定义存储显式抛 `NotSupportedException`，不静默降级为无租约执行。〔内部〕
+- **Saga 事件路径租约执行（ADR-041）**：新增 `ISagaSingleLeaseStore<TState>` 能力接口与 `Saga<TState>.ExecuteLeasedAsync`——事件驱动路径按 sagaId 定向获取「执行所有权」（租约 + 版本 fencing）：租约不可用抛 `SagaLeaseUnavailableException`（可重试，零步骤执行），保存时版本落后抛 `SagaFenceLostException`（不可重试，需重新加载）。`ProcessEventAsync` 保留并标注「调用方保证串行」。本轮落地四栈（InMemory / Dapper / PalORM / EF Core，含 7 项锁定测试），未实现能力的自定义存储显式抛 `NotSupportedException`，不静默降级为无租约执行。〔内部〕
 
 - **消费健康位按订阅聚合**：Kafka 与 RabbitMQ 的 `IsConsumingHealthy` 由 broker 级单值改为按订阅条目聚合——一个订阅恢复不再掩盖另一个订阅的死亡，正常退订窗口的在飞 ack/nack 失败也不再拉红整体健康态（Kafka 的退订会移除本订阅条目；Rabbit 的失败置位判据并入订阅 CTS 检查）。〔内部〕
 

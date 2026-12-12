@@ -1287,10 +1287,12 @@ class PalDDD.PalORM.Stores.PalOrmSagaStateStore<TProvider, TState>
   method System.Threading.Tasks.ValueTask<System.Collections.Generic.IReadOnlyList<TState>> GetByStatusAsync(PalDDD.Transactions.SagaStatus status, System.Int32 maxCount, System.Threading.CancellationToken ct)
   method System.Threading.Tasks.ValueTask<System.Collections.Generic.IReadOnlyList<TState>> LeaseActiveSagasAsync(System.String owner, System.TimeSpan leaseDuration, System.Int32 batchSize, System.Threading.CancellationToken ct)
   method System.Threading.Tasks.ValueTask<System.Collections.Generic.IReadOnlyList<TState>> LeaseDueSagasAsync(System.String owner, System.TimeSpan leaseDuration, System.Int32 batchSize, System.DateTimeOffset now, System.Threading.CancellationToken ct)
+  method System.Threading.Tasks.ValueTask<System.Boolean> ReleaseLeaseAsync(System.String owner, ByteAether.Ulid.Ulid sagaId, System.Threading.CancellationToken ct)
   method System.Threading.Tasks.ValueTask<System.Int32> ReleaseLeasesAsync(System.String owner, System.Collections.Generic.IReadOnlyList<TState> sagas, System.DateTimeOffset checkedAt, System.Threading.CancellationToken ct)
   method System.Threading.Tasks.ValueTask<System.Int32> ReleaseLeasesAsync(System.String owner, System.Collections.Generic.IReadOnlyList<TState> sagas, System.Threading.CancellationToken ct)
   method System.Threading.Tasks.ValueTask<System.Int32> SaveChangesAsync(TState state, System.Threading.CancellationToken ct)
   method System.Threading.Tasks.ValueTask<System.Collections.Generic.IReadOnlyList<System.Int32>> SaveManyAsync(System.Collections.Generic.IReadOnlyList<TState> sagas, System.Threading.CancellationToken ct)
+  method System.Threading.Tasks.ValueTask<TState> TryLeaseAsync(ByteAether.Ulid.Ulid sagaId, System.String owner, System.TimeSpan leaseDuration, System.DateTimeOffset now, System.Threading.CancellationToken ct)
 
 # PalDDD.PalORM.MySql
 class PalDDD.PalORM.MySql.MySqlEventLog
@@ -2181,11 +2183,13 @@ class PalDDD.Transactions.SagaStateDbContext<TState>
   method System.Threading.Tasks.ValueTask<System.Collections.Generic.IReadOnlyList<TState>> GetByStatusAsync(PalDDD.Transactions.SagaStatus status, System.Int32 maxCount, System.Threading.CancellationToken ct)
   method System.Threading.Tasks.ValueTask<System.Collections.Generic.IReadOnlyList<TState>> LeaseActiveSagasAsync(System.String owner, System.TimeSpan leaseDuration, System.Int32 batchSize, System.Threading.CancellationToken ct)
   method System.Threading.Tasks.ValueTask<System.Collections.Generic.IReadOnlyList<TState>> LeaseDueSagasAsync(System.String owner, System.TimeSpan leaseDuration, System.Int32 batchSize, System.DateTimeOffset now, System.Threading.CancellationToken ct)
+  method System.Threading.Tasks.ValueTask<System.Boolean> ReleaseLeaseAsync(System.String owner, ByteAether.Ulid.Ulid sagaId, System.Threading.CancellationToken ct)
   method System.Threading.Tasks.ValueTask<System.Int32> ReleaseLeasesAsync(System.String owner, System.Collections.Generic.IReadOnlyList<TState> sagas, System.DateTimeOffset checkedAt, System.Threading.CancellationToken ct)
   method System.Threading.Tasks.ValueTask<System.Int32> ReleaseLeasesAsync(System.String owner, System.Collections.Generic.IReadOnlyList<TState> sagas, System.Threading.CancellationToken ct)
   method System.Int32 SaveChanges(System.Boolean acceptAllChangesOnSuccess)
   method System.Threading.Tasks.Task<System.Int32> SaveChangesAsync(System.Boolean acceptAllChangesOnSuccess, System.Threading.CancellationToken cancellationToken)
   method System.Threading.Tasks.ValueTask<System.Collections.Generic.IReadOnlyList<System.Int32>> SaveManyAsync(System.Collections.Generic.IReadOnlyList<TState> sagas, System.Threading.CancellationToken ct)
+  method System.Threading.Tasks.ValueTask<TState> TryLeaseAsync(ByteAether.Ulid.Ulid sagaId, System.String owner, System.TimeSpan leaseDuration, System.DateTimeOffset now, System.Threading.CancellationToken ct)
 static class PalDDD.Transactions.ServiceCollectionExtensions
   method Microsoft.Extensions.DependencyInjection.IServiceCollection AddPalEfCoreRetention(Microsoft.Extensions.DependencyInjection.IServiceCollection services, PalDDD.Transactions.RetentionDialect dialect, System.Action<PalDDD.Transactions.RetentionOptions> configure)
   method Microsoft.Extensions.DependencyInjection.IServiceCollection AddPalInboxEfCore(Microsoft.Extensions.DependencyInjection.IServiceCollection services)

@@ -32,7 +32,7 @@ public abstract class SagaStateDbContext<
         | DynamicallyAccessedMemberTypes.PublicProperties
         | DynamicallyAccessedMemberTypes.NonPublicProperties
         | DynamicallyAccessedMemberTypes.Interfaces)]
-TState>(DbContextOptions options) : DbContext(options), ISagaStateStore<TState>, ISagaLeaseBatchStore<TState>, ISagaScanCursorStore<TState>, IDueTimeSagaStore<TState>, ISagaBatchStateStore<TState>
+TState>(DbContextOptions options) : DbContext(options), ISagaStateStore<TState>, ISagaLeaseBatchStore<TState>, ISagaScanCursorStore<TState>, IDueTimeSagaStore<TState>, ISagaBatchStateStore<TState>, ISagaSingleLeaseStore<TState>
     where TState : SagaState
 {
     /// <summary>Saga 状态表</summary>
@@ -556,6 +556,47 @@ SET t.{ids.LeasedBy} = {{0}}, t.{ids.LeasedUntil} = {{1}}, t.{ids.Version} = t.{
             SagaStatusGuard.EnsureDefined(state.Status, state.SagaId);
         return state;
     }
+    /// <summary>
+    /// ADR-041（T1-02）：单 Saga 定向租约。表/列名取自 EF 模型映射（与租约扫描同一
+    /// 标识符解析，物理结构兼容开关改动时同源）；影响行数为授予信号，0 行返回 null。
+    /// </summary>
+    public async ValueTask<TState?> TryLeaseAsync(
+        PalUlid sagaId,
+        string owner,
+        TimeSpan leaseDuration,
+        DateTimeOffset now,
+        CancellationToken ct = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(owner);
+        var ids = ResolveLeaseIdentifiers(mySql: false);
+        var sql = $"UPDATE {ids.Table} "
+            + $"SET {ids.LeasedBy} = {{0}}, {ids.LeasedUntil} = {{1}}, {ids.Version} = {ids.Version} + 1 "
+            + $"WHERE {ids.SagaId} = {{2}} AND ({ids.LeasedUntil} IS NULL OR {ids.LeasedUntil} <= {{3}} OR {ids.LeasedBy} = {{0}})";
+        var affected = await Database.ExecuteSqlRawAsync(
+            sql,
+            [owner, now.Add(leaseDuration), sagaId.ToString(null, System.Globalization.CultureInfo.InvariantCulture), now],
+            ct).ConfigureAwait(false);
+        if (affected == 0)
+            return null;
+        return await SagaStates.AsNoTracking()
+            .SingleOrDefaultAsync(s => s.SagaId == sagaId, ct).ConfigureAwait(false);
+    }
+
+    /// <summary>ADR-041（T1-02）：释放本 owner 持有的租约（owner 守卫，换代 +1 并清租约列）。</summary>
+    public async ValueTask<bool> ReleaseLeaseAsync(string owner, PalUlid sagaId, CancellationToken ct = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(owner);
+        var ids = ResolveLeaseIdentifiers(mySql: false);
+        var sql = $"UPDATE {ids.Table} "
+            + $"SET {ids.LeasedBy} = NULL, {ids.LeasedUntil} = NULL, {ids.Version} = {ids.Version} + 1 "
+            + $"WHERE {ids.SagaId} = {{0}} AND {ids.LeasedBy} = {{1}}";
+        var affected = await Database.ExecuteSqlRawAsync(
+            sql,
+            [sagaId.ToString(null, System.Globalization.CultureInfo.InvariantCulture), owner],
+            ct).ConfigureAwait(false);
+        return affected > 0;
+    }
+
 
     /// <inheritdoc/>
     /// <remarks>
