@@ -18,6 +18,7 @@ internal sealed class RecordingUnitOfWork : IUnitOfWork
 
     public Func<ValueTask>? OnBegin { get; set; }
     public Func<ValueTask>? OnRollback { get; set; }
+    public Func<ValueTask>? OnCommit { get; set; }
 
     public ValueTask BeginTransactionAsync(CancellationToken ct = default)
     {
@@ -28,7 +29,7 @@ internal sealed class RecordingUnitOfWork : IUnitOfWork
     public ValueTask CommitAsync(CancellationToken ct = default)
     {
         CommitCount++;
-        return ValueTask.CompletedTask;
+        return OnCommit?.Invoke() ?? ValueTask.CompletedTask;
     }
 
     public ValueTask RollbackAsync(CancellationToken ct = default)
@@ -127,5 +128,80 @@ public sealed class UnitOfWorkExtensionsTests
         await Assert.That(uow.SaveCount).IsEqualTo(1);
         await Assert.That(uow.CommitCount).IsEqualTo(1);
         await Assert.That(uow.RollbackCount).IsEqualTo(0);
+    }
+
+    /// <summary>
+    /// T0-08（2026-12-12 审计）：提交失败必须包装为专用异常且不自动回滚。
+    /// 修前 catch 对提交失败也回滚——对可能已提交的事务回滚失败会把原始异常掩盖成
+    /// AggregateException，且回滚动作本身作用在未知状态的事务上。
+    /// </summary>
+    [Test]
+    public async Task NonGeneric_CommitFails_ThrowsOutcomeUnknown_DoesNotRollback()
+    {
+        var uow = new RecordingUnitOfWork
+        {
+            OnCommit = static () => ValueTask.FromException(new TimeoutException("commit timeout")),
+        };
+
+        var ex = await Assert.That(async () =>
+            await uow.ExecuteInTransactionAsync(static _ => ValueTask.CompletedTask))
+            .Throws<CommitOutcomeUnknownException>();
+
+        await Assert.That(ex!.InnerException is TimeoutException).IsTrue();
+        await Assert.That(uow.RollbackCount).IsEqualTo(0)
+            .Because("提交结果未知时不得自动回滚（修前 RollbackCount=1）");
+    }
+
+    /// <summary>T0-08：泛型重载与无返回值重载同语义（两侧须同步）。</summary>
+    [Test]
+    public async Task Generic_CommitFails_ThrowsOutcomeUnknown_DoesNotRollback()
+    {
+        var uow = new RecordingUnitOfWork
+        {
+            OnCommit = static () => ValueTask.FromException(new TimeoutException("commit timeout")),
+        };
+
+        var ex = await Assert.That(async () =>
+            await uow.ExecuteInTransactionAsync(static _ => ValueTask.FromResult(42)))
+            .Throws<CommitOutcomeUnknownException>();
+
+        await Assert.That(ex!.InnerException is TimeoutException).IsTrue();
+        await Assert.That(uow.RollbackCount).IsEqualTo(0);
+    }
+
+    /// <summary>T0-08：外部取消优先——提交时 OCE 且令牌已取消，原样传播且不回滚。</summary>
+    [Test]
+    public async Task Generic_CommitCanceledByCaller_PropagatesOce_DoesNotRollback()
+    {
+        using var cts = new CancellationTokenSource();
+        var uow = new RecordingUnitOfWork
+        {
+            OnCommit = async () =>
+            {
+                await cts.CancelAsync();
+                throw new OperationCanceledException(cts.Token);
+            },
+        };
+
+        await Assert.That(async () =>
+            await uow.ExecuteInTransactionAsync(static _ => ValueTask.FromResult(1), cts.Token))
+            .Throws<OperationCanceledException>();
+        await Assert.That(uow.RollbackCount).IsEqualTo(0);
+    }
+
+    /// <summary>T0-08 回归保护：工作体失败的自动回滚语义不变。</summary>
+    [Test]
+    public async Task NonGeneric_WorkThrows_StillRollsBack()
+    {
+        var uow = new RecordingUnitOfWork();
+        var original = new InvalidOperationException("business");
+
+        var ex = await Assert.That(async () =>
+            await uow.ExecuteInTransactionAsync(_ => ValueTask.FromException(original)))
+            .Throws<InvalidOperationException>();
+
+        await Assert.That(ReferenceEquals(ex, original)).IsTrue();
+        await Assert.That(uow.RollbackCount).IsEqualTo(1)
+            .Because("业务异常路径必须保留自动回滚");
     }
 }

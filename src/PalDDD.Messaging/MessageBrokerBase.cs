@@ -108,9 +108,16 @@ public abstract class MessageBrokerBase : IMessageBroker
         CancellationToken ct = default)
         => MessageBatchPump.StartAsync(this, handler, maxBatchSize, maxDelay, OnBatchHandlerFailed, ct);
 
-    /// <summary>批量 handler 抛异常时的回调（默认无操作；broker 实现覆写记录日志）。</summary>
+    /// <summary>批量 handler 抛异常时的回调（默认写 BCL Trace 警告；broker 实现覆写接 IPalLogger）。</summary>
+    /// <remarks>
+    /// T0-06（2026-12-12 审计）：默认实现此前为空——自定义 broker 子类未覆写时批量失败
+    /// 完全静默（消息按 at-most-once 弃置且无任何信号）。基类无日志抽象（各子类 logger
+    /// 类型不同），用 BCL <see cref="System.Diagnostics.Trace"/> 兜底可观测：宿主挂
+    /// TraceListener 或 Diagnostics 桥即可见。内建 Kafka/RabbitMQ 子类仍覆写记 Error。
+    /// </remarks>
     protected virtual void OnBatchHandlerFailed(Exception ex)
     {
+        System.Diagnostics.Trace.TraceWarning($"Batch handler failed; batch discarded (at-most-once): {ex}");
     }
 
     /// <summary>异步订阅消息 — 子类实现传输核心。</summary>

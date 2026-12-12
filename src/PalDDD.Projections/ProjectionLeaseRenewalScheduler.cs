@@ -118,40 +118,59 @@ internal static class ProjectionLeaseRenewalScheduler
         s_thread.Start();
     }
 
+    [System.Diagnostics.CodeAnalysis.SuppressMessage("Design", "CA1031:Do not catch general exception types",
+        Justification = "续期扫描线程的顶层保护：任何单轮异常都不得终止整条续期线程（投影租约停续即并发投影），记 Trace 后退避继续，非吞错。")]
     private static void Loop(CancellationToken ct)
     {
+        // T0-07（2026-12-12 审计）：扫描循环全段顶层保护——修前任一异常（如注入的
+        // TimeProvider 抛错）从专用线程逸出即终止整条续期线程，此后全部投影的租约
+        // 都不再续期（等待租约过期被抢，静默并发投影）。单轮故障只跳过本轮，
+        // 按空闲间隔退避后继续（避免持续故障造成热循环）。
         while (!ct.IsCancellationRequested)
         {
-            // 先清信号再扫描：Register 在扫描后、Wait 前 Set 时，Wait 会立即返回。
-            Wake.Reset();
-
-            Entry[] snapshot;
-            TimeSpan delay;
-            lock (Gate)
-            {
-                if (Entries.Count == 0)
-                {
-                    snapshot = [];
-                    delay = IdleDelay;
-                }
-                else
-                {
-                    snapshot = [.. Entries];
-                    delay = ComputeScanDelay(Entries);
-                }
-            }
-
-            if (snapshot.Length > 0)
-                RenewDueAsync(snapshot, ct);
-
             try
             {
+                // 先清信号再扫描：Register 在扫描后、Wait 前 Set 时，Wait 会立即返回。
+                Wake.Reset();
+
+                Entry[] snapshot;
+                TimeSpan delay;
+                lock (Gate)
+                {
+                    if (Entries.Count == 0)
+                    {
+                        snapshot = [];
+                        delay = IdleDelay;
+                    }
+                    else
+                    {
+                        snapshot = [.. Entries];
+                        delay = ComputeScanDelay(Entries);
+                    }
+                }
+
+                if (snapshot.Length > 0)
+                    RenewDueAsync(snapshot, ct);
+
                 // 专用线程上阻塞等待：不占线程池；新注册唤醒或取消时立即返回。
                 Wake.Wait((int)Math.Ceiling(delay.TotalMilliseconds), ct);
             }
             catch (OperationCanceledException)
             {
                 break;
+            }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Trace.TraceWarning(
+                    $"Projection lease renewal loop error (continuing): {ex.Message}");
+                try
+                {
+                    Wake.Wait((int)IdleDelay.TotalMilliseconds, ct);
+                }
+                catch (OperationCanceledException)
+                {
+                    break;
+                }
             }
         }
     }
@@ -190,17 +209,28 @@ internal static class ProjectionLeaseRenewalScheduler
             if (ct.IsCancellationRequested)
                 return;
 
-            var now = entry.Clock.GetUtcNow();
-            if (now - entry.LastRenewedAt < entry.RenewAfter)
-                continue;
+            // T0-07：单条条目的时钟/状态读取异常不得中断同轮其他条目——逐条隔离，
+            // 故障条目记 Trace 后置 Stopped（下轮起跳过），健康条目继续续期。
+            try
+            {
+                var now = entry.Clock.GetUtcNow();
+                if (now - entry.LastRenewedAt < entry.RenewAfter)
+                    continue;
 
-            // 已有在飞续期（慢 store 未返回）→ 本轮跳过，不重复启动、也不等待。
-            if (Interlocked.CompareExchange(ref entry.Renewing, 1, 0) != 0)
-                continue;
+                // 已有在飞续期（慢 store 未返回）→ 本轮跳过，不重复启动、也不等待。
+                if (Interlocked.CompareExchange(ref entry.Renewing, 1, 0) != 0)
+                    continue;
 
-            // 乐观占位：本轮立即推进 LastRenewedAt，成功后 RenewEntryAsync 会再精确覆盖。
-            entry.LastRenewedAt = now;
-            _ = RenewEntryAsync(entry);
+                // 乐观占位：本轮立即推进 LastRenewedAt，成功后 RenewEntryAsync 会再精确覆盖。
+                entry.LastRenewedAt = now;
+                _ = RenewEntryAsync(entry);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                System.Diagnostics.Trace.TraceWarning(
+                    $"Projection lease renewal scan failed for '{entry.ProjectionName}': {ex.Message}");
+                Volatile.Write(ref entry.Stopped, 1);
+            }
         }
     }
 

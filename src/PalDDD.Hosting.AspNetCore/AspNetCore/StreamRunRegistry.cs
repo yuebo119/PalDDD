@@ -178,6 +178,11 @@ internal sealed class StreamRun<TItem> : IStreamRun, IDisposable
     private CancellationTokenSource? _graceCts;
     private bool _scopeDisposed;
     private bool _disposed;
+    // T0-11（2026-12-12 审计）：预算到期强制终态的单次门与预算计时器。
+    // 用独立计时器而非 _cts.Token.Register：后者在任何取消（含正常 Cancel/Dispose）时
+    // 触发，会把正常取消路径也走到强制收尾（与 pump 的正常收尾竞争，指标计数被抢先）。
+    private int _finished;
+    private readonly ITimer _budgetTimer;
 
     public StreamRun(
         string runId,
@@ -202,6 +207,33 @@ internal sealed class StreamRun<TItem> : IStreamRun, IDisposable
         _cts = new CancellationTokenSource();
         // 预算边界：最长存活时长到时取消（pump 观测到 OCE 后进入 Cancelled 终态）
         _cts.CancelAfter(options.MaxRunDuration);
+        // T0-11（2026-12-12 审计）：预算到期强制终态。修前只有 pump 观测取消后调
+        // FinishAsync——handler 不响应取消（挂起/死循环）时 pump 永不返回，终态回调
+        // 永不触发，注册表运行名额永不归还（后续 run 被 MaxConcurrentRuns 拒绝，直至进程重启）。
+        // 现在预算计时器到点直接落终态（FinishAsync 幂等，与 pump 正常收尾竞争安全）；
+        // pump 之后迟到的产出由 Append 的终态守卫丢弃。正常 Cancel/Dispose 不触发本定时器。
+        _budgetTimer = timeProvider.CreateTimer(
+            static state => ((StreamRun<TItem>)state!).OnBudgetExhausted(),
+            this,
+            options.MaxRunDuration,
+            Timeout.InfiniteTimeSpan);
+    }
+
+    /// <summary>T0-11：预算耗尽（取消回调线程）——fire-and-forget 强制终态。</summary>
+    private void OnBudgetExhausted() => _ = ForceFinishAsync();
+
+    [SuppressMessage("Design", "CA1031",
+        Justification = "预算强制终态的收尾异常不得逃逸到计时器线程；运行名额归还在 FinishAsync 开头的终态通知里完成。")]
+    private async Task ForceFinishAsync()
+    {
+        try
+        {
+            await FinishAsync(StreamRunState.Cancelled, failure: null, produced: 0).ConfigureAwait(false);
+        }
+        catch (Exception)
+        {
+            // 收尾失败不影响终态通知（NotifyTerminal 在 FinishAsync 开头执行）。
+        }
     }
 
     /// <summary>终态/释放时归还注册表名额（至多一次；Dispose 与 Finish 双路径安全）。</summary>
@@ -357,6 +389,9 @@ internal sealed class StreamRun<TItem> : IStreamRun, IDisposable
     {
         lock (_gate)
         {
+            // T0-11：终态后的孤儿产出丢弃（挂起 handler 在强制终态后恢复时不再写入）。
+            if (_state != StreamRunState.Running)
+                return;
             if (_count == _buffer.Length)
             {
                 if (_buffer.Length < _maxBufferedItems)
@@ -404,6 +439,9 @@ internal sealed class StreamRun<TItem> : IStreamRun, IDisposable
 
     private async ValueTask FinishAsync(StreamRunState state, Exception? failure, int produced)
     {
+        // T0-11：终态单次落定——预算强制终态与 pump 正常收尾可能并发，后到者直接返回。
+        if (Interlocked.Exchange(ref _finished, 1) != 0)
+            return;
         CancellationTokenSource? grace;
         lock (_gate)
         {
@@ -820,6 +858,8 @@ internal sealed class StreamRun<TItem> : IStreamRun, IDisposable
         if (_disposed)
             return;
         _disposed = true;
+        // T0-11：先停预算计时器，避免 Dispose 后再触发一次强制收尾。
+        _budgetTimer.Dispose();
         try
         {
             _cts.Cancel();

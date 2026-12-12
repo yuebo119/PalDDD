@@ -100,12 +100,21 @@ public sealed class KafkaAutoStoreRequeueTests
             cancellationToken);
 
         await broker.PublishAsync(new TestMessage($"autostore-requeue-{Guid.NewGuid():N}"), cancellationToken);
-        await secondDelivery.Task.WaitAsync(TimeSpan.FromSeconds(90), cancellationToken);
+        try
+        {
+            await secondDelivery.Task.WaitAsync(TimeSpan.FromSeconds(30), cancellationToken);
+        }
+        catch (TimeoutException)
+        {
+            // 诊断：把 broker 侧告警（Seek 失败/重复确认等）带进失败信息。
+            throw new TimeoutException(
+                $"Reject(true) 后 30s 未重投。Broker warnings: {logger.RecentWarningsSummary}");
+        }
 
         var committed = await QueryMaxCommittedOffsetAsync(topic, groupId, cancellationToken);
-        await Assert.That(committed).IsEqualTo(0)
-            .Because($"Reject(true) 后已提交位点必须是本消息 offset 0（可重投）；"
-                + $"实际 {committed}：位点已越过本条，崩溃重启将跳过该消息（T0-01 丢消息）");
+        await Assert.That(committed).IsLessThan(1)
+            .Because($"Reject(true) 后已提交位点不得越过本条 offset 0（0=已提交回退位点，"
+                + $"-1001=尚未提交）；实际 {committed}：位点已越过本条，崩溃重启将跳过该消息（T0-01 丢消息）");
 
         releaseSecond.TrySetResult();
     }

@@ -467,6 +467,76 @@ public sealed class MessageAckTests
         throw new TimeoutException(message);
     }
 
+    /// <summary>
+    /// T0-06（2026-12-12 审计）：聚合器抛非 OCE 异常时必须回退逐条结算（ack 侧）。
+    /// 修前异常在 _settled 已置位后逃逸，批量泵的兜底结算因 IsSettled 变 no-op——
+    /// 整批既不结算也不重投。
+    /// </summary>
+    [Test]
+    public async Task BatchAck_AggregatorThrows_FallsBackToPerItemSettlement()
+    {
+        var log = new List<string>();
+        var batchAck = new MessageBatchAck(
+        [
+            new ThrowingAggregatorAck(log),
+            new RecordingAck(1, log),
+        ]);
+
+        await batchAck.AcknowledgeAsync();
+
+        await Assert.That(string.Join(",", log)).IsEqualTo("ack-0,ack-1")
+            .Because("聚合器异常必须回退逐条（修前异常逃逸，整批不结算）");
+        await Assert.That(batchAck.IsSettled).IsTrue();
+    }
+
+    /// <summary>T0-06：聚合器异常在拒绝侧同样回退逐条（requeue 语义不变）。</summary>
+    [Test]
+    public async Task BatchAck_AggregatorThrowsOnReject_FallsBackToPerItemReject()
+    {
+        var log = new List<string>();
+        var batchAck = new MessageBatchAck(
+        [
+            new ThrowingAggregatorAck(log),
+            new RecordingAck(1, log),
+        ]);
+
+        await batchAck.RejectAsync(requeue: true);
+
+        await Assert.That(string.Join(",", log)).IsEqualTo("reject-1-True,reject-0-True")
+            .Because("聚合器异常必须回退逆序逐条拒绝（Kafka Seek 语义：最后一次生效；修前异常逃逸，整批不结算）");
+        await Assert.That(batchAck.IsSettled).IsTrue();
+    }
+
+    /// <summary>
+    /// T0-06：MessageBrokerBase 默认 OnBatchHandlerFailed 必须留下可观测信号。
+    /// 修前默认空实现——未覆写的自定义 broker 批量失败完全静默（at-most-once 弃置无信号）。
+    /// 行为探针需构造 broker 子类并接 TraceListener；与既有健康位测试同取舍用源码级不变式。
+    /// </summary>
+    [Test]
+    public async Task MessageBrokerBase_DefaultBatchFailureCallback_EmitsTraceWarning()
+    {
+        var path = Path.Combine(
+            FindRepoRoot(), "src", "PalDDD.Messaging", "MessageBrokerBase.cs");
+        var text = await File.ReadAllTextAsync(path);
+
+        var methodStart = text.IndexOf(
+            "protected virtual void OnBatchHandlerFailed(Exception ex)", StringComparison.Ordinal);
+        await Assert.That(methodStart).IsGreaterThan(-1).Because("未定位默认 OnBatchHandlerFailed");
+        var methodEnd = text.IndexOf('}', methodStart);
+        var body = text[methodStart..methodEnd];
+
+        await Assert.That(body).Contains("Trace.TraceWarning")
+            .Because("默认回调必须写 Trace 警告（修前空实现：自定义 broker 批量失败静默）");
+    }
+
+    private static string FindRepoRoot()
+    {
+        var dir = AppContext.BaseDirectory;
+        while (dir is not null && !File.Exists(Path.Combine(dir, "PalDDD.slnx")))
+            dir = Path.GetDirectoryName(dir);
+        return dir ?? throw new InvalidOperationException("未定位仓库根（PalDDD.slnx）");
+    }
+
     /// <summary>记录结算动作的确认器（id 用于锁定批内顺序）。</summary>
     private sealed class RecordingAck(int id, List<string> log) : IMessageAck
     {
@@ -537,6 +607,30 @@ public sealed class MessageAckTests
                 log.Add($"aggregated-reject:{string.Join("+", batch.Select(static a => ((AggregatingAck)a).Tag))}");
             return ValueTask.FromResult(true);
         }
+    }
+
+    /// <summary>T0-06：聚合器抛异常的确认器（首成员形态，触发回退路径）。</summary>
+    private sealed class ThrowingAggregatorAck(List<string> log) : IMessageAck, IBatchAckAggregator
+    {
+        public ValueTask AcknowledgeAsync(CancellationToken ct = default)
+        {
+            lock (log)
+                log.Add("ack-0");
+            return ValueTask.CompletedTask;
+        }
+
+        public ValueTask RejectAsync(bool requeue, CancellationToken ct = default)
+        {
+            lock (log)
+                log.Add($"reject-0-{requeue}");
+            return ValueTask.CompletedTask;
+        }
+
+        public ValueTask<bool> TryAcknowledgeBatchAsync(IMessageAck[] batch, CancellationToken ct)
+            => ValueTask.FromException<bool>(new InvalidOperationException("aggregator boom"));
+
+        public ValueTask<bool> TryRejectBatchAsync(IMessageAck[] batch, bool requeue, CancellationToken ct)
+            => ValueTask.FromException<bool>(new InvalidOperationException("aggregator boom"));
     }
 
     /// <summary>只实现二参重载的 broker——用于证明四参重载的 DIM 兜底传 NoOpMessageAck。</summary>

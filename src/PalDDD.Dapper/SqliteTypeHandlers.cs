@@ -69,8 +69,14 @@ public sealed class SqliteGuidTypeHandler : SqlMapper.TypeHandler<Guid>
 public sealed class SqliteDateTimeOffsetTypeHandler : SqlMapper.TypeHandler<DateTimeOffset>
 {
     /// <inheritdoc/>
+    /// <remarks>
+    /// T0-09（2026-12-12 审计）：写入口归一 UTC——修前直接 ToString("O")，调用方传非零偏移
+    /// （如 +08:00）时库内文本带本地偏移，而谓词参数与既有存量行是 +00:00；SQLite 按字符串
+    /// 比较时间列，同格式下字典序才等于时间序，混合偏移会错序（早/晚判反）。
+    /// ToUniversalTime 保持瞬时不变，只把文本统一为 +00:00。
+    /// </remarks>
     public override void SetValue(IDbDataParameter parameter, DateTimeOffset value)
-        => parameter.Value = value.ToString("O", CultureInfo.InvariantCulture);
+        => parameter.Value = value.ToUniversalTime().ToString("O", CultureInfo.InvariantCulture);
 
     /// <inheritdoc/>
     public override DateTimeOffset Parse(object value)

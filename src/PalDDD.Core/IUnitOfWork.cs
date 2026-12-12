@@ -64,17 +64,15 @@ public static class UnitOfWorkExtensions
         {
             await work(ct).ConfigureAwait(false);
             await uow.SaveChangesAsync(ct).ConfigureAwait(false);
-            await uow.CommitAsync(ct).ConfigureAwait(false);
         }
         catch (Exception original)
         {
-            try { await uow.RollbackAsync(CancellationToken.None).ConfigureAwait(false); }
-            catch (Exception rollbackEx)
-            {
-                throw new AggregateException(RollbackFailureMessage, original, rollbackEx);
-            }
+            await RollbackOrAggregateAsync(uow, original).ConfigureAwait(false);
             throw;
         }
+        // T0-08（2026-12-12 审计）：提交放在「自动回滚」域之外——提交失败/结果未知时不再
+        // 回滚（可能已提交），统一抛 CommitOutcomeUnknownException（外部取消优先）。
+        await CommitOrThrowOutcomeUnknownAsync(uow, ct).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -99,21 +97,61 @@ public static class UnitOfWorkExtensions
         ArgumentNullException.ThrowIfNull(work);
 
         await uow.BeginTransactionAsync(ct).ConfigureAwait(false);
+        T result;
         try
         {
-            var result = await work(ct).ConfigureAwait(false);
+            result = await work(ct).ConfigureAwait(false);
             await uow.SaveChangesAsync(ct).ConfigureAwait(false);
-            await uow.CommitAsync(ct).ConfigureAwait(false);
-            return result;
         }
         catch (Exception original)
         {
-            try { await uow.RollbackAsync(CancellationToken.None).ConfigureAwait(false); }
-            catch (Exception rollbackEx)
-            {
-                throw new AggregateException(RollbackFailureMessage, original, rollbackEx);
-            }
+            await RollbackOrAggregateAsync(uow, original).ConfigureAwait(false);
             throw;
+        }
+        // T0-08：提交与自动回滚解耦（同无返回值重载，两侧须同步）。
+        await CommitOrThrowOutcomeUnknownAsync(uow, ct).ConfigureAwait(false);
+        return result;
+    }
+
+    /// <summary>工作体失败：尽力回滚；回滚也失败时聚合两个异常（原语义）。</summary>
+    private static async ValueTask RollbackOrAggregateAsync(IUnitOfWork uow, Exception original)
+    {
+        try
+        {
+            await uow.RollbackAsync(CancellationToken.None).ConfigureAwait(false);
+        }
+        catch (Exception rollbackEx)
+        {
+            throw new AggregateException(RollbackFailureMessage, original, rollbackEx);
+        }
+    }
+
+    /// <summary>
+    /// 提交事务：失败不自动回滚（T0-08）。
+    /// <para>
+    /// 提交请求发出后失败（连接断开、超时）时数据库可能已提交，对已提交事务回滚会失败
+    /// 并把原始异常掩盖成 AggregateException。外部取消保持取消语义优先（不包装），
+    /// 其余提交失败统一包装为 <see cref="CommitOutcomeUnknownException"/>；两种情形都
+    /// 不执行回滚——调用方应以幂等键读回实际结果。
+    /// </para>
+    /// </summary>
+    private static async ValueTask CommitOrThrowOutcomeUnknownAsync(IUnitOfWork uow, CancellationToken ct)
+    {
+        try
+        {
+            await uow.CommitAsync(ct).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            // 外部取消：取消语义优先；提交可能已发出（结果未知），同样不自动回滚。
+            throw;
+        }
+        catch (Exception ex)
+        {
+            throw new CommitOutcomeUnknownException(
+                "Transaction commit failed; the outcome is unknown (the COMMIT may have reached the database). "
+                + "This wrapper does not roll back: rolling back a possibly committed transaction masks the original failure.",
+                ex);
         }
     }
 }

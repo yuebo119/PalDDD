@@ -208,7 +208,8 @@ public sealed class OutboxBatchMarkProcessorTests
         OutboxDeliveryMode deliveryMode = OutboxDeliveryMode.Serial,
         TimeProvider? timeProvider = null,
         Action? onPublish = null,
-        bool requiresSaveAfterMark = false)
+        bool requiresSaveAfterMark = false,
+        int maxRetryCount = 3)
     {
         var builder = new MessageCatalogBuilder();
         builder.Add<BatchMarkMessage>(BatchMarkJsonContext.Default.BatchMarkMessage, "test.batchmark.v1");
@@ -225,7 +226,7 @@ public sealed class OutboxBatchMarkProcessorTests
                 BatchMarkFlushInterval = TimeSpan.FromSeconds(1),
                 DeliveryMode = deliveryMode,
                 MaxInFlightPublishes = window,
-                MaxRetryCount = 3,
+                MaxRetryCount = maxRetryCount,
             }),
             NullPalLogger<OutboxBatchProcessor>.Instance,
             timeProvider);
@@ -235,6 +236,28 @@ public sealed class OutboxBatchMarkProcessorTests
     }
 
     // ─── stubs ─────────────────────────────────────────────────
+
+
+    /// <summary>
+    /// T0-10（2026-12-12 审计）：发布同步异常（毒消息/驱动同步拒绝）必须逐条隔离——
+    /// 该条走退避并最终转 Dead，同批其余消息照常发布并标记成功。
+    /// 修前实现若让同步异常逃出 foreach，整批后续消息不再处理、该条也不进死信。
+    /// </summary>
+    [Test]
+    public async Task BatchMark_SynchronousPublishThrow_IsolatedAndEventuallyDead()
+    {
+        var (store, _) = await RunBatchAsync(
+            threshold: 1, messageCount: 2, failAtIndex: 0, maxRetryCount: 1, window: 2,
+            deliveryMode: OutboxDeliveryMode.Auto);
+
+        // 失败消息 RetryCount+1 >= MaxRetryCount → 立即 Dead；另一条正常标记成功。
+        await Assert.That(store.DeadOrder.Count).IsEqualTo(1)
+            .Because("同步发布异常必须走死信路径（耗尽即 Dead），不得中断整批");
+        await Assert.That(store.DeadOrder[0]).IsEqualTo(store.LeaseOrder[0]);
+        await Assert.That(store.ProcessedOrder.Count).IsEqualTo(1)
+            .Because("毒消息之后的同批消息必须继续处理（修前整批中断）");
+        await Assert.That(store.ProcessedOrder[0]).IsEqualTo(store.LeaseOrder[1]);
+    }
 
     private sealed class NullBroker(int failAtIndex, IMessageSerializer serializer, IMessageCatalog catalog, Action? onPublish = null)
         : MessageBrokerBase(serializer, catalog)
@@ -330,6 +353,7 @@ public sealed class OutboxBatchMarkProcessorTests
         public readonly List<PalUlid> LeaseOrder = [];
         public readonly List<PalUlid> ProcessedOrder = [];
         public readonly List<PalUlid> ReleaseForRetryOrder = [];
+        public readonly List<PalUlid> DeadOrder = [];
         public readonly List<PalUlid> PerMessageProcessed = [];
         public readonly List<int> BatchCallSizes = [];
 
@@ -375,7 +399,11 @@ public sealed class OutboxBatchMarkProcessorTests
             return ValueTask.FromResult(affected);
         }
 
-        public ValueTask MarkDeadAsync(OutboxMessage message, string failureReason, DateTimeOffset deadAt, CancellationToken ct = default) => ValueTask.CompletedTask;
+        public ValueTask MarkDeadAsync(OutboxMessage message, string failureReason, DateTimeOffset deadAt, CancellationToken ct = default)
+        {
+            DeadOrder.Add(message.Id);
+            return ValueTask.CompletedTask;
+        }
 
         public ValueTask ReleaseForRetryAsync(OutboxMessage message, string failureReason, DateTimeOffset nextAttemptAt, CancellationToken ct = default)
         {

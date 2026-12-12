@@ -50,8 +50,8 @@ public sealed class RabbitConsumeHealthWiringTests
             .Because("shutdown 回调必须用 linkedCts 区分本仓正常关停（先 Cancel）与外部断连，避免 Dispose 误红");
         await Assert.That(body.Contains("ShutdownInitiator.Application", StringComparison.Ordinal)).IsTrue()
             .Because("shutdown 回调原因文本须引用 ShutdownInitiator.Application（initiator 仅作诊断，不作判据）");
-        await Assert.That(body.Contains("_consumeFaultReason", StringComparison.Ordinal)).IsTrue()
-            .Because("shutdown 回调必须置健康故障位");
+        await Assert.That(body.Contains("_consumeFaults", StringComparison.Ordinal)).IsTrue()
+            .Because("shutdown 回调必须置健康故障位（T0-05 改为按订阅聚合的 _consumeFaults 字典）");
     }
 
     /// <summary>

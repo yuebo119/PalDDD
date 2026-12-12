@@ -63,7 +63,10 @@ internal static class DapperAotInitializer
     public static object ToSqliteParameter(Guid value) => value.ToString("D", CultureInfo.InvariantCulture);
 
     /// <summary>将 DateTimeOffset 转为 string，适配 SQLite TEXT 列参数绑定。</summary>
-    public static object ToSqliteParameter(DateTimeOffset value) => value.ToString("O", CultureInfo.InvariantCulture);
+    /// <remarks>T0-09：写入口归一 UTC（同 SqliteDateTimeOffsetTypeHandler.SetValue——统一 +00:00
+    /// 文本使 SQLite 字符串比较与时间序一致，非零偏移入参不再产生混合格式文本）。</remarks>
+    public static object ToSqliteParameter(DateTimeOffset value)
+        => value.ToUniversalTime().ToString("O", CultureInfo.InvariantCulture);
 
     /// <summary>
     /// MySQL 方言时间参数：统一为无偏移 UTC 的 <see cref="DateTime"/>（Kind=Unspecified）。

@@ -138,8 +138,24 @@ internal sealed class MessageBatchAck(IMessageAck[] inner) : IMessageAck
 
         // 首成员聚合探测（2026-11-23 性能轮）：RabbitMQ 独立 channel 串行 dispatch 下
         // multiple:true 一帧结算整批。聚合器返回 false = 零副作用，回退逐条。
-        if (_inner[0] is IBatchAckAggregator aggregator && await aggregator.TryAcknowledgeBatchAsync(_inner, ct).ConfigureAwait(false))
-            return;
+        // T0-06（2026-12-12 审计）：聚合器异常回退逐条——修前异常在 _settled 已置位后
+        // 逃逸，批量泵的兜底结算因 IsSettled 变 no-op，整批既不结算也不重试。
+        if (_inner[0] is IBatchAckAggregator aggregator)
+        {
+            bool aggregated;
+            try
+            {
+                aggregated = await aggregator.TryAcknowledgeBatchAsync(_inner, ct).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                System.Diagnostics.Trace.TraceWarning(
+                    $"Batch ack aggregator failed, falling back to per-item acknowledge: {ex.Message}");
+                aggregated = false;
+            }
+            if (aggregated)
+                return;
+        }
 
         for (var i = 0; i < _inner.Length; i++)
             await _inner[i].AcknowledgeAsync(ct).ConfigureAwait(false);
@@ -151,8 +167,23 @@ internal sealed class MessageBatchAck(IMessageAck[] inner) : IMessageAck
         if (_inner.Length == 0 || Interlocked.Exchange(ref _settled, 1) != 0)
             return;
 
-        if (_inner[0] is IBatchAckAggregator aggregator && await aggregator.TryRejectBatchAsync(_inner, requeue, ct).ConfigureAwait(false))
-            return;
+        // T0-06：聚合器异常回退逐条（同 AcknowledgeAsync 的判据与理由）。
+        if (_inner[0] is IBatchAckAggregator aggregator)
+        {
+            bool aggregated;
+            try
+            {
+                aggregated = await aggregator.TryRejectBatchAsync(_inner, requeue, ct).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                System.Diagnostics.Trace.TraceWarning(
+                    $"Batch reject aggregator failed, falling back to per-item reject: {ex.Message}");
+                aggregated = false;
+            }
+            if (aggregated)
+                return;
+        }
 
         for (var i = _inner.Length - 1; i >= 0; i--)
             await _inner[i].RejectAsync(requeue, ct).ConfigureAwait(false);

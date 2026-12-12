@@ -16,7 +16,7 @@
 
 ### 行为变更
 
-- **Kafka 重投不再丢消息**：升级后请注意——默认配置（自动存储 offset）下 `RejectAsync(requeue: true)` 此前只做 Seek 而不回退存储位点，Seek 与重新消费之间进程崩溃会从「本条之后」恢复，消息被静默跳过；现在 Seek 前先把存储位点拉回本条，自动提交落地的是可重投位点。已关闭自动存储改手动提交的宿主行为不变。
+- **Kafka 重投不再丢消息**：升级后请注意——修前默认配置（自动存储 offset）下 `RejectAsync(requeue: true)` 只做 Seek 而不回退存储位点，Seek 与重新消费之间进程崩溃或自动提交先行落地会从「本条之后」恢复，消息被静默跳过。librdkafka 在自动存储模式下禁止手动 `StoreOffset`（`ERR__INVALID_ARG`，真库实证「Local: Invalid argument or configuration」），因此修法是订阅时强制关闭自动 offset 存储：位点改由框架确认水印在确认/拒绝时显式推进（成功确认才前进，拒绝不前进，重启按最后提交位点重投）。默认语义随之变化：Kafka 订阅由 at-most-once 变为确认驱动的 at-least-once——handler 抛异常或未结算的消息不再被自动跳过，会在重启后重投；`EnableAutoCommit` 默认仍为 true（按周期提交存储位点），显式关闭时每次确认会立即 `Commit`。
 
 - **内部超时不再被误当关停**：升级后请注意——Saga 步骤、Saga 补偿、周期轮询 tick 与重试执行器的用户回调中，`OperationCanceledException` 此前一律按外部取消处理（不重试、不补偿、不记 tick 失败、回调异常中断重试链）；现在只有传入令牌确实取消才走取消语义，其余 OCE 与普通失败同车道（重试/补偿/上报失败）。依赖「任意 OCE 都立即逃逸」这一旧行为的调用方会在升级后看到重试与补偿发生。
 
@@ -29,6 +29,16 @@
 - **PG 通知器退化为信号源**：升级后请注意——注册了 `AddPalOutbox()` 的宿主，LISTEN/NOTIFY 收到通知后不再由通知器自己再跑一条批处理循环，而是唤醒后台轮询循环立即执行（经 `IOutboxWakeUpSignal`）。效果是消除轮询周期延迟，且同一时刻只有一条投递循环在跑；未调用 `AddPalOutbox()` 时回退为原形态。
 
 ### 变更要点
+
+- **消费健康位按订阅聚合**：Kafka 与 RabbitMQ 的 `IsConsumingHealthy` 由 broker 级单值改为按订阅条目聚合——一个订阅恢复不再掩盖另一个订阅的死亡，正常退订窗口的在飞 ack/nack 失败也不再拉红整体健康态（Kafka 的退订会移除本订阅条目；Rabbit 的失败置位判据并入订阅 CTS 检查）。〔内部〕
+
+- **UoW 提交失败不再自动回滚**：`ExecuteInTransactionAsync` 两个重载在提交失败时不再执行回滚（对可能已提交的事务回滚会失败并掩盖原始异常），统一抛新增的 `CommitOutcomeUnknownException`（外部取消仍原样传播）；工作体失败的自动回滚语义不变。调用方应以幂等键读回结果判断，不要假定已回滚。〔内部〕
+
+- **后台路径异常隔离四项**：Outbox 流水线发布的同步异常转 faulted Task 走统一退避/死信（不再中断整批）；批量确认聚合器抛异常时回退逐条结算；`MessageBrokerBase` 默认批量失败回调写 Trace 警告（此前空实现静默）；投影续期扫描循环加顶层保护与逐条隔离（单条时钟故障不再杀死续期线程）。〔内部〕
+
+- **Stream 预算到期强制终态**：断线续跑的 run 在 `MaxRunDuration` 到期时由独立计时器直接落终态并归还并发名额——handler 不响应取消（挂起）时不再永久占位；终态后迟到的产出丢弃。〔内部〕
+
+- **SQLite 时间写入归一 UTC**：Dapper 的 `DateTimeOffset` 参数写入口统一转 UTC（`+00:00` 文本），非零偏移入参不再产生混合偏移文本导致字符串比较与时间序错位；读路径兼容旧格式。PalORM Outbox 的 `processed_at`/`next_attempt_at` 写入口同归一。〔内部〕
 
 - **Kafka 消费循环恢复事件唤醒**：修前消费线程在有界通道写满后固定睡 100ms 且无人唤醒，默认并发下单个订阅吞吐被钉在「每 100ms 一条」量级（与 handler 快慢无关）；现由取走消息的 worker 立即释放唤醒位，并保留 100ms 兜底以防 ack 排空饿死。
 

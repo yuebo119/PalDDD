@@ -37,7 +37,11 @@ public sealed class KafkaBroker : MessageBrokerBase, IAsyncDisposable, IMessageB
     private readonly bool _concurrentPublishSafe;
     private readonly List<IAsyncDisposable> _consumers = [];
     // R14：消费线程不可恢复终止的原因（健康检查读取；正常取消/停机不置位）。
-    private volatile string? _consumeFaultReason;
+    // T0-05（2026-12-12 审计）：broker 级单值改为按订阅聚合——key 为订阅序号。
+    // 修前「新订阅成功即清空全局故障位」会让一个订阅的恢复掩盖另一订阅的死亡；
+    // 现在每个订阅独立置位，仅本订阅解除（句柄 Dispose）时移除自己的条目。
+    private readonly ConcurrentDictionary<long, string> _consumeFaults = new();
+    private long _subscriptionSequence;
     // P2 修复：_consumers 的并发 Add（多线程 SubscribeAsync）与 DisposeAsync 遍历需互斥
     // 优化（二十四轮 OP-2）：object → System.Threading.Lock——全仓最后一个 object 锁，
     // Lock 有 JIT 专用锁内联优化（与其余 8 处模式统一）
@@ -59,10 +63,11 @@ public sealed class KafkaBroker : MessageBrokerBase, IAsyncDisposable, IMessageB
     private const int MaxResidentBodyBytes = 256 * 1024;
 
     /// <inheritdoc />
-    public bool IsConsumingHealthy => _consumeFaultReason is null;
+    /// <remarks>T0-05：按订阅聚合——任一无故障订阅存活即健康；订阅句柄释放会移除本订阅条目。</remarks>
+    public bool IsConsumingHealthy => _consumeFaults.IsEmpty;
 
     /// <inheritdoc />
-    public string? LastFaultReason => _consumeFaultReason;
+    public string? LastFaultReason => _consumeFaults.Values.FirstOrDefault();
 
     public KafkaBroker(
         ProducerConfig producerConfig,
@@ -411,6 +416,9 @@ public sealed class KafkaBroker : MessageBrokerBase, IAsyncDisposable, IMessageB
         // CriticalHandle finalizer 延迟释放。cts 只依赖外部 ct，与 Build 无时序依赖；
         // 创建失败时 consumer 尚未构造，窗口彻底关闭
         var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        // T0-05（2026-12-12 审计）：本订阅的健康位 key——消费线程/worker 置位与
+        // 句柄释放移除都用它，互不覆盖。
+        var subscriptionId = Interlocked.Increment(ref _subscriptionSequence);
         // v32 P3 修复：Build 纳入清理域——cts 前移后 Build 抛出时 cts 无人 Dispose（纯托管
         // 对象无泄漏后果，但其 linked 注册滞留至 ct 生命周期）。拆两段 try：Build 失败仅回收
         // cts（consumer 尚未构造）；Subscribe 失败回收两者
@@ -425,10 +433,23 @@ public sealed class KafkaBroker : MessageBrokerBase, IAsyncDisposable, IMessageB
         var ackCommands = new ConcurrentQueue<AckCommand>();
         var offsetTracker = new OffsetTracker();
 
+        // P0 修复（2026-12-12 全量审计）：带确认语义的订阅强制关闭自动 offset 存储。
+        // 修前默认 EnableAutoOffsetStore=true：librdkafka 在 Consume 返回消息时即自动存储
+        // offset+1，RejectAsync(requeue:true) 只 Seek 不回退——Seek 与重新消费之间进程崩溃
+        // 或自动提交先行落地，恢复后从 offset+1 继续，被拒消息静默丢失（丢消息）。
+        // 无法在主路径补 StoreOffset：librdkafka 在 enable.auto.offset.store=true 时直接
+        // 拒绝该调用（真库实证 "Local: Invalid argument or configuration"）。
+        // 关闭自动存储后，位点只经 OffsetTracker 水印在确认动作里显式存储：Reject 不推进
+        // 位点、重启按最后提交位点重投（at-least-once）。
+        var effectiveConsumerConfig = _consumerConfig.EnableAutoOffsetStore != false
+            ? new ConsumerConfig(_consumerConfig.ToDictionary(static kv => kv.Key, static kv => kv.Value))
+            : _consumerConfig;
+        effectiveConsumerConfig.EnableAutoOffsetStore = false;
+
         IConsumer<string, byte[]> consumer;
         try
         {
-            consumer = new ConsumerBuilder<string, byte[]>(_consumerConfig)
+            consumer = new ConsumerBuilder<string, byte[]>(effectiveConsumerConfig)
                 .SetErrorHandler((_, e) => LogKafkaError("consumer", e))
                 .SetStatisticsHandler((_, json) =>
                 {
@@ -485,7 +506,7 @@ public sealed class KafkaBroker : MessageBrokerBase, IAsyncDisposable, IMessageB
         // 订阅句柄正常释放后 Broker._consumers 登记条目原先不移除——长驻 Broker 反复
         // 订阅/退订下登记表无界增长。构造注入 removeAction（this 由句柄自身传入，避免
         // 闭包自引用），DisposeAsync 幂等门通过后触发锁内 Remove。
-        var subscription = new KafkaSubscription(cts, consumer, RemoveConsumerRegistration);
+        var subscription = new KafkaSubscription(cts, consumer, RemoveConsumerRegistration, subscriptionId);
         try
         {
             lock (_consumersLock)
@@ -534,7 +555,7 @@ public sealed class KafkaBroker : MessageBrokerBase, IAsyncDisposable, IMessageB
         // 批次 A（2026-11-04）：确认通路状态。
         // manualStore：只有关闭自动存储时 Acknowledge/RejectSkip 才真正存储 offset——否则保持
         // 自动提交语义（Acknowledge 为无操作）。
-        var manualStore = _consumerConfig.EnableAutoOffsetStore == false;
+        var manualStore = effectiveConsumerConfig.EnableAutoOffsetStore == false;
         // manualCommit：自动提交也关闭时，存储的 offset 永不被提交 → 必须由确认动作显式 Commit，
         // 否则「确认了却仍在重投」是静默失败（P0 #4 不静默）。仅在 manualStore 成立时有意义。
         var manualCommit = manualStore && _consumerConfig.EnableAutoCommit == false;
@@ -655,7 +676,8 @@ public sealed class KafkaBroker : MessageBrokerBase, IAsyncDisposable, IMessageB
             {
                 // R14：消费线程不可恢复终止——置健康故障态（健康检查据此转 Unhealthy），
                 // 原实现只记一次 Error，订阅句柄仍有效、/health 恒绿。
-                _consumeFaultReason = $"{ex.GetType().Name}: {ex.Message}";
+                // T0-05：按订阅置位（key=subscriptionId），不再污染其他订阅。
+                _consumeFaults[subscriptionId] = $"{ex.GetType().Name}: {ex.Message}";
                 _logger.Error(ex, $"Kafka consume thread terminated unexpectedly: {topic} @ {_consumerConfig.GroupId}");
             }
             finally
@@ -700,18 +722,12 @@ public sealed class KafkaBroker : MessageBrokerBase, IAsyncDisposable, IMessageB
                             case AckKind.Seek:
                                 // Seek 回到本条 offset；分区跟踪状态作废（其后的确认都不再有效）。
                                 offsetTracker.Reset(command.Offset.TopicPartition);
-                                // P0 勘正（2026-12-12 全量审计）：自动存储模式下 Seek 前必须先回退
-                                // 存储位点。librdkafka 在 Consume 返回消息时即自动存储 offset+1；
-                                // 只 Seek 不回退时，Seek 与重新消费之间若进程崩溃/提交周期落地，
-                                // 恢复后从 offset+1 继续——Reject(requeue:true) 声称的重投被静默
-                                // 吞掉（默认配置下的丢消息）。先 StoreOffset(本条) 把存储位点拉回，
-                                // 自动提交随后提交的即是可重投位点。
-                                // 残余窗口：自动提交若已提交更高位点且崩溃发生在 StoreOffset 之前
-                                // 的下一个提交周期内，仍会跳过本条——这是 auto.commit 固有的
-                                // at-most-once 窗口，封死需关闭 auto store 改手动提交（T0-01 另选项，
-                                // 未采纳以保持默认配置行为不变）。
-                                if (!manualStore)
-                                    consumer.StoreOffset(command.Offset);
+                                // P0 勘正（2026-12-12 全量审计）：原修法「自动存储模式下 Seek 前
+                                // 先回退存储位点」经真库证伪——librdkafka 在 enable.auto.offset.store
+                                // 为 true 时拒绝 StoreOffset（ERR__INVALID_ARG），Seek 被跳过、重投失效。
+                                // 改判为订阅时强制关闭自动存储（见 effectiveConsumerConfig 声明）：
+                                // Seek 本身不推进 OffsetTracker 水印，崩溃重启从最后确认位点重投，
+                                // 本命令无需也不得调用 StoreOffset。
                                 consumer.Seek(command.Offset);
                                 consecutiveSeeks = Math.Min(consecutiveSeeks + 1, MaxSeekBackoffShift);
                                 // 测试缝取值（SeekBackoffInitialMs/MaxMs）须在 SubscribeAsync 之前设置；
@@ -822,14 +838,15 @@ public sealed class KafkaBroker : MessageBrokerBase, IAsyncDisposable, IMessageB
             // IsConsumingHealthy 恒 true，/health 保持 Healthy 而本实例已停止消费。
             catch (OperationCanceledException ex)
             {
-                // ??= 保留首因：消费线程（:637）若已先置位根因，此处不覆盖
-                _consumeFaultReason ??= $"{ex.GetType().Name}: {ex.Message}";
+                // ??= 保留首因：消费线程（:637）若已先置位根因，此处不覆盖。
+                // T0-05：按订阅置位（TryAdd 语义等价于 ??=）。
+                _consumeFaults.TryAdd(subscriptionId, $"{ex.GetType().Name}: {ex.Message}");
                 _logger.Error(ex, $"Kafka consume loop terminated by non-shutdown cancellation at loop skeleton: {topic} @ {_consumerConfig.GroupId}");
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
                 // 兜底：记录未被内层捕获的异常
-                _consumeFaultReason ??= $"{ex.GetType().Name}: {ex.Message}";
+                _consumeFaults.TryAdd(subscriptionId, $"{ex.GetType().Name}: {ex.Message}");
                 _logger.Error(ex, $"Kafka consume loop terminated unexpectedly: {topic} @ {_consumerConfig.GroupId}");
             }
             finally
@@ -991,15 +1008,13 @@ public sealed class KafkaBroker : MessageBrokerBase, IAsyncDisposable, IMessageB
         // 委托侧 finally 释放 consumer + 兜底 Dispose 幂等，无泄漏）
         subscription.SetConsumeTask(consumeTask);
 
-        // R17 审计发现 D8：健康位恢复——新订阅的消费线程启动成功后清除粘滞故障位。
-        // 修前只置不清：消费线程/worker 因非关停异常终止（:637/:789/:795 置位）后，
-        // 调用方 Dispose 旧订阅并重新 SubscribeAsync 恢复消费，_consumeFaultReason 仍非 null
-        // → IsConsumingHealthy 恒 false → /health 永久 Unhealthy，实例被摘流量直到 broker 重启。
-        // 清理放在 SetConsumeTask 之后（消费线程已启动），避免启动失败路径误报健康。
-        // 局限（broker 级标志）：一个订阅恢复会清掉另一订阅的故障——按订阅跟踪是更严谨的
-        // 后续加固（同 Rabbit FIX-020 :697-699 的声明）；当前多订阅场景以「任一消费线程
-        // 恢复即整体健康」为口径，与 Rabbit 侧一致。
-        _consumeFaultReason = null;
+        // R17 审计发现 D8：健康位恢复——新订阅的消费线程启动成功后清除本订阅的粘滞故障位。
+        // 修前只置不清：消费线程/worker 因非关停异常终止后，调用方 Dispose 旧订阅并重新
+        // SubscribeAsync 恢复消费，_consumeFaultReason 仍非 null → /health 永久 Unhealthy。
+        // T0-05（2026-12-12 审计）：改按订阅聚合后，本清理只触达本订阅 key（新 key 本无
+        // 条目，保留此调用作为「重入清理」防御）——不再有「一个订阅恢复清掉另一订阅故障」
+        // 的掩盖窗口（原局限声明由本修法消解）。
+        _consumeFaults.TryRemove(subscriptionId, out _);
         return new ValueTask<IAsyncDisposable>(subscription);
     }
 
@@ -1460,6 +1475,9 @@ public sealed class KafkaBroker : MessageBrokerBase, IAsyncDisposable, IMessageB
         {
             _consumers.Remove(subscription);
         }
+        // T0-05：退订即移除本订阅的健康位——正常退订不污染整体健康态
+        // （故障位只在消费线程/worker 非关停终止时置位，届时订阅仍是登记状态）。
+        _consumeFaults.TryRemove(subscription.SubscriptionId, out _);
     }
 
     /// <summary>Kafka 订阅句柄 — 持有后台 Task 引用，支持等待完成和状态观测</summary>
@@ -1476,12 +1494,17 @@ public sealed class KafkaBroker : MessageBrokerBase, IAsyncDisposable, IMessageB
         public KafkaSubscription(
             CancellationTokenSource cts,
             IConsumer<string, byte[]> consumer,
-            Action<KafkaSubscription>? removeAction = null)
+            Action<KafkaSubscription>? removeAction = null,
+            long subscriptionId = 0)
         {
             _cts = cts;
             _consumer = consumer;
             _removeAction = removeAction;
+            SubscriptionId = subscriptionId;
         }
+
+        /// <summary>T0-05：本订阅的健康位 key（broker 按订阅聚合故障的字典键）。</summary>
+        public long SubscriptionId { get; }
 
         /// <summary>后台消费 Task — 仅供本类 Dispose 路径观察异常与完成。
         /// 类型私有，外部健康检查无法取得（2026-10-21 勘正：原注释承诺的健康检查不可达）。

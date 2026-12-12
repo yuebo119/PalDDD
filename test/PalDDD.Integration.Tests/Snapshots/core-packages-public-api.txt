@@ -319,6 +319,10 @@ struct PalDDD.Core.PalValidationResult
 class PalDDD.Core.ProcessManagerAttribute
   ctor(System.String name)
   property System.String Name
+class PalDDD.Core.Repository.CommitOutcomeUnknownException
+  ctor()
+  ctor(System.String message)
+  ctor(System.String message, System.Exception innerException)
 interface PalDDD.Core.Repository.IUnitOfWork
   method System.Threading.Tasks.ValueTask BeginTransactionAsync(System.Threading.CancellationToken ct)
   method System.Threading.Tasks.ValueTask CommitAsync(System.Threading.CancellationToken ct)

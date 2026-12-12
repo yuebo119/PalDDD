@@ -283,18 +283,21 @@ public class PalOrmOutboxStore<TProvider> : IPalOutboxStore, IImmediateWriteOutb
         var owner = message.LockedBy;
         var until = message.LockedUntil;
         var statusProcessed = (int)OutboxStatus.Processed;
+        // T0-09（2026-12-12 审计）：写入口归一 UTC——非零偏移入参在 SQLite 文本列会产生
+        // 混合偏移文本，字符串比较与时间序错位；ToUniversalTime 保持瞬时不变。
+        var processedAtUtc = processedAt.ToUniversalTime();
         // v44 P2：Status 终态守卫（镜像 v43 EFCore FencedTarget 收口——防 Dead↔Processed 翻转）
         var statusPending = (int)OutboxStatus.Pending;
         var affected = owner is null
             ? await Session.ExecuteAsync(
-                $"UPDATE outbox_messages SET status = {statusProcessed}, processed_at = {processedAt}, error = NULL, next_attempt_at = NULL, locked_by = NULL, locked_until = NULL WHERE id = {id} AND retry_count = {retry} AND status = {statusPending} AND locked_by IS NULL",
+                $"UPDATE outbox_messages SET status = {statusProcessed}, processed_at = {processedAtUtc}, error = NULL, next_attempt_at = NULL, locked_by = NULL, locked_until = NULL WHERE id = {id} AND retry_count = {retry} AND status = {statusPending} AND locked_by IS NULL",
                 ct).ConfigureAwait(false)
             : await Session.ExecuteAsync(
                 // v74 P1 修复：v72 勘正说明曾以 SQL 行内注释（--）误嵌本字符串——单行 SQL 中
                 // -- 到语句末尾全部被数据库当注释，AND locked_until 谓词随之失效（同 owner
                 // 重租后旧快照终态写放行，探针实证红）；注释移出字符串，(locked_by, locked_until)
                 // 双谓词恢复（形态对齐姊妹 ReleaseForRetry 单次双谓词）
-                $"UPDATE outbox_messages SET status = {statusProcessed}, processed_at = {processedAt}, error = NULL, next_attempt_at = NULL, locked_by = NULL, locked_until = NULL WHERE id = {id} AND retry_count = {retry} AND status = {statusPending} AND locked_by = {owner} AND locked_until = {until}",
+                $"UPDATE outbox_messages SET status = {statusProcessed}, processed_at = {processedAtUtc}, error = NULL, next_attempt_at = NULL, locked_by = NULL, locked_until = NULL WHERE id = {id} AND retry_count = {retry} AND status = {statusPending} AND locked_by = {owner} AND locked_until = {until}",
                 ct).ConfigureAwait(false);
         if (affected > 0)
         {
@@ -328,15 +331,17 @@ public class PalOrmOutboxStore<TProvider> : IPalOutboxStore, IImmediateWriteOutb
         var owner = message.LockedBy;
         var until = message.LockedUntil;
         var statusDead = (int)OutboxStatus.Dead;
+        // T0-09：写入口归一 UTC（同 MarkProcessed 声明）。
+        var deadAtUtc = deadAt.ToUniversalTime();
         var statusPending = (int)OutboxStatus.Pending;
         var affected = owner is null
             ? await Session.ExecuteAsync(
-                $"UPDATE outbox_messages SET status = {statusDead}, error = {reason}, processed_at = {deadAt}, next_attempt_at = NULL, locked_by = NULL, locked_until = NULL WHERE id = {id} AND retry_count = {retry} AND status = {statusPending} AND locked_by IS NULL",
+                $"UPDATE outbox_messages SET status = {statusDead}, error = {reason}, processed_at = {deadAtUtc}, next_attempt_at = NULL, locked_by = NULL, locked_until = NULL WHERE id = {id} AND retry_count = {retry} AND status = {statusPending} AND locked_by IS NULL",
                 ct).ConfigureAwait(false)
             : await Session.ExecuteAsync(
                 // v74 P1 修复：同 MarkProcessed——v72 勘正说明曾误嵌 SQL 字符串（-- 注释吞掉
                 // AND locked_until 谓词，同 owner 重租旧写放行）；双谓词恢复
-                $"UPDATE outbox_messages SET status = {statusDead}, error = {reason}, processed_at = {deadAt}, next_attempt_at = NULL, locked_by = NULL, locked_until = NULL WHERE id = {id} AND retry_count = {retry} AND status = {statusPending} AND locked_by = {owner} AND locked_until = {until}",
+                $"UPDATE outbox_messages SET status = {statusDead}, error = {reason}, processed_at = {deadAtUtc}, next_attempt_at = NULL, locked_by = NULL, locked_until = NULL WHERE id = {id} AND retry_count = {retry} AND status = {statusPending} AND locked_by = {owner} AND locked_until = {until}",
                 ct).ConfigureAwait(false);
         if (affected > 0)
         {
@@ -397,12 +402,14 @@ public class PalOrmOutboxStore<TProvider> : IPalOutboxStore, IImmediateWriteOutb
         // 二次自增（重试计数虚高提前 Dead）。快照守卫使自增严格基于捕获点版本，并发推进后
         // 旧写不命中（affected=0，走下方既有门控零内存变异）。
         var retry = message.RetryCount;
+        // T0-09：写入口归一 UTC（同 MarkProcessed 声明）。
+        var nextAttemptAtUtc = nextAttemptAt.ToUniversalTime();
         var affected = leaseOwner is null
             ? await Session.ExecuteAsync(
-                $"UPDATE outbox_messages SET status = {statusPending}, processed_at = NULL, error = {reason}, next_attempt_at = {nextAttemptAt}, retry_count = retry_count + 1, locked_by = NULL, locked_until = NULL WHERE id = {id} AND status = {statusPending} AND retry_count = {retry} AND (locked_by IS NULL)",
+                $"UPDATE outbox_messages SET status = {statusPending}, processed_at = NULL, error = {reason}, next_attempt_at = {nextAttemptAtUtc}, retry_count = retry_count + 1, locked_by = NULL, locked_until = NULL WHERE id = {id} AND status = {statusPending} AND retry_count = {retry} AND (locked_by IS NULL)",
                 ct).ConfigureAwait(false)
             : await Session.ExecuteAsync(
-                $"UPDATE outbox_messages SET status = {statusPending}, processed_at = NULL, error = {reason}, next_attempt_at = {nextAttemptAt}, retry_count = retry_count + 1, locked_by = NULL, locked_until = NULL WHERE id = {id} AND status = {statusPending} AND retry_count = {retry} AND locked_by = {leaseOwner} AND locked_until = {leaseUntil}",
+                $"UPDATE outbox_messages SET status = {statusPending}, processed_at = NULL, error = {reason}, next_attempt_at = {nextAttemptAtUtc}, retry_count = retry_count + 1, locked_by = NULL, locked_until = NULL WHERE id = {id} AND status = {statusPending} AND retry_count = {retry} AND locked_by = {leaseOwner} AND locked_until = {leaseUntil}",
                 ct).ConfigureAwait(false); // v4.0 ③（ADR-026）：同步阻塞桥删除，直连异步原语
         if (affected > 0)
         {
@@ -429,9 +436,11 @@ public class PalOrmOutboxStore<TProvider> : IPalOutboxStore, IImmediateWriteOutb
         var retriedByToken = FailureReason.Truncate(retriedBy, 256);
         var now = Clock.GetUtcNow();
         var audit = $"requeued by {retriedByToken} at {now:O}";
+        // T0-09：写入口归一 UTC（同 MarkProcessed 声明）。
+        var nextAttemptAtUtc = nextAttemptAt.ToUniversalTime();
         // 条件 UPDATE：status=Dead(2) 守卫防止重复重投；返回受影响行数用于幂等判断
         return await Session.ExecuteAsync(
-            $"UPDATE outbox_messages SET status = {(int)OutboxStatus.Pending}, processed_at = NULL, error = {audit}, next_attempt_at = {nextAttemptAt}, locked_by = NULL, locked_until = NULL WHERE id = {messageId.ToString(null, System.Globalization.CultureInfo.InvariantCulture)} AND status = {(int)OutboxStatus.Dead}",
+            $"UPDATE outbox_messages SET status = {(int)OutboxStatus.Pending}, processed_at = NULL, error = {audit}, next_attempt_at = {nextAttemptAtUtc}, locked_by = NULL, locked_until = NULL WHERE id = {messageId.ToString(null, System.Globalization.CultureInfo.InvariantCulture)} AND status = {(int)OutboxStatus.Dead}",
             ct).ConfigureAwait(false);
     }
 

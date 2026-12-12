@@ -5,6 +5,7 @@ using Microsoft.Extensions.Logging;
 using RabbitMQ.Client;
 using RabbitMQ.Client.Events;
 using RabbitMQ.Client.Exceptions;
+using System.Collections.Concurrent;
 using System.Diagnostics.CodeAnalysis;
 using System.Text;
 using PalUlid = ByteAether.Ulid.Ulid;
@@ -55,7 +56,10 @@ public sealed class RabbitMqBroker : MessageBrokerBase, IAsyncDisposable, IMessa
     // 可观测的故障面是 channel 关闭。R18 缺陷 1 勘正：修前注释称「只有结算抛异常且
     // IsOpen=false」才置位，漏了「channel 关闭但无结算动作」的空闲断连面；现由
     // consumer.ShutdownAsync 主动通知补齐（Initiator=Application 的正常关停不置位）。
-    private volatile string? _consumeFaultReason;
+    // T0-05（2026-12-12 审计）：broker 级单值改为按订阅聚合——key 为订阅队列名
+    //（`{exchange}.{Ulid}`，每次订阅唯一）。修前「新订阅成功即清空全局故障位」会掩盖
+    // 另一订阅的死亡；退订窗口的失败也不再污染健康态。
+    private readonly ConcurrentDictionary<string, string> _consumeFaults = new();
     private readonly IChannel _channel;
     private readonly IConnection _connection;
     private readonly IPalLogger<RabbitMqBroker> _logger;
@@ -641,7 +645,7 @@ public sealed class RabbitMqBroker : MessageBrokerBase, IAsyncDisposable, IMessa
                     ? "application-initiated"
                     : args.Initiator.ToString();
                 var fault = new InvalidOperationException($"consumer channel shutdown ({initiatorText}): {reason}");
-                _consumeFaultReason ??= $"{fault.GetType().Name}: {fault.Message} ({queueName})";
+                _consumeFaults.TryAdd(queueName, $"{fault.GetType().Name}: {fault.Message} ({queueName})");
             }
             return Task.CompletedTask;
         }
@@ -656,7 +660,7 @@ public sealed class RabbitMqBroker : MessageBrokerBase, IAsyncDisposable, IMessa
             // 时 deliveryTag 严格单调入批，multiple:true 单帧等价逐条；两种语义前提任一
             // 不满足（共享 channel 多订阅共 tag 空间 / 并发 dispatch 打乱单调性）则关闭。
             var ack = new RabbitMqMessageAck(
-                this, consumerChannel, ea.DeliveryTag, queueName, batchAggregateEnabled);
+                this, consumerChannel, ea.DeliveryTag, queueName, batchAggregateEnabled, linkedCts);
             // v4 批 A（B2）：入队确认——只有泵的四参 handler 正常返回才置 true。
             // 批量路径的 handler 就是 MessageBatchPump.EnqueueAsync：它先同步打 deferred
             // 标记，再 WriteAsync 入通道。WriteAsync 在关停/通道关闭时抛 OCE 或
@@ -697,7 +701,7 @@ public sealed class RabbitMqBroker : MessageBrokerBase, IAsyncDisposable, IMessa
                         // Warning 语义（subscription disposed, in-flight delivery discarded），
                         // 不 requeue
                         _logger.Warning($"Subscription disposed while handling {typeof(TMessage).Name} message, in-flight delivery discarded: {queueName}");
-                        await TryNackSafeAsync(consumerChannel, ea.DeliveryTag, requeue: false, queueName).ConfigureAwait(false);
+                        await TryNackSafeAsync(consumerChannel, ea.DeliveryTag, requeue: false, queueName, subscriptionCts: null).ConfigureAwait(false);
                         return;
                     }
                     using (deliveryCts)
@@ -713,7 +717,7 @@ public sealed class RabbitMqBroker : MessageBrokerBase, IAsyncDisposable, IMessa
                         // 查 IsDeferred——CWT 标记不置 ack.IsSettled，只查 IsSettled 会提前 ACK，
                         // 与批次收尾结算冲突（pre-ACK 主缺陷就在此分支）。
                         if (!DeferredAckRegistry.IsDeferred(ack) && !ack.IsSettled)
-                            await TryAckSafeAsync(consumerChannel, ea.DeliveryTag, queueName).ConfigureAwait(false);
+                            await TryAckSafeAsync(consumerChannel, ea.DeliveryTag, queueName, deliveryCts).ConfigureAwait(false);
                     }
                 }
                 else
@@ -722,7 +726,7 @@ public sealed class RabbitMqBroker : MessageBrokerBase, IAsyncDisposable, IMessa
                     // FIX-016（2026-11-08）：反序列化 null 按消费失败计（修前漏计）。
                     PalMetrics.BrokerConsumeFailed.Add(1);
                     _logger.Warning($"Deserializing {typeof(TMessage).Name} returned null, discarding message: {queueName}");
-                    await TryNackSafeAsync(consumerChannel, ea.DeliveryTag, requeue: false, queueName).ConfigureAwait(false);
+                    await TryNackSafeAsync(consumerChannel, ea.DeliveryTag, requeue: false, queueName, linkedCts).ConfigureAwait(false);
                 }
             }
             catch (OperationCanceledException) when (linkedCts.IsCancellationRequested)
@@ -741,7 +745,7 @@ public sealed class RabbitMqBroker : MessageBrokerBase, IAsyncDisposable, IMessa
                 // Nack，否则 delivery 恒 unacked 占用 prefetch 名额（红队 A-2 实证）。
                 // FIX-003：判据经 ShouldFallbackSettle 单一来源（含 IsSettled 判据）。
                 await TrySettleFallbackAsync(
-                    consumerChannel, ea.DeliveryTag, requeue: false, queueName, ack, enqueueConfirmed)
+                    consumerChannel, ea.DeliveryTag, requeue: false, queueName, ack, enqueueConfirmed, subscriptionCts: null)
                     .ConfigureAwait(false);
             }
             catch (Exception ex) when (ex is OperationCanceledException)
@@ -759,7 +763,7 @@ public sealed class RabbitMqBroker : MessageBrokerBase, IAsyncDisposable, IMessa
                 PalMetrics.BrokerConsumeFailed.Add(1);
                 _logger.Error(ex, $"Handler for {typeof(TMessage).Name} message threw a non-shutdown OperationCanceledException, discarding: {queueName}");
                 await TrySettleFallbackAsync(
-                    consumerChannel, ea.DeliveryTag, requeue: false, queueName, ack, enqueueConfirmed)
+                    consumerChannel, ea.DeliveryTag, requeue: false, queueName, ack, enqueueConfirmed, linkedCts)
                     .ConfigureAwait(false);
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
@@ -776,7 +780,7 @@ public sealed class RabbitMqBroker : MessageBrokerBase, IAsyncDisposable, IMessa
                 // 只查 IsDeferred 会跳过而悬空（v4 §2.1 表 :564 判据的实施轮补强）。
                 // FIX-003：判据经 ShouldFallbackSettle 单一来源。
                 await TrySettleFallbackAsync(
-                    consumerChannel, ea.DeliveryTag, requeue: false, queueName, ack, enqueueConfirmed)
+                    consumerChannel, ea.DeliveryTag, requeue: false, queueName, ack, enqueueConfirmed, linkedCts)
                     .ConfigureAwait(false);
             }
         };
@@ -799,7 +803,7 @@ public sealed class RabbitMqBroker : MessageBrokerBase, IAsyncDisposable, IMessa
             // 局限（broker 级标志）：一个订阅恢复会清掉另一订阅的故障——按 channel 跟踪
             // 是更严谨的后续加固（ConditionalWeakTable<IChannel, string>）。
             if (consumerChannel.IsOpen)
-                _consumeFaultReason = null;
+                _consumeFaults.TryRemove(queueName, out _);
 
             // v25 P2-5：ct 取消 → 异步解绑消费者终止消费；channel 已关等异常由安全包装吞成
             // Warning。句柄释放时 Dispose registration 防泄漏（释放与取消并发时，双
@@ -869,10 +873,10 @@ public sealed class RabbitMqBroker : MessageBrokerBase, IAsyncDisposable, IMessa
     /// （修前只有前者，空闲断连无结算动作时不置位，/health 恒绿）。
     /// 普通 handler 失败（毒消息弃置）<b>不置位</b>——那是 at-most-once 弃置，不是链路终止。
     /// </remarks>
-    public bool IsConsumingHealthy => _consumeFaultReason is null;
+    public bool IsConsumingHealthy => _consumeFaults.IsEmpty;
 
     /// <inheritdoc />
-    public string? LastFaultReason => _consumeFaultReason;
+    public string? LastFaultReason => _consumeFaults.Values.FirstOrDefault();
 
     public async ValueTask DisposeAsync()
     {
@@ -894,7 +898,7 @@ public sealed class RabbitMqBroker : MessageBrokerBase, IAsyncDisposable, IMessa
     /// Nack 的安全包装——channel 已关/连接断时 BasicNackAsync 自身会抛异常，
     /// 若从 ReceivedAsync 事件处理器逃逸会中断消费者（P2 修复）。
     /// </summary>
-    private async Task TryNackSafeAsync(IChannel channel, ulong deliveryTag, bool requeue, string queueName)
+    private async Task TryNackSafeAsync(IChannel channel, ulong deliveryTag, bool requeue, string queueName, CancellationTokenSource? subscriptionCts)
     {
         try
         {
@@ -903,7 +907,7 @@ public sealed class RabbitMqBroker : MessageBrokerBase, IAsyncDisposable, IMessa
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             _logger.Warning($"BasicNack failed (channel closed?): {queueName}, deliveryTag={deliveryTag}: {ex.Message}");
-            MarkChannelFaultIfClosed(channel, ex, queueName);
+            MarkChannelFaultIfClosed(channel, ex, queueName, subscriptionCts);
         }
     }
 
@@ -924,11 +928,11 @@ public sealed class RabbitMqBroker : MessageBrokerBase, IAsyncDisposable, IMessa
     /// </summary>
     private Task TrySettleFallbackAsync(
         IChannel channel, ulong deliveryTag, bool requeue, string queueName,
-        RabbitMqMessageAck? ack, bool enqueueConfirmed)
+        RabbitMqMessageAck? ack, bool enqueueConfirmed, CancellationTokenSource? subscriptionCts)
     {
         if (!ShouldFallbackSettle(ack, enqueueConfirmed))
             return Task.CompletedTask;
-        return TryNackSafeAsync(channel, deliveryTag, requeue, queueName);
+        return TryNackSafeAsync(channel, deliveryTag, requeue, queueName, subscriptionCts);
     }
 
     /// <summary>
@@ -945,7 +949,7 @@ public sealed class RabbitMqBroker : MessageBrokerBase, IAsyncDisposable, IMessa
     /// ACK 的安全包装——与 TryNackSafeAsync 同型（P3 修复：成功路径 channel 已关时
     /// BasicAckAsync 抛异常同样会逃逸进消费者回调）。
     /// </summary>
-    private async Task TryAckSafeAsync(IChannel channel, ulong deliveryTag, string queueName)
+    private async Task TryAckSafeAsync(IChannel channel, ulong deliveryTag, string queueName, CancellationTokenSource? subscriptionCts)
     {
         try
         {
@@ -954,7 +958,7 @@ public sealed class RabbitMqBroker : MessageBrokerBase, IAsyncDisposable, IMessa
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             _logger.Warning($"BasicAck failed (channel closed?): {queueName}, deliveryTag={deliveryTag}: {ex.Message}");
-            MarkChannelFaultIfClosed(channel, ex, queueName);
+            MarkChannelFaultIfClosed(channel, ex, queueName, subscriptionCts);
         }
     }
 
@@ -963,7 +967,7 @@ public sealed class RabbitMqBroker : MessageBrokerBase, IAsyncDisposable, IMessa
     /// 与 <see cref="TryAckSafeAsync"/> 同型的 channel 已关防护。成员占位已在聚合器内完成，
     /// 帧失败只记 Warning（语义对齐逐条路径第 i 帧失败后跳过剩余成员）。
     /// </summary>
-    private async Task TryAckMultipleSafeAsync(IChannel channel, ulong maxDeliveryTag, string queueName)
+    private async Task TryAckMultipleSafeAsync(IChannel channel, ulong maxDeliveryTag, string queueName, CancellationTokenSource? subscriptionCts)
     {
         try
         {
@@ -972,7 +976,7 @@ public sealed class RabbitMqBroker : MessageBrokerBase, IAsyncDisposable, IMessa
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             _logger.Warning($"BasicAck(multiple) failed (channel closed?): {queueName}, deliveryTag={maxDeliveryTag}: {ex.Message}");
-            MarkChannelFaultIfClosed(channel, ex, queueName);
+            MarkChannelFaultIfClosed(channel, ex, queueName, subscriptionCts);
         }
     }
 
@@ -980,7 +984,7 @@ public sealed class RabbitMqBroker : MessageBrokerBase, IAsyncDisposable, IMessa
     /// 批量聚合 Nack 的安全包装（2026-11-23 性能轮）——单帧 <c>multiple:true</c> 弃置/重投整批，
     /// 与 <see cref="TryNackSafeAsync"/> 同型的 channel 已关防护。
     /// </summary>
-    private async Task TryNackMultipleSafeAsync(IChannel channel, ulong maxDeliveryTag, bool requeue, string queueName)
+    private async Task TryNackMultipleSafeAsync(IChannel channel, ulong maxDeliveryTag, bool requeue, string queueName, CancellationTokenSource? subscriptionCts)
     {
         try
         {
@@ -989,7 +993,7 @@ public sealed class RabbitMqBroker : MessageBrokerBase, IAsyncDisposable, IMessa
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             _logger.Warning($"BasicNack(multiple) failed (channel closed?): {queueName}, deliveryTag={maxDeliveryTag}: {ex.Message}");
-            MarkChannelFaultIfClosed(channel, ex, queueName);
+            MarkChannelFaultIfClosed(channel, ex, queueName, subscriptionCts);
         }
     }
 
@@ -998,14 +1002,20 @@ public sealed class RabbitMqBroker : MessageBrokerBase, IAsyncDisposable, IMessa
     /// 7.x 公开属性）而非具体异常类型——全仓零 <c>AlreadyClosedException</c> 引用，无现成依据；
     /// channel 仍 open 时的失败（如瞬时协议错误）不置位，避免把可恢复故障误报成链路终止。
     /// </summary>
-    private void MarkChannelFaultIfClosed(IChannel channel, Exception ex, string queueName)
+    private void MarkChannelFaultIfClosed(
+        IChannel channel, Exception ex, string queueName, CancellationTokenSource? subscriptionCts)
     {
+        // T0-05（2026-12-12 审计）：退订/关停窗口不置位——订阅释放先取消本订阅 token
+        // 再关 channel，在飞 ack/nack 的失败属预期关停噪声，不得把整体健康态拉红。
+        if (subscriptionCts is null || subscriptionCts.IsCancellationRequested)
+            return;
+
         // IsOpen 在 channel 已释放后读取安全（返回 false，不抛）
         if (channel.IsOpen)
             return;
 
-        // 记录原因不含凭据：异常类型 + 消息 + 队列名即可定位
-        _consumeFaultReason ??= $"{ex.GetType().Name}: {ex.Message} ({queueName})";
+        // 记录原因不含凭据：异常类型 + 消息 + 队列名即可定位；按订阅 key 聚合（T0-05）
+        _consumeFaults.TryAdd(queueName, $"{ex.GetType().Name}: {ex.Message} ({queueName})");
     }
 
     /// <summary>
@@ -1041,7 +1051,8 @@ public sealed class RabbitMqBroker : MessageBrokerBase, IAsyncDisposable, IMessa
         IChannel channel,
         ulong deliveryTag,
         string queueName,
-        bool batchAggregateEnabled) : IMessageAck, IBatchAckAggregator
+        bool batchAggregateEnabled,
+        CancellationTokenSource? subscriptionCts) : IMessageAck, IBatchAckAggregator
     {
         private int _settled;
 
@@ -1067,7 +1078,7 @@ public sealed class RabbitMqBroker : MessageBrokerBase, IAsyncDisposable, IMessa
                 return;
             }
 
-            await broker.TryAckSafeAsync(channel, deliveryTag, queueName).ConfigureAwait(false);
+            await broker.TryAckSafeAsync(channel, deliveryTag, queueName, subscriptionCts).ConfigureAwait(false);
         }
 
         /// <inheritdoc />
@@ -1080,7 +1091,7 @@ public sealed class RabbitMqBroker : MessageBrokerBase, IAsyncDisposable, IMessa
                 return;
             }
 
-            await broker.TryNackSafeAsync(channel, deliveryTag, requeue, queueName).ConfigureAwait(false);
+            await broker.TryNackSafeAsync(channel, deliveryTag, requeue, queueName, subscriptionCts).ConfigureAwait(false);
         }
 
         /// <inheritdoc />
@@ -1098,7 +1109,7 @@ public sealed class RabbitMqBroker : MessageBrokerBase, IAsyncDisposable, IMessa
             if (!TryPrepareAggregate(batch, out var maxTag))
                 return false;
 
-            await broker.TryAckMultipleSafeAsync(channel, maxTag, queueName).ConfigureAwait(false);
+            await broker.TryAckMultipleSafeAsync(channel, maxTag, queueName, subscriptionCts).ConfigureAwait(false);
             return true;
         }
 
@@ -1112,7 +1123,7 @@ public sealed class RabbitMqBroker : MessageBrokerBase, IAsyncDisposable, IMessa
             if (!TryPrepareAggregate(batch, out var maxTag))
                 return false;
 
-            await broker.TryNackMultipleSafeAsync(channel, maxTag, requeue, queueName).ConfigureAwait(false);
+            await broker.TryNackMultipleSafeAsync(channel, maxTag, requeue, queueName, subscriptionCts).ConfigureAwait(false);
             return true;
         }
 
@@ -1174,7 +1185,7 @@ public sealed class RabbitMqBroker : MessageBrokerBase, IAsyncDisposable, IMessa
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             _logger.Warning($"BasicCancel failed (channel closed?): {queueName}, consumerTag={consumerTag}: {ex.Message}");
-            MarkChannelFaultIfClosed(channel, ex, queueName);
+            MarkChannelFaultIfClosed(channel, ex, queueName, subscriptionCts: null);
         }
     }
 

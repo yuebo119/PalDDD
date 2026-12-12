@@ -584,12 +584,25 @@ public sealed class OutboxBatchProcessor
                 // 由 HandleOutcomeAsync 承载）。2026-10-21：直接消费 broker 的 ValueTask，
                 // 同步成功复用 Task.CompletedTask，未完成才转换一次；原实现包一层本地
                 // async Task 方法，每消息多一个异步状态机与包装 Task。
-                var publishValueTask = raw
-                    ? _broker.PublishRawAsync(msg.Payload, descriptor, msg.Id, publishContext, ct)
-                    : _broker.PublishAsync(@event!, descriptor, msg.Id, publishContext, ct);
-                var publishTask = publishValueTask.IsCompletedSuccessfully
-                    ? Task.CompletedTask
-                    : publishValueTask.AsTask();
+                // T0-10（2026-12-12 审计）：单条发布的同步异常隔离——修前 broker 在调用点
+                // 同步抛出（毒 payload/驱动同步拒绝）时异常落到整批外层 catch，后续消息不再
+                // 发布，且该条不经过退避/死信（永远停在租约里，租约到期后重复同样失败）。
+                // 现在把同步异常转成 faulted Task，与异步失败同车道走 HandleOutcomeAsync
+                // （退避重试、耗尽转 Dead），批次继续。
+                Task publishTask;
+                try
+                {
+                    var publishValueTask = raw
+                        ? _broker.PublishRawAsync(msg.Payload, descriptor, msg.Id, publishContext, ct)
+                        : _broker.PublishAsync(@event!, descriptor, msg.Id, publishContext, ct);
+                    publishTask = publishValueTask.IsCompletedSuccessfully
+                        ? Task.CompletedTask
+                        : publishValueTask.AsTask();
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    publishTask = Task.FromException(ex);
+                }
                 var entry = (msg, publishTask);
                 window.Add(entry);
                 if (publishTask.IsCompleted)
