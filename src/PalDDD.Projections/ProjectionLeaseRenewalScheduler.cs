@@ -18,8 +18,9 @@
 // ⚠️ 语义边界（与修前逐条一致）：
 //   ｜ 1. 续期失败（Store 返回 false 或抛异常）→ 记一次 Warning 后停止对该条续期，
 //   ｜    租约由 LeaseDuration 兜底过期；handler 结果始终为准（不因续期失败改写结果）。
-//   ｜ 2. 续期调用以 CancellationToken.None 发起（修前同款：handler 级取消不得中断续期，
-//   ｜    否则被抢占窗口重新打开）。
+//   ｜ 2. 续期调用以调度器令牌发起（T2-12 勘正）：handler 级取消不影响续期（两者是不同
+//   ｜    令牌，被抢占窗口不因此打开）；注销后（Stopped）与调度器关停时（令牌取消）不再
+//   ｜    继续写租约——检查点可能已被完成或回收，续期写是无效写。
 //   ｜ 3. 扫描间隔按最小 timeout/3 自适应，下限 20ms（修前逐条计时器下限 50ms；
 //   ｜    多条目共存时取更小值以保证最短租约仍被覆盖）。
 //
@@ -223,7 +224,7 @@ internal static class ProjectionLeaseRenewalScheduler
 
                 // 乐观占位：本轮立即推进 LastRenewedAt，成功后 RenewEntryAsync 会再精确覆盖。
                 entry.LastRenewedAt = now;
-                _ = RenewEntryAsync(entry);
+                _ = RenewEntryAsync(entry, ct);
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
@@ -234,7 +235,7 @@ internal static class ProjectionLeaseRenewalScheduler
         }
     }
 
-    private static async Task RenewEntryAsync(Entry entry)
+    private static async Task RenewEntryAsync(Entry entry, CancellationToken ct)
     {
         var now = entry.Clock.GetUtcNow();
         try
@@ -242,8 +243,14 @@ internal static class ProjectionLeaseRenewalScheduler
             var checkpoints = entry.Checkpoints;
             for (var c = 0; c < checkpoints.Length; c++)
             {
+                // T2-12（心跳取消）：注销（StopLeaseHeartbeat）后不再继续写租约——
+                // 检查点可能已被 MarkCompleted 或被回收，续期写属于无效写且会延长
+                // 一个不该续的租约。调度器关停时 ct 取消，同样在此退出。
+                if (Volatile.Read(ref entry.Stopped) != 0)
+                    return;
+
                 var renewed = await entry.Store.RenewLeaseAsync(
-                    checkpoints[c], now, entry.Timeout, CancellationToken.None).ConfigureAwait(false);
+                    checkpoints[c], now, entry.Timeout, ct).ConfigureAwait(false);
                 if (!renewed)
                 {
                     Warn(entry,
@@ -292,6 +299,10 @@ internal static class ProjectionLeaseRenewalScheduler
 
     private static void Unregister(Entry entry)
     {
+        // T2-12（心跳取消）：注销同时置 Stopped——扫描层本就跳过已注销条目，但正在飞的
+        // RenewEntryAsync 遍历多个检查点时尚需该标志在每个检查点前退出，否则会对已完成
+        // 或已被回收的检查点继续写租约。
+        Volatile.Write(ref entry.Stopped, 1);
         lock (Gate)
         {
             _ = Entries.Remove(entry);

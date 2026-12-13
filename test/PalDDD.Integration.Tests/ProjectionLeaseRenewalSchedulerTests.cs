@@ -54,6 +54,75 @@ public sealed class ProjectionLeaseRenewalSchedulerTests
         }
     }
 
+    /// <summary>
+    /// T2-12（心跳取消）：注销后一次续期遍历中不得继续写后续检查点。
+    /// 批路径注册组首 + 组末两个检查点；首个续期在飞时注销，放行后组末不得被续期
+    /// （检查点可能已 Completed 或被回收，续期写是无效写）。修前无注销检查，两个都续。
+    /// </summary>
+    [Test]
+    [NotInParallel("projection-lease-scheduler")]
+    public async Task Dispose_DuringRenewal_StopsRemainingCheckpoints()
+    {
+        var store = new BlockingFirstRenewalStore();
+        var registration = ProjectionLeaseRenewalScheduler.Register(
+            store,
+            [Checkpoint("anchor"), Checkpoint("end")],
+            TimeSpan.FromMilliseconds(60),
+            "dispose-mid-renewal",
+            null,
+            TimeProvider.System);
+
+        try
+        {
+            await store.FirstRenewStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            registration.Dispose();
+            store.Release();
+            await Task.Delay(300);
+
+            await Assert.That(store.RenewedPositions.Count).IsEqualTo(1)
+                .Because("注销后同一次续期遍历不得继续写后续检查点（修前两个检查点都被续期）");
+        }
+        finally
+        {
+            registration.Dispose();
+            store.Release();
+        }
+    }
+
+    /// <summary>首次续期阻塞、记录被续期检查点的存储。</summary>
+    private sealed class BlockingFirstRenewalStore : IProjectionLeaseRenewalStore
+    {
+        private readonly TaskCompletionSource _release = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly List<string> _renewedPositions = [];
+        private int _calls;
+
+        public TaskCompletionSource FirstRenewStarted { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public IReadOnlyList<string> RenewedPositions
+        {
+            get { lock (_renewedPositions) return [.. _renewedPositions]; }
+        }
+
+        public void Release() => _release.TrySetResult();
+
+        public async ValueTask<bool> RenewLeaseAsync(
+            ProjectionCheckpoint checkpoint,
+            DateTimeOffset now,
+            TimeSpan processingTimeout,
+            CancellationToken ct = default)
+        {
+            if (Interlocked.Increment(ref _calls) == 1)
+            {
+                FirstRenewStarted.TrySetResult();
+                await _release.Task.WaitAsync(ct).ConfigureAwait(false);
+            }
+
+            lock (_renewedPositions)
+                _renewedPositions.Add(checkpoint.Position);
+            return true;
+        }
+    }
+
     private static ProjectionCheckpoint Checkpoint(string projectionName)
         => new(projectionName, "test-source", "0", ProjectionCheckpointStatus.Processing, DateTimeOffset.UtcNow);
 
