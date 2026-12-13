@@ -784,6 +784,23 @@ MySQL（预算生效，4000 行 × 16 KB → 8 块）：span=3999 / tableRows=40
 - 真库用例：bench 入口 `--eventlog-payload-probe-pg` / `--eventlog-payload-probe-mysql`（两档 payload，断言版本跨度与行数）。
 - 三方言 Dapper.AOT 探针 37/37（EventLog 批量 5/4500 用例走 unnest 路径，PG/SQLite/MySQL 全绿）。
 
+## T2-02 投影检查点组提交复核（2026-12-13，优化方案阶段 2）
+
+**结论：已完成**（2026-10-22 M2 轮落地，本次会话 `--m2-probe` 复测确认，无需新改动）。
+
+方案验收「在线投影吞吐提升 ≥ 20% 或检查点往返下降 ≥ 50%」——组提交在 `ProjectionRebuilder`（worker 级）实现：`CheckpointBatchSize` 默认 1000 + 时间界冲刷，组首/组末双锚点，租约心跳按两锚点续期（`ProjectionProcessor.StartLeaseHeartbeat(anchor, checkpoint)`）。`ProjectionProcessor.ProcessAsync` 的逐条路径仅保留给批宽 1 的回退形态。
+
+**本次复测**（`dotnet run bench/PalDDD.Benchmarks -c Release -- --m2-probe`，100k 事件，InMemory 检查点，统计 `TryStartAsync` + `MarkCompletedAsync` 调用次数）：
+
+| CheckpointBatchSize | 检查点调用次数 | 每事件调用数 | 相对批宽 1 |
+|---|---:|---:|---:|
+| 1 | 200,000 | 2.00 | 基准 |
+| 100 | 4,000 | 0.04 | −98% |
+| 1000 | 400 | 0.004 | −99.8% |
+
+- 调用次数是往返数的下界代理（每次调用对应真实 store 至少一次数据库往返）；有 RTT 的部署上按 10ms RTT 换算，1000 档相对批宽 1 每 10 万事件少约 199,600 次往返。
+- 与 2026-10-22 首测（200,000 / 4,000 / 400）逐档一致，无漂移。
+
 ## 历史烟测归档（2026-06-28，SDK preview.5）
 
 | 测量项 | 迭代次数 | 耗时 | 当前线程分配 |
