@@ -39,6 +39,8 @@
     <ProjectReference Include="..\PalDDD.EventLog\PalDDD.EventLog.csproj" />
     <ProjectReference Include="..\PalDDD.Projections\PalDDD.Projections.csproj" />
     <ProjectReference Include="..\PalDDD.Idempotency\PalDDD.Idempotency.csproj" />
+    <!-- T2-06：EffectiveBatchRowLimit 的 payload 预算分块经测试直接验证（internal 通道）。 -->
+    <InternalsVisibleTo Include="PalDDD.Integration.Tests" />
   </ItemGroup>
 
 </Project>

@@ -461,6 +461,51 @@ internal static class MigrationProbes
         return 0;
     }
 
+    /// <summary>
+    /// T2-06（2026-12-13）：EventLog 批量 payload 预算真库用例——MySQL 4000 行 × 16 KB
+    /// payload（原始约 62 MB）经 8 MB 预算分块后必须成功；PG 同数据单块对照（PG 无
+    /// max_allowed_packet 限制，4000 行是既有行上限）。
+    /// </summary>
+    public static async Task<int> RunEventLogPayloadProbeAsync(bool postgreSql, CancellationToken ct = default)
+    {
+        await using var session = await RemoteDialectBenchSession.CreateAsync(postgreSql, ct);
+        var conn = session.Connection;
+        var log = new DapperEventLog(conn, dbType: session.DbType);
+
+        const int count = 4000;
+        // 16 KB 档触发 MySQL 8 MB 预算分块（8 块）；1 KB 档在预算内单块，
+        // 同时给 PG unnest 形态一个「小 payload、大批量」的收益读数。
+        foreach (var payloadKb in new[] { 16, 1 })
+        {
+            await ExecAsync(conn, "DELETE FROM events", ct);
+            var payload = new byte[payloadKb * 1024];
+            var events = new EventData[count];
+            for (var i = 0; i < count; i++)
+            {
+                events[i] = new EventData(
+                    Ulid.New(), "probe.payload.v1", 1, "application/json",
+                    payload, default, EventAuditMetadata.Empty);
+            }
+
+            var sw = Stopwatch.StartNew();
+            var result = await log.AppendAsync(
+                $"probe-payload-{Guid.NewGuid():N}", ExpectedStreamVersion.Any, events, ct);
+            sw.Stop();
+
+            var span = result.LastStreamVersion - result.FirstStreamVersion;
+            var rows = Convert.ToInt64(await ScalarAsync(conn, "SELECT COUNT(*) FROM events", ct), CultureInfo.InvariantCulture);
+            Console.WriteLine(
+                $"T206 {(postgreSql ? "PG" : "MySQL")}: rows={count} payload={payloadKb}KB raw={count * payloadKb / 1024}MB " +
+                $"span={span} tableRows={rows} elapsed={sw.ElapsedMilliseconds}ms");
+            if (span != count - 1 || rows != count)
+            {
+                Console.Error.WriteLine("T206 FAIL：版本跨度或行数不符");
+                return 1;
+            }
+        }
+        return 0;
+    }
+
     private static async Task SeedPayloadSagasAsync(
         DbConnection conn, bool postgreSql, int count, string payload, CancellationToken ct)
     {

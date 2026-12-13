@@ -761,6 +761,29 @@ dotnet run scripts/eps-run.cs -- --list
 2. `Prepare()`（单行复用）收益在噪声地板内：三次重复 0.90~1.21x，中位约 1.05~1.10x，未达 20% 目标且低于 10% 回滚线。
 3. 按预注册条件（批量车道耗时下降 ≥20%，下降 <10% 回滚）**不落地**，`DapperBulkCopy.SqliteBatchAsync` 保持现状；本条按「证伪」结案，不做代码改动。
 
+## T2-06 EventLog 批量 unnest 与 MySQL payload 预算（2026-12-13，优化方案阶段 2）
+
+**缺陷实证**（MySQL 8.4.11 / wslc / 默认 `max_allowed_packet` = 64 MB）：`DapperEventLog` 批量的行上限（4000）只约束占位符数，不约束单语句字节数。4000 行 × 16 KB payload（原始 62 MB）实测提交 132 MB 报文（MySqlConnector 文本协议把二进制参数编码为十六进制，约 2× 放大），被服务端拒绝：`MySqlException: Error submitting 132MB packet; ensure 'max_allowed_packet' is greater than 132MB`。
+
+**修复一（正确性）**：`EffectiveBatchRowLimit` 在 MySQL 方言按 8 MB 原始 payload 预算收紧分块行数（编码后约 16 MB，低于默认 64 MB 且留 4 倍余量；单行超预算返回 1，不可分块写入语义不变）。PG/SQLite 返回原行上限，零额外遍历。
+
+**修复二（性能）**：PG 批量插入从「每行 14 占位符的多行 VALUES」改为 `unnest` 数组形态（13 个数组参数 + 3 个标量，SQL 文本固定；`WITH ORDINALITY` 提供行序，`stream_version = @FirstVersion + ord - 1`）。原子版本守卫路径（`AppendEventBatchPostgreSqlAtomicAsync`）保持多行 VALUES——守卫子查询与 unnest 的组合计划未实测，不纳入本次改动。COPY 形态不采用：丢失 `RETURNING` 与既有冲突分类语义。
+
+**真库数据**（PG 18.6，4000 行/批）：
+
+| 场景 | 多行 VALUES | unnest | 降幅 |
+|---|---:|---:|---:|
+| 1 KB payload（同语句 3 次中位，裸语句） | 200 ms | 56 ms | −72% |
+| 16 KB payload（裸语句） | 596 ms | 543 ms | −9%（传输量主导） |
+| 1 KB payload（产品路径含参数构建/RETURNING） | — | 84 ms | — |
+| 16 KB payload（产品路径） | 819 ms（改造前实测） | 802 ms | −2% |
+
+MySQL（预算生效，4000 行 × 16 KB → 8 块）：span=3999 / tableRows=4000，2108~3610 ms（容器负载波动）；1 KB 档单块 1597 ms。
+
+- 锁定测试：`DapperEventLogPayloadBudgetTests`（4 用例；预算 8→16 MB 变异红验证）。
+- 真库用例：bench 入口 `--eventlog-payload-probe-pg` / `--eventlog-payload-probe-mysql`（两档 payload，断言版本跨度与行数）。
+- 三方言 Dapper.AOT 探针 37/37（EventLog 批量 5/4500 用例走 unnest 路径，PG/SQLite/MySQL 全绿）。
+
 ## 历史烟测归档（2026-06-28，SDK preview.5）
 
 | 测量项 | 迭代次数 | 耗时 | 当前线程分配 |

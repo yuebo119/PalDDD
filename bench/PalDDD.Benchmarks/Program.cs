@@ -159,6 +159,13 @@ if (args.Contains("--idempotency-startorq-probe-pg", StringComparer.OrdinalIgnor
 if (args.Contains("--idempotency-startorq-probe-mysql", StringComparer.OrdinalIgnoreCase))
     return await MigrationProbes.RunIdempotencyStartOrGetProbeAsync(postgreSql: false);
 
+// T2-06（2026-12-13）：EventLog 批量 payload 预算真库用例——MySQL 4000×16KB 必须分块成功。
+if (args.Contains("--eventlog-payload-probe-pg", StringComparer.OrdinalIgnoreCase))
+    return await MigrationProbes.RunEventLogPayloadProbeAsync(postgreSql: true);
+
+if (args.Contains("--eventlog-payload-probe-mysql", StringComparer.OrdinalIgnoreCase))
+    return await MigrationProbes.RunEventLogPayloadProbeAsync(postgreSql: false);
+
 // 产品性能轮 #41：Saga 租约 payload（saga_data）传输/反序列化成本量化。
 if (args.Contains("--saga-payload-probe-pg", StringComparer.OrdinalIgnoreCase))
     return await MigrationProbes.RunSagaPayloadProbeAsync(postgreSql: true);

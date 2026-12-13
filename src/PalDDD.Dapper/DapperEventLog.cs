@@ -260,7 +260,11 @@ public sealed class DapperEventLog : IEventLog, IEventLogVersionReader
         // 收益：k 次 INSERT..SELECT LAST_INSERT_ID 往返 → 2 往返（INSERT + 范围回查），
         // k≥3 净胜（k=5 典型形态 5→2）。MySQL 行上限 4000（14 参/行 = 56000 < PG/MySQL
         // 65535 占位符上限；SQL 文本 ~1MB < max_allowed_packet 默认 64MB）。
-        var batchRowLimit = BatchRowLimit(_dbType);
+        // T2-06（2026-12-13）：MySQL 行上限再按 payload 字节预算收紧——行数上限只约束
+        // 占位符数，不约束单语句字节数；二进制参数经 MySQL 文本协议十六进制编码放大
+        // 约一倍，4000 行 × 16 KB payload 实测 132 MB packet（默认 max_allowed_packet
+        // 64 MB 直接拒绝）。预算固定 8 MB 原始数据（编码后约 16 MB，留 4 倍余量）。
+        var batchRowLimit = EffectiveBatchRowLimit(_dbType, events);
         if (events.Count > 1 && batchRowLimit > 0)
         {
             if (events.Count <= batchRowLimit)
@@ -404,6 +408,38 @@ public sealed class DapperEventLog : IEventLog, IEventLogVersionReader
         DapperDbType.Sqlite => SqliteBatchRowLimit,
         _ => 0,
     };
+
+    /// <summary>T2-06（2026-12-13）：MySQL 单语句 payload 预算（原始字节）——8 MB 原始数据经
+    /// 文本协议十六进制编码约 16 MB，低于默认 max_allowed_packet 64 MB 且留 4 倍余量；部署把
+    /// max_allowed_packet 配得更小时按比例调低本常量。</summary>
+    private const long MySqlBatchPayloadBudgetBytes = 8L * 1024 * 1024;
+
+    /// <summary>
+    /// T2-06（2026-12-13）：批量行上限 = 方言行上限与 payload 预算行数的较小者。
+    /// 仅 MySQL 应用 payload 预算（其文本协议把二进制参数编码为十六进制，单语句字节数随
+    /// payload 线性放大且受 max_allowed_packet 硬限制）；其他方言返回原行上限，零额外遍历。
+    /// 单行 payload 超预算时返回 1（该行仍走单行语句，与逐条路径行为一致——超包由部署侧
+    /// max_allowed_packet 决定，本预算不改变不可分块的单条写入语义）。
+    /// internal：真库用例（bench 探针）与本仓测试经 InternalsVisibleTo 直接验证预算分块。
+    /// </summary>
+    internal static int EffectiveBatchRowLimit(DapperDbType dbType, IReadOnlyList<EventData> events)
+    {
+        var rowLimit = BatchRowLimit(dbType);
+        if (dbType != DapperDbType.MySql || rowLimit == 0)
+            return rowLimit;
+
+        long bytes = 0;
+        var rowsWithinBudget = 0;
+        for (var i = 0; i < events.Count; i++)
+        {
+            var evt = events[i];
+            bytes += evt.PayloadArray.Length + (evt.MetadataArray?.Length ?? 0);
+            if (bytes > MySqlBatchPayloadBudgetBytes)
+                break;
+            rowsWithinBudget++;
+        }
+        return Math.Min(rowLimit, Math.Max(rowsWithinBudget, 1));
+    }
 
     /// <summary>按行上限切片（2026-10-19）：避免 Skip/Take 迭代器，单次预分配。</summary>
     private static List<EventData> SliceEvents(IReadOnlyList<EventData> events, int offset, int count)
@@ -588,7 +624,11 @@ public sealed class DapperEventLog : IEventLog, IEventLogVersionReader
         IReadOnlyList<EventData> events)
     {
         // F7 同款声明：events 含 null 元素时此处 NRE（evt.EventId 解引用），失败点与逐条路径相同
-        var (sql, dp) = BuildBatchInsert(streamName, firstVersion, ToTimeParam(now), events, returningGlobalPosition: true);
+        // T2-06（2026-12-13）：PG 走 unnest 数组形态（固定 SQL 文本、16 个参数），
+        // SQLite 无数组参数能力，保留多行 VALUES。
+        var (sql, dp) = _dbType == DapperDbType.PostgreSql
+            ? BuildPgUnnestInsert(streamName, firstVersion, ToTimeParam(now), events)
+            : BuildBatchInsert(streamName, firstVersion, ToTimeParam(now), events, returningGlobalPosition: true);
 
         List<long> positions;
         try
@@ -683,6 +723,82 @@ public sealed class DapperEventLog : IEventLog, IEventLogVersionReader
     /// </remarks>
     [StructLayout(LayoutKind.Auto)]
     internal readonly record struct PositionRange(long Min, long Max);
+
+    /// <summary>
+    /// T2-06（2026-12-13）：PG 批量插入的 unnest 数组形态——13 个数组参数 + 3 个标量，
+    /// 取代每行 14 占位符的多行 VALUES（4000 行 = 56000 占位符 → 16 个参数），SQL 文本
+    /// 固定不随批宽增长。真库 A/B（PG 18.6，4000 行）：1 KB payload 200→56 ms（-72%）；
+    /// 16 KB payload 596→543 ms（-9%，传输量主导）。<c>WITH ORDINALITY</c> 提供行序，
+    /// <c>stream_version = @FirstVersion + ord - 1</c>；RETURNING 行序仍不保证，first/last
+    /// 全局位置取返回集合 Min/Max（与多行 VALUES 路径同一口径）。
+    /// 原子版本守卫路径（<see cref="AppendEventBatchPostgreSqlAtomicAsync"/>）保持多行
+    /// VALUES——守卫子查询与 unnest 的组合计划未实测，不纳入本次改动。
+    /// </summary>
+    private static (string Sql, DynamicParameters Parameters) BuildPgUnnestInsert(
+        string streamName, long firstVersion, object recordedAt, IReadOnlyList<EventData> events)
+    {
+        var dp = new DynamicParameters();
+        dp.Add("StreamName", streamName);
+        dp.Add("RecordedAt", recordedAt);
+        dp.Add("FirstVersion", firstVersion);
+
+        var count = events.Count;
+        var eids = new string[count];
+        var bins = new byte[count][];
+        var names = new string[count];
+        var scvs = new int[count];
+        var cts = new string[count];
+        var pls = new byte[count][];
+        var mds = new byte[count][];
+        var aids = new string?[count];
+        var rsns = new string?[count];
+        var cids = new string?[count];
+        var caus = new string?[count];
+        var tps = new string?[count];
+        var tss = new string?[count];
+        for (var i = 0; i < count; i++)
+        {
+            var evt = events[i];
+            eids[i] = (string)DapperAotInitializer.ToSqliteParameter(evt.EventId);
+            bins[i] = evt.EventId.ToByteArray();
+            names[i] = evt.EventName;
+            scvs[i] = evt.SchemaVersion;
+            cts[i] = evt.ContentType;
+            // 零拷贝口径同多行 VALUES：PayloadArray/MetadataArray 构造期数组只读直传
+            pls[i] = evt.PayloadArray;
+            mds[i] = evt.MetadataArray;
+            aids[i] = evt.Audit.ActorId;
+            rsns[i] = evt.Audit.Reason;
+            cids[i] = evt.Audit.CorrelationId?.ToString(null, System.Globalization.CultureInfo.InvariantCulture);
+            caus[i] = evt.Audit.CausationId?.ToString(null, System.Globalization.CultureInfo.InvariantCulture);
+            tps[i] = evt.Audit.TraceParent;
+            tss[i] = evt.Audit.TraceState;
+        }
+
+        // DbType.Object 是 PG 数组参数的必要提示（同 T2-04 批量谓词路径）
+        dp.Add("eids", eids, DbType.Object);
+        dp.Add("bins", bins, DbType.Object);
+        dp.Add("names", names, DbType.Object);
+        dp.Add("scvs", scvs, DbType.Object);
+        dp.Add("cts", cts, DbType.Object);
+        dp.Add("pls", pls, DbType.Object);
+        dp.Add("mds", mds, DbType.Object);
+        dp.Add("aids", aids, DbType.Object);
+        dp.Add("rsns", rsns, DbType.Object);
+        dp.Add("cids", cids, DbType.Object);
+        dp.Add("caus", caus, DbType.Object);
+        dp.Add("tps", tps, DbType.Object);
+        dp.Add("tss", tss, DbType.Object);
+
+        const string sql = """
+            INSERT INTO events (event_id, event_id_bin, event_name, stream_name, stream_version, schema_version, content_type, payload, metadata, recorded_at, actor_id, reason, correlation_id, causation_id, trace_parent, trace_state)
+            SELECT e, b, n, @StreamName, @FirstVersion + (ord - 1), s, c, p, m, @RecordedAt, a, r, ci, ca, tp, ts
+            FROM unnest(@eids::text[], @bins::bytea[], @names::text[], @scvs::int[], @cts::text[], @pls::bytea[], @mds::bytea[], @aids::text[], @rsns::text[], @cids::text[], @caus::text[], @tps::text[], @tss::text[])
+                WITH ORDINALITY AS t(e, b, n, s, c, p, m, a, r, ci, ca, tp, ts, ord)
+            RETURNING global_position
+            """;
+        return (sql, dp);
+    }
 
     /// <summary>
     /// B2：多行 VALUES INSERT 构造（PG RETURNING 与 MySQL 范围回查两形态共用单一来源）——
