@@ -204,7 +204,18 @@ public static class DetachedStreamEndpoints
             return;
         }
 
-        if (!run.TryBeginAttach(context.GetLastEventId(), out var startIndex, out var gap, out var generation))
+        // T2-12：超长 Last-Event-ID 直接拒绝——续跑位置只需缓冲索引数字，超长值不是
+        // 合法续跑位置。启动路径在此已创建 run，拒绝时先行移除，避免留下无人附着的 run。
+        var lastEventId = context.GetLastEventId();
+        if (lastEventId is { Length: > 0 } && lastEventId.Length > options.MaxLastEventIdLength)
+        {
+            registry.TryRemoveAndDispose(runId);
+            await WriteProblemAsync(context, StatusCodes.Status400BadRequest,
+                "Last-Event-ID header exceeds the configured length limit.").ConfigureAwait(false);
+            return;
+        }
+
+        if (!run.TryBeginAttach(lastEventId, out var startIndex, out var gap, out var generation))
         {
             registry.TryRemoveAndDispose(runId);
             await WriteProblemAsync(context, StatusCodes.Status409Conflict,
@@ -261,7 +272,16 @@ public static class DetachedStreamEndpoints
                 return;
             }
 
-            if (!run.TryBeginAttach(context.GetLastEventId(), out var startIndex, out var gap, out var generation))
+            // T2-12：超长 Last-Event-ID 直接拒绝（附着路径不创建 run，无需清理）。
+            var lastEventId = context.GetLastEventId();
+            if (lastEventId is { Length: > 0 } && lastEventId.Length > options.MaxLastEventIdLength)
+            {
+                await WriteProblemAsync(context, StatusCodes.Status400BadRequest,
+                    "Last-Event-ID header exceeds the configured length limit.").ConfigureAwait(false);
+                return;
+            }
+
+            if (!run.TryBeginAttach(lastEventId, out var startIndex, out var gap, out var generation))
             {
                 await WriteProblemAsync(context, StatusCodes.Status409Conflict,
                     "Another client is already attached to this stream run.").ConfigureAwait(false);

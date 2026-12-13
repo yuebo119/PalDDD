@@ -66,6 +66,13 @@ public sealed class DetachedStreamOptions
     public bool RejectNewAttach { get; set; }
 
     /// <summary>
+    /// 附着请求 <c>Last-Event-ID</c> 头的最大字符数（T2-12）。默认 256。
+    /// 超长头直接拒绝（400）——续跑位置只需索引数字，超长值不是合法续跑位置；
+    /// Kestrel 的头部总量上限之外，这是针对单个头的业务上限。
+    /// </summary>
+    public int MaxLastEventIdLength { get; set; } = 256;
+
+    /// <summary>
     /// 从请求提取 run 所有者标识（如用户 ID 或租户 ID）；null 表示不启用所有权校验。
     /// </summary>
     /// <remarks>
@@ -81,6 +88,7 @@ public sealed class DetachedStreamOptions
         ArgumentOutOfRangeException.ThrowIfLessThan(MaxBufferedItems, 1);
         ArgumentOutOfRangeException.ThrowIfLessThan(MaxItems, 1);
         ArgumentOutOfRangeException.ThrowIfLessThan(MaxConcurrentRuns, 1);
+        ArgumentOutOfRangeException.ThrowIfLessThan(MaxLastEventIdLength, 1);
         if (MaxConcurrentRunsPerOwner is { } perOwnerLimit)
             ArgumentOutOfRangeException.ThrowIfLessThan(perOwnerLimit, 1);
         ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(DetachGrace, TimeSpan.Zero);

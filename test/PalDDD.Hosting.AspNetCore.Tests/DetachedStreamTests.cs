@@ -364,6 +364,32 @@ public sealed partial class DetachedStreamTests
 
     // ─── 夹具 ───
 
+    /// <summary>
+    /// T2-12：超过 MaxLastEventIdLength 的 Last-Event-ID 以 400 拒绝。
+    /// 续跑位置只需缓冲索引数字，超长值不是合法续跑位置。
+    /// </summary>
+    [Test]
+    public async Task Reattach_TooLongLastEventId_Returns400()
+    {
+        await using var host = await DetachedHost.StartAsync(run => run
+            .WithHandler(new SequencedHandler(2))
+            .WithOptions(o =>
+            {
+                o.DetachGrace = TimeSpan.FromSeconds(30);
+                o.MaxLastEventIdLength = 8;
+            }));
+
+        using var start = await host.Client.GetAsync(
+            new Uri($"{host.BaseAddress}/detached"), HttpCompletionOption.ResponseHeadersRead);
+        var runId = start.Headers.GetValues("X-Run-Id").First();
+        _ = await ReadSseAsync(start, stopAfter: 1); // 读到首帧后释放，模拟断线
+
+        using var attach = await SendReattachAsync(host, runId, new string('9', 9));
+
+        await Assert.That(attach.StatusCode).IsEqualTo(System.Net.HttpStatusCode.BadRequest)
+            .Because("超过 MaxLastEventIdLength 的续跑位置必须以 400 拒绝");
+    }
+
     /// <summary>带所有者头的请求（所有权用例：启动/附着/取消三形态共用）。</summary>
     private static async Task<HttpResponseMessage> SendOwnedAsync(
         DetachedHost host, HttpMethod method, string path, string owner)

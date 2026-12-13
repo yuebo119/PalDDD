@@ -44,25 +44,34 @@ public static class PalActivitySource
 
     /// <summary>创建命令分派 Activity</summary>
     /// <remarks>ITM-627：当前无内部发射点（`Dispatcher.SendAsync` 未接线），保留供外部集成；
-    /// 需命令分发 span 的宿主可自行调用本方法。若后续在框架内接线，请同步 README/architecture 口径。</remarks>
+    /// 需命令分发 span 的宿主可自行调用本方法。若后续在框架内接线，请同步 README/architecture 口径。
+    /// T2-12：无监听器时短路——通用 <c>Start</c> 的 params 元组数组在实参构造期分配，
+    /// 三元运算符的真分支才求值，短路后无监听器零分配。</remarks>
     public static Activity? StartCommandDispatch(string commandName, string handlerName)
-        => Start("Command Dispatch",
-            ("pal.command", commandName),
-            ("pal.handler", handlerName));
+        => Source.HasListeners()
+            ? Start("Command Dispatch",
+                ("pal.command", commandName),
+                ("pal.handler", handlerName))
+            : null;
 
-    /// <summary>创建事件派发 Activity</summary>
+    /// <summary>创建事件派发 Activity（T2-12：无监听器短路，同 <see cref="StartCommandDispatch"/>）。</summary>
     public static Activity? StartEventDispatch(string eventName)
-        => Start("Event Dispatch",
-            ("pal.event", eventName));
+        => Source.HasListeners()
+            ? Start("Event Dispatch",
+                ("pal.event", eventName))
+            : null;
 
     /// <summary>创建 Saga 转换 Activity</summary>
     /// <remarks>ITM-627：当前无内部发射点（`SagaProcessor` 未接线），保留供外部集成；
-    /// 需 Saga 转换 span 的宿主可自行调用本方法。若后续在框架内接线，请同步 README/architecture 口径。</remarks>
+    /// 需 Saga 转换 span 的宿主可自行调用本方法。若后续在框架内接线，请同步 README/architecture 口径。
+    /// T2-12：无监听器短路，同 <see cref="StartCommandDispatch"/>。</remarks>
     public static Activity? StartSagaTransition(string sagaType, string fromState, string toState)
-        => Start("Saga Transition",
-            ("pal.saga", sagaType),
-            ("pal.saga.from", fromState),
-            ("pal.saga.to", toState));
+        => Source.HasListeners()
+            ? Start("Saga Transition",
+                ("pal.saga", sagaType),
+                ("pal.saga.from", fromState),
+                ("pal.saga.to", toState))
+            : null;
 
     /// <summary>创建发件箱处理 Activity</summary>
     /// <remarks>R1（P1-4，2026-10-14 性能实施轮）：int tag 的装箱发生在实参元组构造（先于
@@ -77,30 +86,38 @@ public static class PalActivitySource
     /// <remarks>P3-SRC-605（R45）：messageId 参数自 ITM-229 移除高基数 tag 后不再产生任何
     /// 遥测输出——保留仅为源兼容；后续破坏性版本将收参。</remarks>
     public static Activity? StartInboxProcess(string consumerName, string messageId)
-        => Start("Inbox Process",
-            ("pal.inbox.consumer", consumerName));
+        => Source.HasListeners()
+            ? Start("Inbox Process",
+                ("pal.inbox.consumer", consumerName))
+            : null;
     // ITM-229：移除 pal.inbox.message_id——高基数（每消息唯一）且可能含业务 ID
 
     /// <summary>创建幂等执行 Activity</summary>
     /// <remarks>P3-SRC-605（R45）：key 参数自 ITM-229 移除高基数 tag 后不再产生任何
-    /// 遥测输出——保留仅为源兼容；后续破坏性版本将收参。</remarks>
+    /// 遥测输出——保留仅为源兼容；后续破坏性版本将收参。T2-12：无监听器短路。</remarks>
     public static Activity? StartIdempotencyExecute(string operationName, string key)
-        => Start("Idempotency Execute",
-            ("pal.idempotency.operation", operationName));
+        => Source.HasListeners()
+            ? Start("Idempotency Execute",
+                ("pal.idempotency.operation", operationName))
+            : null;
     // ITM-229：移除 pal.idempotency.key——高基数且可能含敏感业务标识
 
-    /// <summary>创建投影重建 Activity</summary>
+    /// <summary>创建投影重建 Activity（T2-12：无监听器短路）。</summary>
     public static Activity? StartProjectionRebuild(string projectionName, string sourceName)
-        => Start("Projection Rebuild",
-            ("pal.projection.name", projectionName),
-            ("pal.projection.source", sourceName));
+        => Source.HasListeners()
+            ? Start("Projection Rebuild",
+                ("pal.projection.name", projectionName),
+                ("pal.projection.source", sourceName))
+            : null;
 
-    /// <summary>创建事件回放读取 Activity</summary>
+    /// <summary>创建事件回放读取 Activity（T2-12：无监听器短路）。</summary>
     public static Activity? StartEventReplayRead(string sourceName, string eventName, string messageType)
-        => Start("Event Replay Read",
-            ("pal.replay.source", sourceName),
-            ("pal.replay.event", eventName),
-            ("pal.replay.message_type", messageType));
+        => Source.HasListeners()
+            ? Start("Event Replay Read",
+                ("pal.replay.source", sourceName),
+                ("pal.replay.event", eventName),
+                ("pal.replay.message_type", messageType))
+            : null;
 
     /// <summary>创建事件日志追加 Activity</summary>
     /// <remarks>v25 P3 指标族（D5）：streamName 参数自移除高基数 tag 后不再产生任何
@@ -138,9 +155,11 @@ public static class PalActivitySource
     /// 不含请求 ID / prompt 等业务数据。</para>
     /// </remarks>
     public static Activity? StartStreamQuery(string queryType, string itemType)
-        => Start("Stream Query",
-            ("pal.stream.query", queryType),
-            ("pal.stream.item", itemType));
+        => Source.HasListeners()
+            ? Start("Stream Query",
+                ("pal.stream.query", queryType),
+                ("pal.stream.item", itemType))
+            : null;
 
     /// <summary>
     /// broker 发布跳（ADR-039 / 审计 A5）：覆盖「消息发出」这一段——traceparent 头虽已传播，

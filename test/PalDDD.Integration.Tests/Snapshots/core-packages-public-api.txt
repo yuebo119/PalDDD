@@ -930,6 +930,7 @@ class PalDDD.Hosting.AspNetCore.DetachedStreamOptions
   property System.Int32 MaxConcurrentRuns
   property System.Nullable<System.Int32> MaxConcurrentRunsPerOwner
   property System.Int32 MaxItems
+  property System.Int32 MaxLastEventIdLength
   property System.TimeSpan MaxRunDuration
   property System.Boolean RejectNewAttach
   property System.TimeSpan RetentionAfterCompletion
