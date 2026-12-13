@@ -1,8 +1,8 @@
 // ─────────────────────────────────────────────────────────────
 // 📦 MemoryPackMessageSerializer — MemoryPack 二进制序列化器
 // ─────────────────────────────────────────────────────────────
-// AOT 限制：非泛型 Serialize(object) 路径依赖运行时 Type 查找 Formatter，
-//           NativeAOT 下需 [MemoryPackable] 源生成器支持；泛型 API 才是 AOT 友好路径。
+// AOT 路径：泛型 API 与 T3-05 注册的编译期委托均走源码生成 Formatter；
+// 非泛型入口只接受已注册编解码委托的描述符，未注册时显式失败。
 // 与 JsonMessageSerializer 并行，通过 DI 切换。
 // ─────────────────────────────────────────────────────────────
 
@@ -14,7 +14,7 @@ namespace PalDDD.Serialization.MemoryPack;
 /// <summary>
 /// MemoryPack 二进制消息序列化器。<br/>
 /// 泛型路径无反射、配合 <c>[MemoryPackable]</c> 源生成器可 AOT 工作，比 JSON 快 3-5x、payload 小 2-4x；
-/// 非泛型 <c>object</c> 重载走运行时类型查找，<b>非</b> AOT 安全。<br/>
+/// 非泛型 <c>object</c> 重载经注册表编译期委托服务，不做运行时类型查找。<br/>
 /// 通过 <c>AddPalMemoryPackSerialization()</c> 注册，替换默认 JSON 序列化器。
 /// </summary>
 /// <remarks>
@@ -24,9 +24,9 @@ namespace PalDDD.Serialization.MemoryPack;
 /// 零反射"与非泛型路径的反射事实及包级设置矛盾，已收窄。
 /// 📐 与 JsonMessageSerializer 互斥注册（均为 IMessageSerializer Singleton）。
 /// 💡 泛型路径使用 <c>MemoryPackSerializer.Serialize&lt;T&gt;()</c>，编译时类型安全。
-/// 💡 非泛型路径使用 <c>MemoryPackSerializer.Serialize(message.GetType(), message)</c>——
-/// 按运行时类型直接序列化；未标 <c>[MemoryPackable]</c> 的派生类型会失败，无 descriptor
-/// 类型回退（2026-10-21 勘正：原文「+ descriptor 回退」不存在）。
+/// 💡 非泛型路径使用注册时捕获的泛型委托；没有对应委托时显式失败，
+/// 不回退到运行时 Type 查找（2026-10-21 勘正：旧运行时路径无 descriptor 回退；
+/// T3-05 后该路径已整体改为注册表委托）。
 /// <para>
 /// 📐 <b>契约（八轮评审 P2 修复）</b>：传入非 null <see cref="MessageDescriptor"/> 时，
 /// 其 <c>ContentType</c> 必须为 <see cref="ContentTypes.MemoryPack"/>，否则抛
@@ -34,11 +34,23 @@ namespace PalDDD.Serialization.MemoryPack;
 /// 消费方按错误格式解析 payload，入口显式校验将失败提前到序列化时刻。
 /// 注册 descriptor 时需显式传 <c>contentType: ContentTypes.MemoryPack</c>。
 /// </para>
+/// <para>
+/// T3-05（2026-12-14）：非泛型入口改由 <see cref="IMemoryPackMessageCodecRegistry"/>
+/// 的编译期泛型委托服务；未注册描述符显式失败，不回退到运行时 Type 路径。
+/// </para>
 /// </remarks>
 public sealed class MemoryPackMessageSerializer : IMessageSerializer
 {
+    private readonly IMemoryPackMessageCodecRegistry? _codecs;
+
     public MemoryPackMessageSerializer()
     {
+    }
+
+    public MemoryPackMessageSerializer(IMemoryPackMessageCodecRegistry codecs)
+    {
+        ArgumentNullException.ThrowIfNull(codecs);
+        _codecs = codecs;
     }
 
     /// <inheritdoc />
@@ -66,75 +78,49 @@ public sealed class MemoryPackMessageSerializer : IMessageSerializer
 
     /// <inheritdoc />
     /// <remarks>
-    /// ITM-167 声明（非泛型路径）：本重载以 <c>MemoryPackSerializer.Serialize(runtimeType, message)</c>
-    /// 运行时类型查找 Formatter——非 AOT 友好路径。在裁剪/NAOT 发布下，运行时类型若未在
-    /// 源码生成器静态注册（[MemoryPackable]），序列化会抛 <see cref="InvalidOperationException"/>
-    /// 或 MissingFormatterException（安全失败，不静默降级）。AOT 场景必须走泛型
-    /// <see cref="Serialize{TMessage}"/> 路径（编译时类型安全）。错误消息见下方运行时类型提示。
+    /// T3-05：非泛型路径经注册表编译期委托；未注册描述符显式失败，
+    /// 不回退到运行时 Type 查找（AOT 裁剪下该回退无法提供 Formatter 保留）。
     /// </remarks>
     public ReadOnlyMemory<byte> Serialize(object message, MessageDescriptor descriptor)
     {
         ArgumentNullException.ThrowIfNull(message);
         ArgumentNullException.ThrowIfNull(descriptor);
-        // P3 修复（八轮评审）：ContentType 断链入口校验（详见类 remarks 契约说明）
         ValidateDescriptorContentType(descriptor);
-
-        // 使用运行时类型序列化——MemoryPack 的多态序列化依赖运行时类型的 Formatter
-        var runtimeType = message.GetType();
-        var bytes = MemoryPackSerializer.Serialize(runtimeType, message);
-        // P3 修复（八轮评审）：错误消息改报实际尝试的运行时类型（原报 descriptor.ClrType，
-        // 多态场景下与真实序列化类型不一致，误导排查）
-        return bytes ?? throw new InvalidOperationException(
-            $"MemoryPack serialization failed for runtime type '{runtimeType.FullName}' " +
-            $"(descriptor CLR type '{descriptor.ClrType.FullName}'). " +
-            "Ensure the type is registered with [MemoryPackable] and a MemoryPack generator.");
+        var codecs = RequireCodecs(descriptor);
+        return codecs.Serialize(message);
     }
 
     /// <inheritdoc />
-    /// <remarks>
-    /// 直写重载（2026-11-23 兑现 ADR-029 延后段）：<c>Serialize&lt;TBufferWriter&gt;(Type, in TBufferWriter,
-    /// object, options)</c> 在 MemoryPack 1.22.0 中<b>存在</b>（反射枚举实证，见本轮探针记录），
-    /// 原注释「仅有泛型形态、无 (writer, Type, object) 重载」基于 1.21.4 的误判，已勘正。
-    /// 实测（10,000 次，47 B 载荷）：复用 <see cref="System.Buffers.ArrayBufferWriter{T}"/> 直写
-    /// <b>0.0 B/op</b>，内存重载 72.0 B/op；两者产出逐字节一致。AOT 语义不变：仍依赖类型在
-    /// 源码生成器静态注册的 Formatter，未注册时安全失败（不静默降级）。
-    /// </remarks>
+    /// <remarks>T3-05：经注册表泛型委托直写。历史：1.22.0 的 (Type, writer, object)
+    /// 重载基于 1.21.4 的误判，已勘正；本路径现用泛型 (TMessage, writer) 重载。</remarks>
     public void Serialize(object message, MessageDescriptor descriptor, System.Buffers.IBufferWriter<byte> destination)
     {
         ArgumentNullException.ThrowIfNull(message);
         ArgumentNullException.ThrowIfNull(descriptor);
         ArgumentNullException.ThrowIfNull(destination);
         ValidateDescriptorContentType(descriptor);
-
-        var runtimeType = message.GetType();
-        var writer = destination;
-        try
-        {
-            MemoryPackSerializer.Serialize<System.Buffers.IBufferWriter<byte>>(runtimeType, in writer, message, null);
-        }
-        catch (MemoryPackSerializationException ex)
-        {
-            throw new InvalidOperationException(
-                $"MemoryPack serialization failed for runtime type '{runtimeType.FullName}' " +
-                $"(descriptor CLR type '{descriptor.ClrType.FullName}'). " +
-                "Ensure the type is registered with [MemoryPackable] and a MemoryPack generator.", ex);
-        }
+        RequireCodecs(descriptor).SerializeToWriter(message, destination);
     }
 
     /// <inheritdoc />
-    /// <remarks>
-    /// ITM-167 声明（非泛型路径）：本重载以 <c>MemoryPackSerializer.Deserialize(descriptor.ClrType, payload)</c>
-    /// 运行时类型查找 Formatter——同 <see cref="Serialize(object, MessageDescriptor)"/> 的
-    /// 裁剪/NAOT 降级声明：运行时类型未静态注册时安全失败（抛异常），AOT 场景走泛型
-    /// <see cref="Deserialize{TMessage}"/> 路径。
-    /// </remarks>
     public object? Deserialize(ReadOnlySpan<byte> payload, MessageDescriptor descriptor)
     {
         ArgumentNullException.ThrowIfNull(descriptor);
-        // P3 修复（八轮评审）：ContentType 断链入口校验
         ValidateDescriptorContentType(descriptor);
+        return RequireCodecs(descriptor).DeserializeNonGeneric(payload);
+    }
 
-        return MemoryPackSerializer.Deserialize(descriptor.ClrType, payload);
+    private MemoryPackMessageCodecs RequireCodecs(MessageDescriptor descriptor)
+    {
+        if (_codecs is null || !_codecs.TryGet(descriptor, out var codecs))
+        {
+            throw new InvalidOperationException(
+                $"MemoryPack codecs for descriptor '{descriptor.Name}' v{descriptor.SchemaVersion} " +
+                "are not registered. Register the message with AddMemoryPack<TMessage>() " +
+                "through AddPalMemoryPackSerialization so a compiled generic delegate is captured.");
+        }
+
+        return codecs;
     }
 
     /// <inheritdoc />

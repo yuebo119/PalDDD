@@ -1751,8 +1751,31 @@ static class PalDDD.Serialization.Evolution.ServiceCollectionExtensions
   method Microsoft.Extensions.DependencyInjection.IServiceCollection AddPalMessageContractVerification(Microsoft.Extensions.DependencyInjection.IServiceCollection services, System.Action<PalDDD.Serialization.Evolution.MessageContractVerificationBuilder> configure)
 
 # PalDDD.Serialization.MemoryPack
+interface PalDDD.Serialization.MemoryPack.IMemoryPackMessageCodecRegistry
+  method System.Boolean TryGet(PalDDD.Serialization.MessageDescriptor descriptor, PalDDD.Serialization.MemoryPack.MemoryPackMessageCodecs& codecs)
+class PalDDD.Serialization.MemoryPack.MemoryPackMessageCodecRegistryBuilder
+  ctor()
+  method PalDDD.Serialization.MemoryPack.MemoryPackMessageCodecRegistryBuilder Add(PalDDD.Serialization.MessageDescriptor descriptor, PalDDD.Serialization.MemoryPack.MemoryPackMessageCodecs codecs)
+  method PalDDD.Serialization.MemoryPack.IMemoryPackMessageCodecRegistry Build()
+static class PalDDD.Serialization.MemoryPack.MemoryPackMessageCodecRegistryBuilderExtensions
+  method PalDDD.Serialization.MemoryPack.MemoryPackMessageCodecRegistryBuilder AddMemoryPack(PalDDD.Serialization.MemoryPack.MemoryPackMessageCodecRegistryBuilder builder, PalDDD.Serialization.MessageDescriptor descriptor)
+class PalDDD.Serialization.MemoryPack.MemoryPackMessageCodecs
+  ctor(System.Func<System.Object, System.ReadOnlyMemory<System.Byte>> Serialize, System.Action<System.Object, System.Buffers.IBufferWriter<System.Byte>> SerializeToWriter, System.Func<System.ReadOnlySpan<System.Byte>, System.Object> DeserializeGeneric, System.Func<System.ReadOnlySpan<System.Byte>, System.Object> DeserializeNonGeneric)
+  property System.Func<System.ReadOnlySpan<System.Byte>, System.Object> DeserializeGeneric [init]
+  property System.Func<System.ReadOnlySpan<System.Byte>, System.Object> DeserializeNonGeneric [init]
+  property System.Func<System.Object, System.ReadOnlyMemory<System.Byte>> Serialize [init]
+  property System.Action<System.Object, System.Buffers.IBufferWriter<System.Byte>> SerializeToWriter [init]
+  method PalDDD.Serialization.MemoryPack.MemoryPackMessageCodecs <Clone>$()
+  method System.Void Deconstruct(System.Func`2[[System.Object, System.Private.CoreLib, Version=11.0.0.0, Culture=neutral, PublicKeyToken=7cec85d7bea7798e],[System.ReadOnlyMemory`1[[System.Byte, System.Private.CoreLib, Version=11.0.0.0, Culture=neutral, PublicKeyToken=7cec85d7bea7798e]], System.Private.CoreLib, Version=11.0.0.0, Culture=neutral, PublicKeyToken=7cec85d7bea7798e]]& Serialize, System.Action`2[[System.Object, System.Private.CoreLib, Version=11.0.0.0, Culture=neutral, PublicKeyToken=7cec85d7bea7798e],[System.Buffers.IBufferWriter`1[[System.Byte, System.Private.CoreLib, Version=11.0.0.0, Culture=neutral, PublicKeyToken=7cec85d7bea7798e]], System.Memory, Version=11.0.0.0, Culture=neutral, PublicKeyToken=cc7b13ffcd2ddd51]]& SerializeToWriter, System.Func`2[[System.ReadOnlySpan`1[[System.Byte, System.Private.CoreLib, Version=11.0.0.0, Culture=neutral, PublicKeyToken=7cec85d7bea7798e]], System.Private.CoreLib, Version=11.0.0.0, Culture=neutral, PublicKeyToken=7cec85d7bea7798e],[System.Object, System.Private.CoreLib, Version=11.0.0.0, Culture=neutral, PublicKeyToken=7cec85d7bea7798e]]& DeserializeGeneric, System.Func`2[[System.ReadOnlySpan`1[[System.Byte, System.Private.CoreLib, Version=11.0.0.0, Culture=neutral, PublicKeyToken=7cec85d7bea7798e]], System.Private.CoreLib, Version=11.0.0.0, Culture=neutral, PublicKeyToken=7cec85d7bea7798e],[System.Object, System.Private.CoreLib, Version=11.0.0.0, Culture=neutral, PublicKeyToken=7cec85d7bea7798e]]& DeserializeNonGeneric)
+  method System.Boolean Equals(PalDDD.Serialization.MemoryPack.MemoryPackMessageCodecs other)
+  method System.Boolean Equals(System.Object obj)
+  method System.Int32 GetHashCode()
+  method System.String ToString()
+static class PalDDD.Serialization.MemoryPack.MemoryPackMessageCodecsFactory
+  method PalDDD.Serialization.MemoryPack.MemoryPackMessageCodecs Create()
 class PalDDD.Serialization.MemoryPack.MemoryPackMessageSerializer
   ctor()
+  ctor(PalDDD.Serialization.MemoryPack.IMemoryPackMessageCodecRegistry codecs)
   property System.String ContentType
   method System.Object Deserialize(System.ReadOnlySpan<System.Byte> payload, PalDDD.Serialization.MessageDescriptor descriptor)
   method TMessage Deserialize(System.ReadOnlySpan<System.Byte> payload, PalDDD.Serialization.MessageDescriptor descriptor)
@@ -1761,7 +1784,7 @@ class PalDDD.Serialization.MemoryPack.MemoryPackMessageSerializer
   method System.ReadOnlyMemory<System.Byte> Serialize(TMessage message, PalDDD.Serialization.MessageDescriptor descriptor)
   method System.Byte[] SerializeToArray(System.Object message, PalDDD.Serialization.MessageDescriptor descriptor)
 static class PalDDD.Serialization.MemoryPack.ServiceCollectionExtensions
-  method Microsoft.Extensions.DependencyInjection.IServiceCollection AddPalMemoryPackSerialization(Microsoft.Extensions.DependencyInjection.IServiceCollection services, System.Action<PalDDD.Serialization.MessageCatalogBuilder> configureCatalog)
+  method Microsoft.Extensions.DependencyInjection.IServiceCollection AddPalMemoryPackSerialization(Microsoft.Extensions.DependencyInjection.IServiceCollection services, System.Action<PalDDD.Serialization.MessageCatalogBuilder> configureCatalog, System.Action<PalDDD.Serialization.MemoryPack.MemoryPackMessageCodecRegistryBuilder> configureCodecs)
 
 # PalDDD.Transactions
 class PalDDD.Transactions.ChildSagaStep<TChildState, TInput, TOutput>

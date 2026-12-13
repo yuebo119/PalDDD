@@ -19,9 +19,11 @@ public static class ServiceCollectionExtensions
     /// <c>AddPalJsonSerialization()</c>/本扩展覆盖；自定义 catalog 必须在框架扩展【之后】注册。
     /// </summary>
     /// <param name="configureCatalog">消息目录配置回调</param>
+    /// <param name="configureCodecs">MemoryPack 编解码委托注册回调；非泛型入口必须经此注册。</param>
     public static IServiceCollection AddPalMemoryPackSerialization(
         this IServiceCollection services,
-        Action<MessageCatalogBuilder>? configureCatalog = null)
+        Action<MessageCatalogBuilder>? configureCatalog = null,
+        Action<MemoryPackMessageCodecRegistryBuilder>? configureCodecs = null)
     {
         ArgumentNullException.ThrowIfNull(services);
 
@@ -36,9 +38,16 @@ public static class ServiceCollectionExtensions
             configureCatalog?.Invoke(builder);
             return builder.Build();
         });
+
+        var codecBuilder = new MemoryPackMessageCodecRegistryBuilder();
+        configureCodecs?.Invoke(codecBuilder);
+        var codecRegistry = codecBuilder.Build();
+        services.AddSingleton<IMemoryPackMessageCodecRegistry>(codecRegistry);
+
         // P1-2 修复：注释承诺"替换默认"，TryAdd 只在缺失时添加——先 Json 后 MemoryPack
         // 时静默不生效。改为 AddSingleton（后注册覆盖，兑现文档语义）。
-        services.AddSingleton<IMessageSerializer, MemoryPackMessageSerializer>();
+        services.AddSingleton<IMessageSerializer>(sp =>
+            new MemoryPackMessageSerializer(sp.GetRequiredService<IMemoryPackMessageCodecRegistry>()));
         return services;
     }
 }

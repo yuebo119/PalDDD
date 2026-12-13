@@ -45,6 +45,7 @@
 - **新增 `IChildSagaRuntime`**：`ChildSagaStep` 的编译期特化执行与解析契约公开化，公共 API 快照新增该接口与 `ChildSagaStep` 相关重载；非泛型子 Saga 路由不再依赖反射。〔内部〕
 - **ChildSagaStep 解析委托接管**：子 Saga 状态解析改由 `ChildSagaStep` 持有的强类型委托完成，移除 `Saga` 侧的 `MakeGenericMethod` 反射路径（零反射约束对齐）。〔内部〕
 
+- **MemoryPack 非泛型路径改用编译期委托注册表**：`MemoryPackMessageCodecRegistry` 在目录注册时捕获 `Serialize<T>` / `Deserialize<T>` 泛型委托（公开 `MemoryPackMessageCodecs` 记录），非泛型入口不再走运行时 Type→Formatter 查找；未注册的描述符在任何序列化入口显式失败（`InvalidOperationException`），不静默回退到运行时类型路径。公共 API 快照同提交新增该记录类型与相关重载。
 - **Saga 事件路径租约执行（ADR-041）**：新增 `ISagaSingleLeaseStore<TState>` 能力接口与 `Saga<TState>.ExecuteLeasedAsync`——事件驱动路径按 sagaId 定向获取「执行所有权」（租约 + 版本 fencing）：租约不可用抛 `SagaLeaseUnavailableException`（可重试，零步骤执行），保存时版本落后抛 `SagaFenceLostException`（不可重试，需重新加载）。`ProcessEventAsync` 保留并标注「调用方保证串行」。本轮落地四栈（InMemory / Dapper / PalORM / EF Core，含 7 项锁定测试），未实现能力的自定义存储显式抛 `NotSupportedException`，不静默降级为无租约执行。〔内部〕
 
 - **PalORM 投影续租走独立会话**：`PalOrmProjectionCheckpointStore` 及其三方言子类新增可选构造参数 `IDataSessionFactory<TProvider>`——续租在独立会话上执行，与 handler 的业务写不共享连接/环境事务（修前并发命令冲突使续租失败、租约到期被抢）。三方言 `AddPalOrm*` 在启用会话池（`useSessionPool: true`）时自动注入工厂；未启用时回落共享会话的旧行为。一参构造保留（二进制兼容）。〔内部〕

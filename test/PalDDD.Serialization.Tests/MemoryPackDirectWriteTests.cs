@@ -23,10 +23,17 @@ public sealed class MemoryPackDirectWriteTests
             TestJsonContext.Default.MemoryPackTestMessage, 1,
             contentType: ContentTypes.MemoryPack);
 
+    private static MemoryPackMessageSerializer CreateSerializer()
+    {
+        var builder = new MemoryPackMessageCodecRegistryBuilder();
+        builder.AddMemoryPack<MemoryPackTestMessage>(Descriptor());
+        return new MemoryPackMessageSerializer(builder.Build());
+    }
+
     [Test]
     public async Task DirectWrite_ProducesSameBytesAsMemoryOverload()
     {
-        var serializer = new MemoryPackMessageSerializer();
+        var serializer = CreateSerializer();
         var descriptor = Descriptor();
         var message = new MemoryPackTestMessage("order-7788", 42, 19.99m);
 
@@ -41,7 +48,7 @@ public sealed class MemoryPackDirectWriteTests
     [Test]
     public async Task DirectWrite_ReusedBuffer_AllocatesNothing()
     {
-        var serializer = new MemoryPackMessageSerializer();
+        var serializer = CreateSerializer();
         var descriptor = Descriptor();
         var message = new MemoryPackTestMessage("order-7788", 42, 19.99m);
         var buffer = new ArrayBufferWriter<byte>(256);
@@ -67,7 +74,7 @@ public sealed class MemoryPackDirectWriteTests
     [Test]
     public async Task DirectWrite_MismatchedContentType_Throws()
     {
-        var serializer = new MemoryPackMessageSerializer();
+        var serializer = CreateSerializer();
         var descriptor = new MessageDescriptor("test.directwrite.json", typeof(MemoryPackTestMessage),
             TestJsonContext.Default.MemoryPackTestMessage, 1);
         var message = new MemoryPackTestMessage("x", 1, 1m);

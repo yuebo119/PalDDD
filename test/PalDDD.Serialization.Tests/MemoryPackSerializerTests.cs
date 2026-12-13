@@ -23,9 +23,29 @@ public sealed partial record MemoryPackV2Message(string Name, int Version);
 public sealed class MemoryPackSerializerTests
 {
     private static MemoryPackMessageSerializer CreateSerializer()
+        => CreateSerializerWithCodecs(builder =>
+        {
+            builder.AddMemoryPack<MemoryPackTestMessage>(TestMessageDescriptor());
+            builder.AddMemoryPack<MemoryPackValueMessage>(ValueMessageDescriptor());
+        });
+
+    private static MemoryPackMessageSerializer CreateSerializerWithCodecs(
+        Action<MemoryPackMessageCodecRegistryBuilder> configure)
     {
-        return new MemoryPackMessageSerializer();
+        var builder = new MemoryPackMessageCodecRegistryBuilder();
+        configure(builder);
+        return new MemoryPackMessageSerializer(builder.Build());
     }
+
+    private static MessageDescriptor TestMessageDescriptor()
+        => new("test.msg.v1", typeof(MemoryPackTestMessage),
+            TestJsonContext.Default.MemoryPackTestMessage, 1,
+            contentType: ContentTypes.MemoryPack);
+
+    private static MessageDescriptor ValueMessageDescriptor()
+        => new("test.value.v1", typeof(MemoryPackValueMessage),
+            TestJsonContext.Default.MemoryPackValueMessage, 1,
+            contentType: ContentTypes.MemoryPack);
 
     // ═══════════════════════════════════════════════════════════════
     // 基本序列化/反序列化
@@ -155,6 +175,21 @@ public sealed class MemoryPackSerializerTests
 
         await Assert.That(() =>
             serializer.Serialize((object)new MemoryPackTestMessage("", 0, 0), null!)).Throws<ArgumentNullException>();
+    }
+
+    [Test]
+    public async Task NonGenericUnregisteredDescriptor_ThrowsInvalidOperationException()
+    {
+        var serializer = new MemoryPackMessageSerializer();
+        var descriptor = new MessageDescriptor("test.unregistered.v1", typeof(MemoryPackTestMessage),
+            TestJsonContext.Default.MemoryPackTestMessage, 1,
+            contentType: ContentTypes.MemoryPack);
+
+        await Assert.That(() => serializer.Serialize(
+                (object)new MemoryPackTestMessage("x", 1, 1m), descriptor))
+            .Throws<InvalidOperationException>();
+        await Assert.That(() => serializer.Deserialize(new byte[] { 1, 2, 3 }, descriptor))
+            .Throws<InvalidOperationException>();
     }
 
     [Test]
