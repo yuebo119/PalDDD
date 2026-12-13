@@ -63,3 +63,19 @@ public interface IRetentionStore
         int batchSize,
         CancellationToken ct = default);
 }
+
+/// <summary>
+/// 能力声明：清理存储支持三个表的删除操作并发执行（T2-12）。
+/// </summary>
+/// <remarks>
+/// <para>
+/// <see cref="RetentionProcessor"/> 默认串行执行 Outbox/Inbox/Idempotency 三路清理：三个内置
+/// 实现（Dapper / PalORM / EF Core）各自持有单个连接或 <c>DbContext</c>，并发访问同一实例会
+/// 冲突（<c>DbConnection</c> 与 <c>DbContext</c> 均非线程安全）。
+/// </para>
+/// <para>
+/// 实现方只有在每次操作使用独立连接/会话（如会话池）时才应声明本接口；声明后
+/// <see cref="RetentionProcessor"/> 并行执行三路清理，单轮墙钟耗时由三路之和降为三者最大。
+/// </para>
+/// </remarks>
+public interface IRetentionStoreSupportsConcurrency : IRetentionStore;

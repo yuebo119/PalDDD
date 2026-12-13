@@ -33,14 +33,40 @@ public sealed class RetentionProcessor
         options.Validate();
         var now = _timeProvider.GetUtcNow();
 
+        var outboxCutoff = now - options.OutboxRetention;
+        var inboxCutoff = now - options.InboxRetention;
+
+        // T2-12：三路清理互不依赖。store 显式声明支持并发（独立连接/会话）时并行执行，
+        // 单轮墙钟耗时由三路之和降为三者最大；未声明时串行——内置三栈各自持有单个
+        // 连接或 DbContext，并发访问同一实例会冲突。
+        if (_store is IRetentionStoreSupportsConcurrency)
+        {
+            var outboxTask = RunBatchesAsync(
+                (cutoff, n, token) => _store.DeleteExpiredOutboxAsync(cutoff, n, options.DeleteDeadOutboxMessages, token),
+                outboxCutoff, options, ct).AsTask();
+            var inboxTask = RunBatchesAsync(
+                (cutoff, n, token) => _store.DeleteExpiredInboxAsync(cutoff, n, options.DeleteFailedInboxMessages, token),
+                inboxCutoff, options, ct).AsTask();
+            var idempotencyTask = RunBatchesAsync(
+                (cutoff, n, token) => _store.DeleteExpiredIdempotencyAsync(cutoff, n, token),
+                now, options, ct).AsTask();
+
+            await Task.WhenAll(outboxTask, inboxTask, idempotencyTask).ConfigureAwait(false);
+            // 三个任务均已成功完成，再 await 取结果（无阻塞；不用 .Result，守卫禁止）。
+            return new RetentionResult(
+                await outboxTask.ConfigureAwait(false),
+                await inboxTask.ConfigureAwait(false),
+                await idempotencyTask.ConfigureAwait(false));
+        }
+
         var outbox = await RunBatchesAsync(
             (cutoff, n, token) => _store.DeleteExpiredOutboxAsync(cutoff, n, options.DeleteDeadOutboxMessages, token),
-            now - options.OutboxRetention, options, ct).ConfigureAwait(false);
+            outboxCutoff, options, ct).ConfigureAwait(false);
         var inbox = await RunBatchesAsync(
             // ADR-039 / 审计 A2/G4：Failed 行默认保留（待人工处置）；需要清理由调用方
             // 通过 options 显式开启（对齐 Outbox 的 DeleteDeadOutboxMessages）。
             (cutoff, n, token) => _store.DeleteExpiredInboxAsync(cutoff, n, options.DeleteFailedInboxMessages, token),
-            now - options.InboxRetention, options, ct).ConfigureAwait(false);
+            inboxCutoff, options, ct).ConfigureAwait(false);
         var idempotency = await RunBatchesAsync(
             (cutoff, n, token) => _store.DeleteExpiredIdempotencyAsync(cutoff, n, token),
             now, options, ct).ConfigureAwait(false);

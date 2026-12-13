@@ -696,6 +696,12 @@ public sealed class KafkaBroker : MessageBrokerBase, IAsyncDisposable, IMessageB
             // ── 确认命令应用（只在消费线程执行）──
             void DrainAckCommands()
             {
+                // T2-12：手动提交模式下按分区聚合位点，队列排空后一次 Commit 多分区——
+                // 原实现每条确认各发一次 Commit（批量确认时 N 次往返）。同分区只保留
+                // 最大位点：offset 单调推进，后者覆盖前者即可。
+                Dictionary<TopicPartition, TopicPartitionOffset>? pendingCommits =
+                    manualCommit ? new Dictionary<TopicPartition, TopicPartitionOffset>() : null;
+
                 while (ackCommands.TryDequeue(out var command))
                 {
                     try
@@ -711,8 +717,8 @@ public sealed class KafkaBroker : MessageBrokerBase, IAsyncDisposable, IMessageB
                                 if (manualStore && offsetTracker.Ack(command.Offset) is { } advanced)
                                 {
                                     consumer.StoreOffset(advanced);
-                                    if (manualCommit)
-                                        consumer.Commit([advanced]);
+                                    if (pendingCommits is not null)
+                                        pendingCommits[advanced.TopicPartition] = advanced;
                                 }
                                 // 有进展即复位退避——失败重试的成长只针对「连续被拒」。
                                 consecutiveSeeks = 0;
@@ -753,6 +759,22 @@ public sealed class KafkaBroker : MessageBrokerBase, IAsyncDisposable, IMessageB
                     {
                         // 无论成功失败都完成等待方：handler 不应因确认落空而挂死。
                         command.Completion?.TrySetResult();
+                    }
+                }
+
+                // T2-12：队列排空后一次提交全部分区的最大位点。提交失败只记日志——
+                // 下一次排空会带上新的更大位点重试；位点未提交时重启从旧位点重投，
+                // 语义仍是 at-least-once。
+                if (pendingCommits is { Count: > 0 })
+                {
+                    try
+                    {
+                        consumer.Commit(pendingCommits.Values);
+                    }
+                    catch (Exception ex) when (ex is not OperationCanceledException)
+                    {
+                        _logger.Warning(
+                            $"Kafka offset commit failed for {pendingCommits.Count} partition(s) @ {_consumerConfig.GroupId}: {ex.Message}");
                     }
                 }
             }

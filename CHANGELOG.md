@@ -38,6 +38,8 @@
 
 ### 变更要点
 
+- **Kafka 批量位点提交与 Retention 条件并行**：Kafka 确认路径按分区聚合位点后单次提交；`IRetentionStore` 新增方言条件并行能力，`RetentionProcessor` 按方言并行清理。〔内部〕
+
 - **Saga 事件路径租约执行（ADR-041）**：新增 `ISagaSingleLeaseStore<TState>` 能力接口与 `Saga<TState>.ExecuteLeasedAsync`——事件驱动路径按 sagaId 定向获取「执行所有权」（租约 + 版本 fencing）：租约不可用抛 `SagaLeaseUnavailableException`（可重试，零步骤执行），保存时版本落后抛 `SagaFenceLostException`（不可重试，需重新加载）。`ProcessEventAsync` 保留并标注「调用方保证串行」。本轮落地四栈（InMemory / Dapper / PalORM / EF Core，含 7 项锁定测试），未实现能力的自定义存储显式抛 `NotSupportedException`，不静默降级为无租约执行。〔内部〕
 
 - **PalORM 投影续租走独立会话**：`PalOrmProjectionCheckpointStore` 及其三方言子类新增可选构造参数 `IDataSessionFactory<TProvider>`——续租在独立会话上执行，与 handler 的业务写不共享连接/环境事务（修前并发命令冲突使续租失败、租约到期被抢）。三方言 `AddPalOrm*` 在启用会话池（`useSessionPool: true`）时自动注入工厂；未启用时回落共享会话的旧行为。一参构造保留（二进制兼容）。〔内部〕
