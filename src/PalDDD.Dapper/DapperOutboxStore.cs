@@ -472,6 +472,26 @@ public sealed class DapperOutboxStore : IPalOutboxStore, IImmediateWriteOutboxSt
 
         var c = await EnsureOpenAsync(ct).ConfigureAwait(false);
         var total = 0;
+        // T2-04（2026-12-13）：PG 批量谓词走固定模板 = ANY(@ids)（单数组参数）——
+        // 变长 IN 文本使每个批宽生成新 SQL（服务端每次重新 parse/plan，客户端缓存也无法
+        // 复用）；数组形态的 SQL 文本固定，批宽只影响参数值。真库交错 A/B 见
+        // docs/performance.md「T2-04」行；非 PG 方言保留变长 IN（无数组参数能力）。
+        var pgArrayPredicate = _dbType == DapperDbType.PostgreSql;
+        // 公共常量 OutboxMarkProcessedBatchUpdate 以 "WHERE id IN " 结尾（IN 供非 PG
+        // 分支补占位列表）；PG 数组分支取同一常量的 "WHERE id " 前缀再接固定谓词，
+        // SET 子句与列名单一来源。尾部形态守卫使常量漂移 fail-fast。
+        var pgBatchPrefix = string.Empty;
+        if (pgArrayPredicate)
+        {
+            const string inSuffix = "IN ";
+            if (!SqlTemplates.OutboxMarkProcessedBatchUpdate.EndsWith(
+                    "WHERE id " + inSuffix, StringComparison.Ordinal))
+            {
+                throw new InvalidOperationException(
+                    "SqlTemplates.OutboxMarkProcessedBatchUpdate 尾部形态变更，PG 数组分支的前缀裁切失效。");
+            }
+            pgBatchPrefix = SqlTemplates.OutboxMarkProcessedBatchUpdate[..^inSuffix.Length];
+        }
         // 按 RetryCount 分组（快照等值可下推单条 WHERE retry_count=@rc）+ 组内 400 行分块
         foreach (var group in messages.GroupBy(static m => m.RetryCount))
         {
@@ -485,16 +505,30 @@ public sealed class DapperOutboxStore : IPalOutboxStore, IImmediateWriteOutboxSt
                 dp.Add("owner", owner);
                 dp.Add("until", ToTimeParam(until.Value));
                 var sb = new System.Text.StringBuilder(240 + count * 14)
-                    .Append(SqlTemplates.OutboxMarkProcessedBatchUpdate)
-                    .Append('(');
-                for (var i = 0; i < count; i++)
+                    .Append(pgArrayPredicate ? pgBatchPrefix : SqlTemplates.OutboxMarkProcessedBatchUpdate);
+                if (pgArrayPredicate)
                 {
-                    if (i > 0) sb.Append(',');
-                    var name = $"id{start + i}";
-                    sb.Append('@').Append(name);
-                    dp.Add(name, DapperAotInitializer.ToSqliteParameter(ids[start + i]));
+                    // DbType.Object 是 PG 数组参数的必要提示：缺省推断在部分驱动版本
+                    // 退化为逐元素文本或 object 参数（真库探针实测波动显著）。
+                    var chunk = new string[count];
+                    for (var i = 0; i < count; i++)
+                        chunk[i] = (string)DapperAotInitializer.ToSqliteParameter(ids[start + i]);
+                    sb.Append("= ANY(@ids)");
+                    dp.Add("ids", chunk, DbType.Object);
                 }
-                sb.Append(") AND retry_count=@rc AND status=0 AND locked_by=@owner AND locked_until=@until");
+                else
+                {
+                    sb.Append('(');
+                    for (var i = 0; i < count; i++)
+                    {
+                        if (i > 0) sb.Append(',');
+                        var name = $"id{start + i}";
+                        sb.Append('@').Append(name);
+                        dp.Add(name, DapperAotInitializer.ToSqliteParameter(ids[start + i]));
+                    }
+                    sb.Append(')');
+                }
+                sb.Append(" AND retry_count=@rc AND status=0 AND locked_by=@owner AND locked_until=@until");
                 total += await c.ExecuteAsync(sb.ToString(), dp, Tx).ConfigureAwait(false);
             }
         }

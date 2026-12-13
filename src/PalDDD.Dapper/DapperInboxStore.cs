@@ -475,6 +475,10 @@ public sealed class DapperInboxStore : IInboxStore, IBatchInboxStore
                 continue;
 
             const int chunkRows = 400;
+            // T2-04（2026-12-13）：PG 走固定模板 = ANY(@ids)（单数组参数），消除变长 IN
+            // 文本导致的逐批宽 SQL 变体；非 PG 方言保留变长 IN。实测曲线与判定见
+            // docs/performance.md「T2-04」行。
+            var pgArrayPredicate = _dbType == DapperDbType.PostgreSql;
             for (var start = 0; start < ids.Length; start += chunkRows)
             {
                 var count = Math.Min(chunkRows, ids.Length - start);
@@ -483,15 +487,26 @@ public sealed class DapperInboxStore : IInboxStore, IBatchInboxStore
                 parameters.Add("c", consumerName);
                 parameters.Add("startedAt", ToTimeParam(startedAt));
                 var sql = new StringBuilder(160 + count * 12)
-                    .Append("UPDATE inbox_messages SET status=2,processed_at=@at,last_error=NULL WHERE consumer_name=@c AND status=1 AND processing_started_at=@startedAt AND message_id IN (");
-                for (var i = 0; i < count; i++)
+                    .Append("UPDATE inbox_messages SET status=2,processed_at=@at,last_error=NULL WHERE consumer_name=@c AND status=1 AND processing_started_at=@startedAt AND message_id ");
+                if (pgArrayPredicate)
                 {
-                    if (i > 0) sql.Append(',');
-                    var name = "m" + (start + i);
-                    sql.Append('@').Append(name);
-                    parameters.Add(name, ids[start + i]);
+                    sql.Append("= ANY(@ids)");
+                    var chunk = new string[count];
+                    Array.Copy(ids, start, chunk, 0, count);
+                    parameters.Add("ids", chunk, DbType.Object);
                 }
-                sql.Append(')');
+                else
+                {
+                    sql.Append("IN (");
+                    for (var i = 0; i < count; i++)
+                    {
+                        if (i > 0) sql.Append(',');
+                        var name = "m" + (start + i);
+                        sql.Append('@').Append(name);
+                        parameters.Add(name, ids[start + i]);
+                    }
+                    sql.Append(')');
+                }
                 affected += await connection.ExecuteAsync(sql.ToString(), parameters, Tx).ConfigureAwait(false);
             }
         }

@@ -278,6 +278,30 @@ public class DapperRemoteOutboxThroughputBenchmarks : PersistenceBenchBase
         return msgs.Count;
     }
 
+    // T2-04（2026-12-13）：批量标记 100 条（Outbox 消费完一批的终态写）。
+    // 每 invoke = 满额租约 + 批量标记 + 状态复位：租约段与 Outbox_LeaseOnly_100 同源，
+    // 标记段 = 本读数与该基准之差。复位用单条 UPDATE（比 100 次单插低一个量级，避免
+    // 重灌噪声主导）；PG 形态为固定模板 = ANY(@ids)，其他方言为变长 IN。
+    [Benchmark]
+    public async ValueTask<int> Outbox_MarkProcessedBatch100()
+    {
+        var msgs = await _store.LeasePendingMessagesAsync(BatchSize, "bench",
+            TimeSpan.FromSeconds(30), 10, default);
+        EnsureFullLease(msgs);
+        var marked = await _store.MarkProcessedBatchAsync(msgs, DateTimeOffset.UtcNow);
+        if (marked != BatchSize)
+            throw new InvalidOperationException($"MarkProcessedBatch {marked} != {BatchSize}");
+        await ResetMarkedAsync();
+        return marked;
+    }
+
+    private static async Task ResetMarkedAsync()
+    {
+        await using var cmd = RemoteDialectBenchState.Connection!.CreateCommand();
+        cmd.CommandText = "UPDATE outbox_messages SET status=0,locked_by=NULL,locked_until=NULL,retry_count=0,processed_at=NULL WHERE status=1";
+        await cmd.ExecuteNonQueryAsync(default);
+    }
+
     [Benchmark]
     public async Task Outbox_AddSingle()
         => await _store.AddMessageAsync(NewOutboxMessage());

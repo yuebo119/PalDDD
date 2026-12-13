@@ -155,6 +155,14 @@ static async Task ProbeOutboxAsync(DbConnection conn, DapperDbType dbType, Actio
         }).ToList();
     var batchAdded = await store.AddMessagesAsync(batch, CancellationToken.None).ConfigureAwait(false);
     check("outbox batch 20 (mysql fallback for >16 without local_infile)", batchAdded == 20);
+
+    // T2-04（2026-12-13）：批量标记的 PG 固定模板 = ANY(@ids) 与 ULID→text[] 数组参数
+    // （OutboxMessage.Id 是 Ulid，经 ToSqliteParameter 转 string 后进数组）。
+    var batchLeased = await store.LeasePendingMessagesAsync(20, "probe-batch-owner",
+        TimeSpan.FromMinutes(2), new OutboxOptions().MaxRetryCount, CancellationToken.None).ConfigureAwait(false);
+    check("outbox batch lease 20", batchLeased.Count == 20);
+    var batchMarked = await store.MarkProcessedBatchAsync(batchLeased, TimeProvider.System.GetUtcNow());
+    check("outbox batch mark-processed 20", batchMarked == 20);
 }
 
 // ═══ ③ EventLog：AppendAsync（byte[] Payload/Metadata）→ ReadStreamAsync 往返 ═══
@@ -356,6 +364,19 @@ static async Task ProbeInboxAsync(DbConnection conn, DapperDbType dbType, Action
     var again = await store.TryStartProcessingAsync("probe-consumer", messageId, now.AddSeconds(2),
         TimeSpan.FromMinutes(2), CancellationToken.None).ConfigureAwait(false);
     check("inbox processed → duplicate start returns null", again is null);
+
+    // T2-04（2026-12-13）：批量认领 + 批量标记在 PG 走固定模板 = ANY(@ids)（单数组
+    // 参数）。此用例在真实 Dapper.AOT 拦截器路径（本探针 NativeAOT 可发布）上验证数组
+    // 参数绑定与计数语义；SQLite/MySQL 走原变长 IN 分支，同一断言覆盖双方言。
+    var batchIds = new string[8];
+    for (var i = 0; i < batchIds.Length; i++)
+        batchIds[i] = $"probe-batch-{i}-{PalUlid.New().ToString()[..8]}";
+    var claimedBatch = await store.TryStartProcessingManyAsync("probe-consumer-batch", batchIds, now,
+        TimeSpan.FromMinutes(2), CancellationToken.None).ConfigureAwait(false);
+    check("inbox batch claim (8)", claimedBatch.Count == batchIds.Length);
+    var markedBatch = await store.MarkProcessedManyAsync("probe-consumer-batch", claimedBatch,
+        now.AddSeconds(1), CancellationToken.None).ConfigureAwait(false);
+    check("inbox batch mark-processed (8)", markedBatch == batchIds.Length);
 }
 
 // ═══ 外部库连接串解析（密码不打印）═══

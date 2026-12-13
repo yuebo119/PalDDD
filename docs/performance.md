@@ -723,6 +723,26 @@ dotnet run scripts/eps-run.cs -- --list
 
 **本次复跑读数**：17 条本地车道全部通过（含 `--sqlgen` 11 基准 23 秒）；16 个测试项目 1717 用例 0 失败 76 跳过；分析器开启构建 0 警告 0 错误；`eps-perf-check` 37/37 类且全部接入 `Program.cs`。真库车道未跑（本机无 Docker）。
 
+## T2-04 PG 批量谓词模板化（2026-12-13，优化方案阶段 2）
+
+**改动**：`DapperOutboxStore.MarkProcessedBatchAsync` 与 `DapperInboxStore.MarkProcessedManyAsync` 的 PG 批量 WHERE 从变长 IN 文本（每批宽一条新 SQL）改为固定模板 `id = ANY(@ids)` + 单数组参数（`DynamicParameters.Add("ids", chunk, DbType.Object)`）。非 PG 方言保留变长 IN；Saga 租约释放与 EventLog 冲突检测的 IN 形态未改（冷路径，且前者源码注释明确以显式 `@idN` 规避 Dapper.AOT 数组绑定分歧）。
+
+**真库同会话交错 A/B**（PG 18.6 / wslc 容器 / 单连接 / 每轮 A→B→D 交错 40 次取中位，混合参数真实语句 `@at/@c/@startedAt/@ids`）：
+
+| 批宽 | 现状 IN 变长 | ANY 数组 | 降幅（三次重复区间） | 判定（预注册 ≥20% 达标，<10% 回滚） |
+|---:|---:|---:|---:|---|
+| 64（Inbox 默认批） | 1829~2026 µs | 1542~1898 µs | 6%~16% | 噪声地板附近，无稳定收益 |
+| 100（Outbox 默认批） | 1829~2069 µs | 1762~1855 µs | 2%~15% | 灰区/噪声地板附近，不达标 |
+| 200 | 2771~2919 µs | 1845~2213 µs | 21%~33% | 达标 |
+| 400（两路径 chunk 上限） | 4092 µs | 2537 µs | 38% | 达标（单次 40 轮交错） |
+
+- 噪声说明：本机 wslc 容器 NAT 下单次 UPDATE 往返 1.5~2.8 ms，重复三次的批宽 100/64 降幅波动 2%~15%，10% 级差异低于当前噪声地板。方案 §7.1 要求「阈值在 T0-00 基线后用实测噪声地板校准」，而 T0-00 的 bench 全车道基线尚未补齐，因此 20%/10% 阈值在本环境未完成校准。
+- 计划验证：`EXPLAIN (ANALYZE, FORMAT TEXT)` 显示两形态均为 `Bitmap Index Scan on <pkey>` + `Index Cond: id = ANY(...)`，数组参数不退化索引；ANY 形态 Planning Time 0.075 ms vs IN 形态 0.130 ms，参数打包/解析差是主要收益来源。
+- 真实 Dapper.AOT 拦截器路径：`samples/PalDDD.DapperAotProbe` 三方言 37/37（新增 Outbox 批量标记 20 条与 Inbox 批量认领/标记用例；SQLite/MySQL 走 IN 分支同断言通过）。
+- bench 复跑入口：`--persist-pg` 车道的 `Outbox_MarkProcessedBatch100`（本文件 DapperRemoteOutboxBenchmarks 新增；租约段与 `Outbox_LeaseOnly_100` 同源，复位为单条 UPDATE）。
+
+**结论**：默认批宽（64/100）实测收益不达标；400 行块宽稳定达标（38%）。保留改造（固定模板消除逐批宽 SQL 变体，收益随批宽单调增长；三方言功能等价已验证），不宣称默认配置达到 20% 目标。若后续 T0-00 基线证明默认批宽噪声地板显著低于 10%，按预注册条件重审是否回滚。
+
 ## 历史烟测归档（2026-06-28，SDK preview.5）
 
 | 测量项 | 迭代次数 | 耗时 | 当前线程分配 |
