@@ -79,12 +79,20 @@ Check("inbox first attempt", inboxResult is not null);
 var inboxDup = await inboxStore.TryStartProcessingAsync("aot-consumer", "msg-001", DateTimeOffset.UtcNow, TimeSpan.FromMinutes(5), CancellationToken.None).ConfigureAwait(false);
 Check("inbox deduplication", inboxDup is null);
 
-// ── 5. InMemory Saga 状态存储 ──
+// ── 5. InMemory Saga 状态存储 + ChildSaga 编译期委托 ──
 var sagaStore = new InMemorySagaStateStore<SampleSagaState>();
 var sagaState = new SampleSagaState { CurrentState = "Started" };
 sagaStore.Add(sagaState);
 var active = await sagaStore.GetActiveSagasAsync(10, CancellationToken.None).ConfigureAwait(false);
 Check("saga active scan", active.Count == 1);
+
+// T3-04：父 Saga 经 ChildSagaStep 的显式 childSagaFactory 编译期委托进入子 Saga。
+// PublishAot 产物里真执行：状态工厂、编排器工厂、非泛型运行时接口与输入事件路由。
+var childSaga = new AotChildSaga();
+var parentSaga = new AotParentSaga(childSaga);
+var parentState = new AotParentSagaState { CurrentState = "Start" };
+await parentSaga.ProcessEventAsync(parentState, new object(), CancellationToken.None).ConfigureAwait(false);
+Check("child saga factory path", parentState.Mark == "child-output");
 
 // ── 6. CQRS 管道（AOT 值类型管道验证）──
 // 背景：Native AOT 下 DI 开放泛型解析 + 值类型响应（Unit/int）抛 AotCannotCreateGenericValueType。
@@ -281,6 +289,43 @@ internal sealed record SampleMessage(string Name, int Count);
 internal sealed partial class SampleJsonContext : JsonSerializerContext;
 
 internal sealed class SampleSagaState : SagaState;
+
+internal sealed class AotChildSagaState : SagaState
+{
+    public string Mark { get; set; } = "";
+}
+
+internal sealed class AotChildSaga : Saga<AotChildSagaState>
+{
+    public AotChildSaga()
+    {
+        When<ChildSagaInputEvent>(SagaState.InitialStateName, new SagaStep(
+            "childRun",
+            (state, evt, ct) =>
+            {
+                ((AotChildSagaState)state).Mark = "child-output";
+                return ValueTask.FromResult(state);
+            }));
+    }
+}
+
+internal sealed class AotParentSagaState : SagaState
+{
+    public string Mark { get; set; } = "";
+}
+
+internal sealed class AotParentSaga : Saga<AotParentSagaState>
+{
+    public AotParentSaga(AotChildSaga childSaga)
+    {
+        When("Start", new ChildSagaStep<AotChildSagaState, string, string>(
+            "spawnChild",
+            inputSelector: _ => "input",
+            outputSelector: childState => childState.Mark,
+            outputApplier: (parent, output) => ((AotParentSagaState)parent).Mark = output,
+            childSagaFactory: () => childSaga));
+    }
+}
 
 // ── CQRS 管道类型（AOT 值类型管道验证）──
 internal sealed record PipelineCreateCmd(string Name) : ICommand;

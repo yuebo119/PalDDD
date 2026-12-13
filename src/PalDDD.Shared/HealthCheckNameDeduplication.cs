@@ -9,6 +9,7 @@
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Diagnostics.HealthChecks;
 using Microsoft.Extensions.Options;
+using System.Diagnostics.CodeAnalysis;
 
 namespace PalDDD.Shared;
 
@@ -20,7 +21,9 @@ internal static class HealthCheckNameDeduplication
     /// 最后注册者（后到覆盖先到，与 DI 惯例一致）。幂等由 <paramref name="markerType"/>
     /// 标记：同一标记只装配一次 PostConfigure。
     /// </summary>
-    public static void EnsureUnique(IServiceCollection services, Type markerType)
+    public static void EnsureUnique(
+        IServiceCollection services,
+        [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicConstructors)] Type markerType)
     {
         if (services.Any(descriptor => descriptor.ServiceType == markerType))
             return;

@@ -3,10 +3,10 @@
   <PropertyGroup>
     <RootNamespace>PalDDD.Hosting.AspNetCore</RootNamespace>
     <Description>Pal.DDD ASP.NET Core 宿主 — MapCommand/MapQuery/SSE 流式端点、健康检查与诊断中间件。</Description>
-    <!-- 三 false 显式覆盖（第五十三轮注记补出处）：传导性覆盖——引用链上的
-         PalDDD.Transactions 为 IsAotCompatible=false（ChildSaga 反射面），本项目
-         传递该状态；本项目自身代码为 AOT 友好设计（源生成 JSON 上下文 +
-         EndpointExtensions 强制调用方传 metadata）。非项目 AGENTS.md §1 清单成员 -->
+    <!-- T3-04：PalDDD.Transactions 的 ChildSaga 反射面已消除并恢复 AOT 声明；
+         本项目仍为显式 false——FrameworkReference 程序集未标记 AOT 兼容，
+         库级 IL3058 检查不可通过（应用级 PublishAot 发布不受影响，如 AotSample）。
+         非项目 AGENTS.md §1 清单成员 -->
     <IsAotCompatible>false</IsAotCompatible>
     <IsTrimmable>false</IsTrimmable>
     <VerifyReferenceAotCompatibility>false</VerifyReferenceAotCompatibility>
