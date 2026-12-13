@@ -16,6 +16,8 @@
 
 ### 行为变更
 
+- **`ReadAllAsync` 返回集合收窄到提交水位以内（Dapper 栈）**：升级后请注意——事件日志的 `global_position` 按取号顺序分配、按提交顺序可见，并发写入时读者可能在位置 6 已可见而位置 5 仍在途时读到 6 并把续读游标推到 6，随后提交的位置 5 永久漏读。Dapper 栈现在每次追加成功后把提交水位推进到本批最大位置，`ReadAllAsync` 只返回水位以内的行。并发写入时返回集合比升级前略小（追加已提交而水位推进语句尚未执行的窗口），读者须支持按游标续读，不得假定一次读取拿到全部。启用条件是调用方执行 `docs/sql/migration-2026-12-13-event-log-watermark.md` 的建表 DDL；未建表时读写行为与升级前一致，并累加 `paldd.eventlog.watermark_skipped` 指标。
+
 - **EF 上下文禁止搭配跨栈立即写 Outbox store**：升级后请注意——EF `DbContext` 与 `IImmediateWriteOutboxStore`（Dapper/PalORM 栈）的组合在 `SavingChanges` 时抛出 `InvalidOperationException`：该组合把 outbox 行写在独立事务里，业务 `SaveChanges` 失败会留下 outbox 残留（事件已可投递而业务状态未确认）。正确形态是业务上下文本身实现 `IPalOutboxStore`（跟踪添加与业务写同一事务）；DI 路径此前已有装配校验，本次补齐手动装配（显式 store 构造拦截器）的同一守卫。
 
 - **Outbox 批量标记部分命中改为整批回滚**：升级后请注意——`MarkProcessedBatchAsync`（Dapper/PalORM 栈）在批内某行已终态或被他人处理时，此前把已命中行留在库中为 Processed、内存对象保持 Pending 且返回非零计数（内存与库不一致）；现在把本批已命中行回滚为 Pending 并返回 0，语义为「整批未成功，调用方重试整批」。按非零返回值判断部分成功的调用方需改为按 0/批大小二分判断。

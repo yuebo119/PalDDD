@@ -90,6 +90,20 @@ public sealed class DapperEventLog : IEventLog, IEventLogVersionReader
         //（并发冲突等异常路径不计数，与 EFCore/PalORM 姊妹一致）
         using var activity = PalActivitySource.StartEventLogAppend(streamName, events.Count);
 
+        var result = await AppendCoreAsync(streamName, expectedVersion, events).ConfigureAwait(false);
+
+        // T2-01（ADR-042 勘正版）：追加成功后把提交水位推进到本批最大位置。所有写入分支
+        // 都经本出口，分支新增时不会漏掉。水位表缺失时跳过并计数，不影响已完成的写入。
+        await AdvanceWatermarkAsync(result.LastGlobalPosition, cancellationToken).ConfigureAwait(false);
+        return result;
+    }
+
+    // 写入语句不接收取消令牌是既有行为（半途取消会留下部分写入），本次改动不改变该语义。
+    private async ValueTask<AppendEventsResult> AppendCoreAsync(
+        string streamName,
+        ExpectedStreamVersion expectedVersion,
+        IReadOnlyList<EventData> events)
+    {
         // I（2026-10-10 优化轮，r3 实证后收窄为 PG 门控）：单事件原子追加快路径——
         // INSERT..SELECT 子查询在服务端原子计算 MAX(stream_version)+1，读+插单往返（原路径
         // MAX 预查 + INSERT 两次往返），同时消除该子路径的 TOCTOU 窗口。**方言门控依据
@@ -777,9 +791,17 @@ public sealed class DapperEventLog : IEventLog, IEventLogVersionReader
         // ITM-167 同款：计数与 metrics 置入 finally + yield 前计数（同 ReadStreamAsync）。
         try
         {
+            // T2-01（ADR-042 勘正版）：取提交水位作为上界。水位行或水位表缺失时返回 null，
+            // 走不带上界的原 SQL，行为与实施前一致。
+            var watermark = await TryReadWatermarkAsync(cancellationToken).ConfigureAwait(false);
+            var sql = watermark is null
+                ? (UseBinaryEventId ? EventLogSql.ReadAllBinary : EventLogSql.ReadAll)
+                : (UseBinaryEventId ? EventLogSql.ReadAllWithinWatermarkBinary : EventLogSql.ReadAllWithinWatermark);
+
             await foreach (var evt in ReadEventsCoreAsync(
-                UseBinaryEventId ? EventLogSql.ReadAllBinary : EventLogSql.ReadAll,
-                streamName: null, fromPosition, maxCount, binaryProjection: UseBinaryEventId, cancellationToken).ConfigureAwait(false))
+                sql,
+                streamName: null, fromPosition, maxCount, binaryProjection: UseBinaryEventId, cancellationToken,
+                to: watermark).ConfigureAwait(false))
             {
                 checked { read++; }
                 yield return evt;
@@ -820,7 +842,8 @@ public sealed class DapperEventLog : IEventLog, IEventLogVersionReader
         long from,
         int max,
         bool binaryProjection,
-        [EnumeratorCancellation] CancellationToken ct)
+        [EnumeratorCancellation] CancellationToken ct,
+        long? to = null)
     {
         var openedHere = false;
         if (_connection.State != ConnectionState.Open)
@@ -837,6 +860,8 @@ public sealed class DapperEventLog : IEventLog, IEventLogVersionReader
             AddReadParameter(cmd, "@name", streamName);
         AddReadParameter(cmd, "@from", from);
         AddReadParameter(cmd, "@max", max);
+        if (to is { } upper)
+            AddReadParameter(cmd, "@to", upper);
 
         DbDataReader? reader = null;
         try
@@ -989,6 +1014,167 @@ public sealed class DapperEventLog : IEventLog, IEventLogVersionReader
         p.ParameterName = name;
         p.Value = value;
         cmd.Parameters.Add(p);
+    }
+
+    // ── 提交水位（T2-01，ADR-042 勘正版）──
+
+    /// <summary>水位行的键；单行表，一个事件日志一个水位。</summary>
+    private const string WatermarkId = "default";
+
+    /// <summary>PG 事务内保护水位语句的保存点名。</summary>
+    private const string WatermarkSavepoint = "palddd_event_log_watermark";
+
+    /// <summary>水位表状态：未知，尚待探测。</summary>
+    private const int WatermarkTableUnknown = 0;
+
+    /// <summary>水位表状态：已确认存在。</summary>
+    private const int WatermarkTablePresent = 1;
+
+    /// <summary>
+    /// 水位表状态：已确认不存在。本实例不再发水位语句，避免未建表的调用方在每次追加与
+    /// 读取上多付一次必然失败的往返。实例为 Scoped，新 scope 会重新探测一次。
+    /// </summary>
+    private const int WatermarkTableAbsent = 2;
+
+    // 不用 volatile 修饰符：字段经 ref 传给 Volatile.Read/Write，两者互斥（CS0420）。
+    private int _watermarkTableState;
+
+    /// <summary>
+    /// 把提交水位推进到 <paramref name="lastGlobalPosition"/>（取较大值，不回退）。
+    /// 追加挂在外部事务上时，水位语句加入同一事务，随事件一起提交或回滚。
+    /// <para>
+    /// 水位表由调用方建表。表缺失时跳过推进并计数 <see cref="PalMetrics.EventLogWatermarkSkipped"/>，
+    /// 已完成的写入不受影响。PG 的事务在访问缺失表后会进入 aborted 状态（25P02，实测），
+    /// 所以挂外部事务且尚未探测过时，先用保存点包住水位语句，失败即回滚到保存点，
+    /// 外层业务事务得以继续。SQLite 与 MySQL 访问缺失表后事务仍可用（实测），直接执行。
+    /// </para>
+    /// </summary>
+    private async Task AdvanceWatermarkAsync(long lastGlobalPosition, CancellationToken ct)
+    {
+        if (Volatile.Read(ref _watermarkTableState) == WatermarkTableAbsent)
+        {
+            PalMetrics.EventLogWatermarkSkipped.Add(1);
+            return;
+        }
+
+        var openedHere = false;
+        if (_connection.State != ConnectionState.Open)
+        {
+            await _connection.OpenAsync(ct).ConfigureAwait(false);
+            openedHere = true;
+        }
+
+        try
+        {
+            var tx = Tx;
+            var useSavepoint = tx is not null
+                && _dbType == DapperDbType.PostgreSql
+                && Volatile.Read(ref _watermarkTableState) == WatermarkTableUnknown;
+
+            if (useSavepoint)
+                await ExecutePlainAsync("SAVEPOINT " + WatermarkSavepoint, tx, ct).ConfigureAwait(false);
+
+            try
+            {
+                await using var cmd = _connection.CreateCommand();
+                cmd.CommandText = _dbType switch
+                {
+                    DapperDbType.PostgreSql => EventLogSql.AdvanceWatermarkPostgreSql,
+                    DapperDbType.MySql => EventLogSql.AdvanceWatermarkMySql,
+                    _ => EventLogSql.AdvanceWatermarkSqlite,
+                };
+                cmd.Transaction = tx;
+                AddReadParameter(cmd, "@id", WatermarkId);
+                AddReadParameter(cmd, "@watermark", lastGlobalPosition);
+                await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+                Volatile.Write(ref _watermarkTableState, WatermarkTablePresent);
+            }
+            catch (Exception ex) when (DapperSqlErrorClassifier.IsTableMissing(ex))
+            {
+                Volatile.Write(ref _watermarkTableState, WatermarkTableAbsent);
+                PalMetrics.EventLogWatermarkSkipped.Add(1);
+                if (useSavepoint)
+                    await ExecutePlainAsync("ROLLBACK TO SAVEPOINT " + WatermarkSavepoint, tx, CancellationToken.None).ConfigureAwait(false);
+                return;
+            }
+
+            if (useSavepoint)
+                await ExecutePlainAsync("RELEASE SAVEPOINT " + WatermarkSavepoint, tx, ct).ConfigureAwait(false);
+        }
+        finally
+        {
+            if (openedHere)
+                await _connection.CloseAsync().ConfigureAwait(false);
+        }
+    }
+
+    /// <summary>在指定事务内执行一条无参语句（保存点的建立、回滚与释放）。</summary>
+    private async Task ExecutePlainAsync(string sql, System.Data.Common.DbTransaction? tx, CancellationToken ct)
+    {
+        await using var cmd = _connection.CreateCommand();
+        cmd.CommandText = sql;
+        cmd.Transaction = tx;
+        await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// 读取提交水位；水位行或水位表不存在时返回 null（调用方按「不限制上界」处理）。
+    /// PG 事务内访问缺失表会让事务进入 aborted 状态（25P02，实测），所以挂外部事务且
+    /// 尚未探测过时用保存点保护，读失败后回滚到保存点。
+    /// </summary>
+    private async ValueTask<long?> TryReadWatermarkAsync(CancellationToken ct)
+    {
+        if (Volatile.Read(ref _watermarkTableState) == WatermarkTableAbsent)
+            return null;
+
+        var openedHere = false;
+        if (_connection.State != ConnectionState.Open)
+        {
+            await _connection.OpenAsync(ct).ConfigureAwait(false);
+            openedHere = true;
+        }
+
+        try
+        {
+            var tx = Tx;
+            var useSavepoint = tx is not null
+                && _dbType == DapperDbType.PostgreSql
+                && Volatile.Read(ref _watermarkTableState) == WatermarkTableUnknown;
+
+            if (useSavepoint)
+                await ExecutePlainAsync("SAVEPOINT " + WatermarkSavepoint, tx, ct).ConfigureAwait(false);
+
+            try
+            {
+                await using var cmd = _connection.CreateCommand();
+                cmd.CommandText = EventLogSql.ReadWatermark;
+                cmd.Transaction = tx;
+                AddReadParameter(cmd, "@id", WatermarkId);
+                var value = await cmd.ExecuteScalarAsync(ct).ConfigureAwait(false);
+                // 查询成功即证明表存在，无行时返回 null（首次追加前的新库）。
+                Volatile.Write(ref _watermarkTableState, WatermarkTablePresent);
+                return value is null or DBNull
+                    ? null
+                    : Convert.ToInt64(value, System.Globalization.CultureInfo.InvariantCulture);
+            }
+            catch (Exception ex) when (DapperSqlErrorClassifier.IsTableMissing(ex))
+            {
+                Volatile.Write(ref _watermarkTableState, WatermarkTableAbsent);
+                if (useSavepoint)
+                    await ExecutePlainAsync("ROLLBACK TO SAVEPOINT " + WatermarkSavepoint, tx, CancellationToken.None).ConfigureAwait(false);
+                return null;
+            }
+            finally
+            {
+                if (useSavepoint)
+                    await ExecutePlainAsync("RELEASE SAVEPOINT " + WatermarkSavepoint, tx, CancellationToken.None).ConfigureAwait(false);
+            }
+        }
+        finally
+        {
+            if (openedHere)
+                await _connection.CloseAsync().ConfigureAwait(false);
+        }
     }
 
     /// <summary>

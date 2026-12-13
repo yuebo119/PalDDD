@@ -105,4 +105,44 @@ internal static class EventLogSql
     /// <summary>二进制模式按全局位置读取：不传输文本 event_id，只取 event_id_bin。</summary>
     public const string ReadAllBinary =
         "SELECT global_position, event_id_bin, event_name, stream_name, stream_version, schema_version, content_type, payload, metadata, recorded_at, actor_id, reason, correlation_id, causation_id, trace_parent, trace_state FROM events WHERE global_position >= @from ORDER BY global_position LIMIT @max";
+
+    // ── 提交水位（T2-01，ADR-042 勘正版）──
+    // global_position 按取号顺序分配、按数据库提交顺序可见。读者在号 6 已可见而 5 仍在途时
+    // 读到 6 并推进游标，5 永久漏读。水位 = 已提交追加覆盖的最大位置，读侧只返回水位以内的行。
+    // 水位表由调用方建表；表缺失时读写行为与实施前一致（DapperEventLog 负责判定与回落）。
+
+    /// <summary>读取提交水位；无行时返回 NULL（调用方按「不限制上界」处理）。</summary>
+    public const string ReadWatermark =
+        "SELECT watermark FROM event_log_watermark WHERE id = @id";
+
+    /// <summary>
+    /// SQLite 推进水位：无行则插入，有行则取较大值。位置不会回退，重试与重复执行安全。
+    /// 带 <c>RETURNING watermark</c> 守卫（冲突安全家族惯例，同 <see cref="InboxInsertSqlite"/>）：
+    /// 推进结果可读，且满足方言守卫对称检查。
+    /// </summary>
+    public const string AdvanceWatermarkSqlite =
+        "INSERT INTO event_log_watermark (id, watermark) VALUES (@id, @watermark) ON CONFLICT (id) DO UPDATE SET watermark = MAX(event_log_watermark.watermark, excluded.watermark) RETURNING watermark";
+
+    /// <summary>
+    /// PG 推进水位，语义同上。PG 的 <c>MAX()</c> 是聚合函数，不接受两个标量参数
+    /// （<c>max(a, b)</c> 报 42883，PG 18.6 实测），两值取大用 <c>GREATEST</c>。
+    /// </summary>
+    public const string AdvanceWatermarkPostgreSql =
+        "INSERT INTO event_log_watermark (id, watermark) VALUES (@id, @watermark) ON CONFLICT (id) DO UPDATE SET watermark = GREATEST(event_log_watermark.watermark, excluded.watermark) RETURNING watermark";
+
+    /// <summary>
+    /// MySQL 推进水位：<c>ON DUPLICATE KEY UPDATE</c> 加 <c>GREATEST</c>，语义同上。
+    /// 新值用行别名引用；<c>VALUES(col)</c> 在 MySQL 8.0.20 起标记弃用。
+    /// 守卫用 <c>SELECT ROW_COUNT()</c>（MySQL 无 RETURNING；1 = 插入，2 = 更新，0 = 无变化）。
+    /// </summary>
+    public const string AdvanceWatermarkMySql =
+        "INSERT INTO event_log_watermark (id, watermark) VALUES (@id, @watermark) AS new ON DUPLICATE KEY UPDATE watermark = GREATEST(event_log_watermark.watermark, new.watermark); SELECT ROW_COUNT()";
+
+    /// <summary>按全局位置读取，上界为提交水位（含）。与 <see cref="ReadAll"/> 的差异只有 <c>@to</c> 上界。</summary>
+    public const string ReadAllWithinWatermark =
+        "SELECT global_position, event_id, event_name, stream_name, stream_version, schema_version, content_type, payload, metadata, recorded_at, actor_id, reason, correlation_id, causation_id, trace_parent, trace_state FROM events WHERE global_position >= @from AND global_position <= @to ORDER BY global_position LIMIT @max";
+
+    /// <summary>二进制模式按全局位置读取，上界为提交水位（含）。</summary>
+    public const string ReadAllWithinWatermarkBinary =
+        "SELECT global_position, event_id_bin, event_name, stream_name, stream_version, schema_version, content_type, payload, metadata, recorded_at, actor_id, reason, correlation_id, causation_id, trace_parent, trace_state FROM events WHERE global_position >= @from AND global_position <= @to ORDER BY global_position LIMIT @max";
 }

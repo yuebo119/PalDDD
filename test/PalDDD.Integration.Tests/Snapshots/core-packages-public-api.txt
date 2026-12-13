@@ -135,6 +135,7 @@ static class PalDDD.Core.Diagnostics.PalMetrics
   field static readonly System.Diagnostics.Metrics.Counter<System.Int64> EventHandlersHandled
   field static readonly System.Diagnostics.Metrics.Counter<System.Int64> EventLogAppended
   field static readonly System.Diagnostics.Metrics.Counter<System.Int64> EventLogRead
+  field static readonly System.Diagnostics.Metrics.Counter<System.Int64> EventLogWatermarkSkipped
   field static readonly System.Diagnostics.Metrics.Counter<System.Int64> IdempotencyCached
   field static readonly System.Diagnostics.Metrics.Counter<System.Int64> IdempotencyExecuted
   field static readonly System.Diagnostics.Metrics.Counter<System.Int64> IdempotencyFailed

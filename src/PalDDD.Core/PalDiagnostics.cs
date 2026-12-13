@@ -254,6 +254,14 @@ public static class PalMetrics
     public static readonly Counter<long> EventLogRead = Meter.CreateCounter<long>(
         "paldd.eventlog.read", description: "事件日志读取事件数");
 
+    /// <summary>
+    /// 事件日志提交水位被跳过推进的次数（T2-01，ADR-042）。水位表 <c>event_log_watermark</c>
+    /// 不存在时写入照常成功，但 <c>ReadAllAsync</c> 不受位置提交序保护。持续增长说明调用方
+    /// 未执行建表 DDL。
+    /// </summary>
+    public static readonly Counter<long> EventLogWatermarkSkipped = Meter.CreateCounter<long>(
+        "paldd.eventlog.watermark_skipped", description: "事件日志提交水位因水位表缺失而跳过推进的次数");
+
     /// <summary>发件箱处理成功数</summary>
     public static readonly Counter<long> OutboxProcessed = Meter.CreateCounter<long>(
         "paldd.outbox.processed", description: "发件箱成功处理数");

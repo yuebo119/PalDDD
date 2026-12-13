@@ -89,4 +89,54 @@ internal static class DapperSqlErrorClassifier
         return !string.IsNullOrEmpty(message)
             && message.Contains("UNIQUE constraint", StringComparison.OrdinalIgnoreCase);
     }
+
+    /// <summary>
+    /// 「表或视图不存在」判定（T2-01，ADR-042：水位表由调用方建表，库不自动创建）。
+    /// 码集经真库探针实测（2026-12-13，pg186 / mysql84 / 内存 SQLite）：PG <c>42P01</c>、
+    /// MySQL <c>1146</c>、SQLite 基码 1 且消息含 <c>no such table</c>。
+    /// SQLite 的基码 1 同时覆盖语法错误等情形，必须叠加消息判定，否则 SQL 拼写错误会被
+    /// 当成「表缺失」而静默跳过。形态对齐 <see cref="IsUniqueConstraintViolation"/>：
+    /// 先按类型全名短路，再进入 NoInlining 的强类型 helper。
+    /// </summary>
+    internal static bool IsTableMissing(Exception exception)
+    {
+        for (var inner = exception; inner is not null; inner = inner.InnerException)
+        {
+            var typeName = inner.GetType().FullName;
+
+            if (string.Equals(typeName, "Npgsql.PostgresException", StringComparison.Ordinal)
+                && IsPostgresUndefinedTable(inner))
+                return true;
+
+            if (string.Equals(typeName, "MySqlConnector.MySqlException", StringComparison.Ordinal)
+                && IsMySqlNoSuchTable(inner))
+                return true;
+
+            if (string.Equals(typeName, "Microsoft.Data.Sqlite.SqliteException", StringComparison.Ordinal)
+                && IsSqliteNoSuchTable(inner))
+                return true;
+        }
+        return false;
+    }
+
+    /// <summary>PG 未定义表（42P01）。NoInlining：未命中的 provider 分支不参与调用方 JIT。</summary>
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static bool IsPostgresUndefinedTable(Exception exception)
+        => exception is Npgsql.PostgresException pg && pg.SqlState == "42P01";
+
+    /// <summary>MySQL 表不存在（1146）。</summary>
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static bool IsMySqlNoSuchTable(Exception exception)
+        => exception is MySqlConnector.MySqlException mySql && mySql.Number == 1146;
+
+    /// <summary>SQLite 表不存在：基码 1 加消息 <c>no such table</c>（基码单独不足以判定）。</summary>
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static bool IsSqliteNoSuchTable(Exception exception)
+    {
+        if (exception is not Microsoft.Data.Sqlite.SqliteException sqlite || sqlite.SqliteErrorCode != 1)
+            return false;
+        var message = exception.Message;
+        return !string.IsNullOrEmpty(message)
+            && message.Contains("no such table", StringComparison.OrdinalIgnoreCase);
+    }
 }
