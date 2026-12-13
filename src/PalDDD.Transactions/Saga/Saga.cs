@@ -764,12 +764,10 @@ public abstract class Saga<TState> where TState : SagaState, new()
                 // Execute child saga via non-generic dispatch (avoids dynamic keyword)
                 var childEvent = new ChildSagaInputEvent(input);
                 // R3（P1-3）：GetTimestamp/GetElapsedTime 替代 Stopwatch.StartNew（Normal 车道同款）
-                // v5.0 接口公开化（2026-10-27）：非泛型分派从 ISagaManager 的 internal 成员
-                // 平移至框架内 SagaChildDispatch 静态分派器——反射路由与 manager 实例状态无关
-                //（纯 object→ProcessEventAsync 路由 + 类型缓存），不属于 manager 契约；留在接口
-                // 上（无论 internal 还是 public）都与「AOT 兼容程序集公共面零 DAM 标注」红线冲突
+                // T3-01（2026-12-13）：非泛型分派改经 IChildSagaRuntime（ChildSagaStep 编译期特化
+                // 实现，零反射），取代 SagaChildDispatch 的反射路由；行为与反射路径逐字等价。
                 var startTimestamp = System.Diagnostics.Stopwatch.GetTimestamp();
-                var finalChildState = await SagaChildDispatch.ExecuteAsync(
+                var finalChildState = await childStep.ExecuteAsync(
                     resolved, childState, childEvent, token).ConfigureAwait(false);
                 var elapsed = System.Diagnostics.Stopwatch.GetElapsedTime(startTimestamp);
 

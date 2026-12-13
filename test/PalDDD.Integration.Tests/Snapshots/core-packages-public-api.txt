@@ -1814,6 +1814,8 @@ interface PalDDD.Transactions.IBatchInboxStore
   method System.Threading.Tasks.ValueTask<System.Collections.Generic.IReadOnlyList<PalDDD.Transactions.InboxMessage>> TryStartProcessingManyAsync(System.String consumerName, System.Collections.Generic.IReadOnlyList<System.String> messageIds, System.DateTimeOffset now, System.TimeSpan processingTimeout, System.Threading.CancellationToken ct)
 interface PalDDD.Transactions.IBatchMarkOutboxStore
   method System.Threading.Tasks.ValueTask<System.Int32> MarkProcessedBatchAsync(System.Collections.Generic.IReadOnlyList<PalDDD.Transactions.OutboxMessage> messages, System.DateTimeOffset processedAt, System.Threading.CancellationToken ct)
+interface PalDDD.Transactions.IChildSagaRuntime
+  method System.Threading.Tasks.ValueTask<PalDDD.Transactions.SagaState> ExecuteAsync(System.Object childSaga, PalDDD.Transactions.SagaState childState, System.Object triggerEvent, System.Threading.CancellationToken ct)
 interface PalDDD.Transactions.IDueTimeSagaStore<TState>
   method System.Threading.Tasks.ValueTask<System.Collections.Generic.IReadOnlyList<TState>> LeaseDueSagasAsync(System.String owner, System.TimeSpan leaseDuration, System.Int32 batchSize, System.DateTimeOffset now, System.Threading.CancellationToken ct)
 interface PalDDD.Transactions.IImmediateWriteOutboxStore
