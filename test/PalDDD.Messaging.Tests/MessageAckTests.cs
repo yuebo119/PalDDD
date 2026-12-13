@@ -142,6 +142,36 @@ public sealed class MessageAckTests
         await Assert.That(MessageBatchAck.Empty.IsSettled).IsFalse();
     }
 
+    [Test]
+    public async Task BatchAck_Acknowledge_ContinuesAfterSingleFailure()
+    {
+        // T2-08（2026-12-13）：单条结算失败不阻断剩余成员——修前首条失败即早返回，
+        // 批内后续 delivery 既不确认也不拒绝（Kafka 靠重启重投、Rabbit 靠 broker
+        // 重投兜底，但已成功项也被拖入重投窗口）。首个异常在全部尝试后重抛。
+        var log = new List<string>();
+        var batchAck = new MessageBatchAck(
+            [new RecordingAck(0, log), new ThrowingAck(failOnAck: true), new RecordingAck(2, log)]);
+
+        await Assert.That(async () => await batchAck.AcknowledgeAsync())
+            .Throws<InvalidOperationException>();
+
+        await Assert.That(string.Join(",", log)).IsEqualTo("ack-0,ack-2");
+        await Assert.That(batchAck.IsSettled).IsTrue();
+    }
+
+    [Test]
+    public async Task BatchAck_Reject_ContinuesAfterSingleFailure()
+    {
+        var log = new List<string>();
+        var batchAck = new MessageBatchAck(
+            [new RecordingAck(0, log), new ThrowingAck(failOnAck: false), new RecordingAck(2, log)]);
+
+        await Assert.That(async () => await batchAck.RejectAsync(requeue: true))
+            .Throws<InvalidOperationException>();
+
+        await Assert.That(string.Join(",", log)).IsEqualTo("reject-2-True,reject-0-True");
+    }
+
     // ── 批量泵：确认器装配与兜底 ──
 
     [Test]
@@ -553,6 +583,20 @@ public sealed class MessageAckTests
                 log.Add($"reject-{id}-{requeue}");
             return ValueTask.CompletedTask;
         }
+    }
+
+    /// <summary>T2-08：指定动作抛异常的确认器（验证批量结算不早返回）。</summary>
+    private sealed class ThrowingAck(bool failOnAck) : IMessageAck
+    {
+        public ValueTask AcknowledgeAsync(CancellationToken ct = default)
+            => failOnAck
+                ? throw new InvalidOperationException("simulated ack failure")
+                : ValueTask.CompletedTask;
+
+        public ValueTask RejectAsync(bool requeue, CancellationToken ct = default)
+            => failOnAck
+                ? ValueTask.CompletedTask
+                : throw new InvalidOperationException("simulated reject failure");
     }
 
     /// <summary>

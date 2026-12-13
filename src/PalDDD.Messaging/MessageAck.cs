@@ -157,8 +157,26 @@ internal sealed class MessageBatchAck(IMessageAck[] inner) : IMessageAck
                 return;
         }
 
+        // T2-08（2026-12-13）：逐条结算的单条失败不阻断剩余成员——修前首条失败即抛出
+        // （channel 关闭/连接断开的常见形态），剩余成员既不确认也不拒绝：Kafka 靠重启
+        // 重投、Rabbit 靠 broker 重投兜底，但批内已成功项也被拖入重投窗口。现在逐条
+        // 尝试、记录首个异常，循环结束后原样重抛（调用方仍可见失败）。
+        Exception? firstError = null;
         for (var i = 0; i < _inner.Length; i++)
-            await _inner[i].AcknowledgeAsync(ct).ConfigureAwait(false);
+        {
+            try
+            {
+                await _inner[i].AcknowledgeAsync(ct).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                firstError ??= ex;
+                System.Diagnostics.Trace.TraceWarning(
+                    $"Per-item acknowledge failed ({i + 1}/{_inner.Length}), continuing: {ex.Message}");
+            }
+        }
+        if (firstError is not null)
+            System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(firstError).Throw();
     }
 
     /// <inheritdoc />
@@ -185,7 +203,22 @@ internal sealed class MessageBatchAck(IMessageAck[] inner) : IMessageAck
                 return;
         }
 
+        // T2-08：逆序逐条拒绝同样不因单条失败早返回（理由同 AcknowledgeAsync）。
+        Exception? firstError = null;
         for (var i = _inner.Length - 1; i >= 0; i--)
-            await _inner[i].RejectAsync(requeue, ct).ConfigureAwait(false);
+        {
+            try
+            {
+                await _inner[i].RejectAsync(requeue, ct).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                firstError ??= ex;
+                System.Diagnostics.Trace.TraceWarning(
+                    $"Per-item reject failed (index {i}/{_inner.Length - 1}), continuing: {ex.Message}");
+            }
+        }
+        if (firstError is not null)
+            System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(firstError).Throw();
     }
 }

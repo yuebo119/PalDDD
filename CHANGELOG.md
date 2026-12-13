@@ -89,6 +89,8 @@
 
 - **健康检查去重与 Outbox 探测共享单一出处**：Hosting 的 `EnsureUniqueHealthCheckNames` 与可选包 OutboxHealth 的 PostConfigure 原为两处同构实现（注释要求同步），现抽到 `src/PalDDD.Shared` 源码链接共享；两个 `PalOutboxHealthCheck` 的探测逻辑同样收敛到共享 `OutboxHealthProbe`。行为与公共 API 不变（检查类保留各自的可见性与构造签名）。〔内部〕
 
+- **批量确认单条失败不早返回**：`MessageBatchAck` 的逐条结算（确认与逆序拒绝）在单条失败时继续处理剩余成员，全部尝试后重抛首个异常——修前首条失败即早返回（channel 关闭/连接断开是常见触发形态），批内已成功项也被一起拖入重投窗口。〔内部〕
+
 - **Kafka 批量确认聚合**：批量订阅结算从「每条命令单独入队并各等一轮」改为整批一次入队、共享一个完成信号；顺序与门控（自动存储模式下为空操作、Seek 逆序）与逐条路径一致。
 
 - **批量泵窗口化**：组批等待从「每条消息一个 `Task.Delay` 加 `WhenAny`」改为每批一个窗口取消源，超时时数据留在通道，不再需要悬空读补偿。
