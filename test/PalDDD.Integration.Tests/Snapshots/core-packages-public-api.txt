@@ -1765,7 +1765,7 @@ static class PalDDD.Serialization.MemoryPack.ServiceCollectionExtensions
 
 # PalDDD.Transactions
 class PalDDD.Transactions.ChildSagaStep<TChildState, TInput, TOutput>
-  ctor(System.String key, System.Func<PalDDD.Transactions.SagaState, TInput> inputSelector, System.Func<TChildState, TOutput> outputSelector, System.Action<PalDDD.Transactions.SagaState, TOutput> outputApplier, System.Func<PalDDD.Transactions.SagaState, System.Threading.CancellationToken, System.Threading.Tasks.ValueTask> compensate)
+  ctor(System.String key, System.Func<PalDDD.Transactions.SagaState, TInput> inputSelector, System.Func<TChildState, TOutput> outputSelector, System.Action<PalDDD.Transactions.SagaState, TOutput> outputApplier, System.Func<PalDDD.Transactions.SagaState, System.Threading.CancellationToken, System.Threading.Tasks.ValueTask> compensate, System.Func<PalDDD.Transactions.Saga<TChildState>> childSagaFactory, System.Func<TChildState> childStateFactory)
   property PalDDD.Transactions.StepDispatchKind DispatchKind
 enum PalDDD.Transactions.CompensationPolicy
   field const PalDDD.Transactions.CompensationPolicy Backward = 1

@@ -43,6 +43,7 @@
 - **Kafka 批量位点提交与 Retention 条件并行**：Kafka 确认路径按分区聚合位点后单次提交；`IRetentionStore` 新增方言条件并行能力，`RetentionProcessor` 按方言并行清理。〔内部〕
 - **遥测工厂无监听短路与续跑头长上限**：`PalDiagnostics` 的流式读/写入口在无监听时短路构造；detached 流式端点对 `Last-Event-ID` 增加长度上限（超长直接 400）。〔内部〕
 - **新增 `IChildSagaRuntime`**：`ChildSagaStep` 的编译期特化执行与解析契约公开化，公共 API 快照新增该接口与 `ChildSagaStep` 相关重载；非泛型子 Saga 路由不再依赖反射。〔内部〕
+- **ChildSagaStep 解析委托接管**：子 Saga 状态解析改由 `ChildSagaStep` 持有的强类型委托完成，移除 `Saga` 侧的 `MakeGenericMethod` 反射路径（零反射约束对齐）。〔内部〕
 
 - **Saga 事件路径租约执行（ADR-041）**：新增 `ISagaSingleLeaseStore<TState>` 能力接口与 `Saga<TState>.ExecuteLeasedAsync`——事件驱动路径按 sagaId 定向获取「执行所有权」（租约 + 版本 fencing）：租约不可用抛 `SagaLeaseUnavailableException`（可重试，零步骤执行），保存时版本落后抛 `SagaFenceLostException`（不可重试，需重新加载）。`ProcessEventAsync` 保留并标注「调用方保证串行」。本轮落地四栈（InMemory / Dapper / PalORM / EF Core，含 7 项锁定测试），未实现能力的自定义存储显式抛 `NotSupportedException`，不静默降级为无租约执行。〔内部〕
 

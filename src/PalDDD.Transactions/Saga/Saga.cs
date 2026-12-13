@@ -242,7 +242,9 @@ public abstract class Saga<TState> where TState : SagaState, new()
 
     /// <summary>
     /// 解析子 Saga 编排器。派生类可重写以提供自定义解析逻辑（如从 DI 容器）。
-    /// 默认返回 null。
+    /// 默认返回 null。T3-03：该泛型回调仅作兼容入口；AOT 路径应优先给
+    /// <see cref="ChildSagaStep{TChildState, TInput, TOutput}"/> 提供显式工厂，
+    /// 非泛型父步骤执行不通过反射调用泛型方法。
     /// </summary>
     /// <typeparam name="TChildState">子 Saga 状态类型</typeparam>
     protected virtual Saga<TChildState>? ResolveChildSaga<TChildState>()
@@ -725,8 +727,6 @@ public abstract class Saga<TState> where TState : SagaState, new()
     // ChildSaga 步骤执行
     // ═══════════════════════════════════════════════════════════════
 
-    [System.Diagnostics.CodeAnalysis.RequiresUnreferencedCode("ChildSaga dispatch relies on reflection to resolve sagas and create state; add partial class wiring for AOT.")]
-    [System.Diagnostics.CodeAnalysis.RequiresDynamicCode("ChildSaga dispatch uses MakeGenericMethod/MakeGenericType; not compatible with native AOT.")]
     private async ValueTask<TState> ExecuteChildSagaStepAsync(
         TState current, string stepKey, SagaStep step, object @event,
         bool wasCompleted, DateTimeOffset startedAt,
@@ -738,12 +738,12 @@ public abstract class Saga<TState> where TState : SagaState, new()
 
         var childStateType = childStep.ChildStateType;
 
-        // Resolve the child saga orchestrator
-        var resolved = ResolveChildSagaByType(childStateType);
+        // Resolve the child saga orchestrator through the step's compiled-in delegate.
+        var resolved = childStep.ResolveChildSaga(static () => null);
         if (resolved is null)
             throw new InvalidOperationException(
                 $"Child saga orchestrator for state type '{childStateType.Name}' could not be resolved. "
-                + "Override ResolveChildSaga<T>() to return the child saga orchestrator.");
+                + "Override ResolveChildSaga<T>() or provide a child saga factory to the step.");
 
         // P3-SRC-401 声明（保留）：子 saga 含 InterruptStep 且未显式设 SagaManager 时，中断条目
         // 落入其临时 DefaultSagaManager 实例（执行完丢弃），滞留中断态无警告；含 Interrupt 的
@@ -755,8 +755,8 @@ public abstract class Saga<TState> where TState : SagaState, new()
             attempt: async token =>
             {
                 // 每 attempt 重建 child state（decision §1.4-6 行为锁定：失败重试不复用
-                // 旧实例——CreateChildState 位于循环体内是刻意设计，表征测试在案）
-                var childState = CreateChildState(childStateType);
+                // 旧实例——创建位于循环体内是刻意设计，表征测试在案）
+                var childState = childStep.CreateChildState();
                 var input = childStep.ExtractInput(current);
 
                 // Execute child saga via non-generic dispatch (avoids dynamic keyword)
@@ -805,49 +805,9 @@ public abstract class Saga<TState> where TState : SagaState, new()
             compensateTarget: (stepKey, step), ct).ConfigureAwait(false);
     }
 
-    /// <summary>通过反射解析子 Saga 编排器（绕过泛型约束——仅用于 AOT 非目标场景）。</summary>
-    [System.Diagnostics.CodeAnalysis.RequiresUnreferencedCode("Child saga resolution relies on reflection; add partial class wiring for AOT.")]
-    [System.Diagnostics.CodeAnalysis.RequiresDynamicCode("Uses MakeGenericMethod for generic method dispatch; not compatible with native AOT.")]
-    private object? ResolveChildSagaByType(Type childStateType)
-    {
-        // A8（S1 轮，2026-10-15）：非泛型查找静态缓存一次 + MakeGenericMethod 结果按子状态
-        // 类型缓存——原每 attempt 一次 GetMethod + MakeGenericMethod + Invoke，查找与构造
-        // 部分按类型稳定对应，缓存消重复成本（Invoke 语义不变）。
-        // 2026-10-20：GetMethod 移入静态字段（原每 attempt 仍重做一次查找）。
-        var method = s_resolveChildSagaMethod;
-        if (method is not null)
-        {
-            var generic = ResolveChildSagaGenericByStateType.GetOrAdd(childStateType, static (t, m) => m.MakeGenericMethod(t), method);
-            return generic.Invoke(this, null);
-        }
-
-        return null;
-    }
-
-#pragma warning disable S3011 // 子 Saga 解析是 AOT 非目标反射路径（RequiresUnreferencedCode/RequiresDynamicCode 已声明）
-    private static readonly System.Reflection.MethodInfo? s_resolveChildSagaMethod =
-        typeof(Saga<TState>).GetMethod(
-            nameof(ResolveChildSaga),
-            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Public,
-            null, Type.EmptyTypes, null);
-#pragma warning restore S3011
-
-    // A8（S1 轮）：MakeGenericMethod 结果按子状态类型缓存（Saga<TState> 每闭合泛型一份，
-    // ChildSaga 每 attempt 原各一次构造）。
-#pragma warning disable S2743 // 按闭合泛型缓存是刻意语义（每 TState 一份，A8 注释已声明）
-    private static readonly System.Collections.Concurrent.ConcurrentDictionary<Type, System.Reflection.MethodInfo> ResolveChildSagaGenericByStateType = new();
-#pragma warning restore S2743
-
-    /// <summary>通过反射创建子 Saga 状态实例（仅用于 AOT 非目标场景）。</summary>
-    [System.Diagnostics.CodeAnalysis.RequiresUnreferencedCode("Child state instantiation relies on Activator.CreateInstance; provide a factory for AOT.")]
-    [System.Diagnostics.CodeAnalysis.RequiresDynamicCode("Activator.CreateInstance(Type) invokes runtime constructor binding; not compatible with native AOT.")]
-    private static SagaState CreateChildState(Type childStateType)
-    {
-        var instance = Activator.CreateInstance(childStateType)
-            ?? throw new InvalidOperationException(
-                $"Could not create instance of {childStateType.Name}.");
-        return (SagaState)instance;
-    }
+    // T3-03：非泛型父步骤不再按运行时子状态类型反射调用 ResolveChildSaga<T>()。
+    // 默认回调明确返回 null，ChildSagaStep 的显式工厂成为编译期解析路径；未提供
+    // 工厂、且派生父 Saga 也未以兼容回调形式提供子编排器时，执行点 fail-fast。
 
     /// <summary>
     /// 子 Saga 输入事件——包装 <see cref="ChildSagaStep{TChildState, TInput, TOutput}"/> 的 inputSelector 提取值

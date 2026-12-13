@@ -84,7 +84,8 @@ internal sealed class ParentOfInterruptSaga : Saga<ParentState>
             {
                 ((ParentState)parent).Mark = approved ? "approved" : "not-approved";
                 parent.CurrentState = "After";
-            }));
+            },
+            childSagaFactory: () => _child));
 
         When("After", new SagaStep("afterChild",
             execute: (s, _, _) =>
@@ -95,6 +96,7 @@ internal sealed class ParentOfInterruptSaga : Saga<ParentState>
             }));
     }
 
+    // T3-03：编译期工厂已接管，此泛型回调不再被非泛型父步骤反射调用。
     protected override Saga<TChild>? ResolveChildSaga<TChild>()
         => _child as Saga<TChild>;
 }

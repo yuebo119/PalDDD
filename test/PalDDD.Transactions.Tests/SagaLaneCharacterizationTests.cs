@@ -234,12 +234,14 @@ internal sealed class ParentOfChildSaga : Saga<ParentLaneState>
                 compensationLog.Add("spawnChild-compensated");
                 if (failCompensate) throw new InvalidOperationException("parent compensate boom");
                 return ValueTask.CompletedTask;
-            }));
+            },
+            childSagaFactory: () => _child));
     }
 
     public static ParentOfChildSaga Create(ChildLaneSaga child, List<string> compensationLog, bool failCompensate = false)
         => new(child, compensationLog, failCompensate);
 
+    // T3-03：编译期工厂已接管，此泛型回调不再被非泛型父步骤反射调用。
     protected override Saga<TChild>? ResolveChildSaga<TChild>()
         => _child as Saga<TChild>;
 }
