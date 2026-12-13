@@ -26,12 +26,18 @@ namespace PalDDD.PalORM.Stores;
 /// </para>
 /// <para>
 /// ⚠️ <b>倒挂-跳过风险（v29 P3 声明，镜像 EventLogPositionReserver 三十八轮 Hi/Lo 同款）</b>：
-/// DB 自增使 GlobalPosition 的<b>分配序</b>（INSERT 时点）与<b>事务提交序</b>可倒挂——事务 B
-/// 先 INSERT 拿到更高位置 110 并先提交、事务 A 后拿 100 后提交时无碍；但事务 A 先 INSERT 拿到
-/// 100 尚未提交、事务 B 后拿 110 先提交时，按 <c>ReadAllAsync(fromPosition)</c> 检查点消费的
-/// 消费方读到 110（A 未提交不可见）即推进检查点至 110，A 提交后其事件位置 100 已低于检查点，
-/// 被永久跳过。检查点用法要求所有追加方提交延迟相近，或改用 <c>ReadStreamAsync</c>
-/// （流内 StreamVersion 严格连续，不受自增分配倒挂影响）。
+/// DB 自增使 GlobalPosition 的<b>分配序</b>（INSERT 时点）与<b>事务提交序</b>可倒挂——事务 A
+/// 先 INSERT 拿到 100 尚未提交、事务 B 后拿 110 先提交时，按 <c>ReadAllAsync(fromPosition)</c>
+/// 检查点消费的消费方读到 110（A 未提交不可见）即推进检查点至 110，A 提交后其事件位置 100
+/// 已低于检查点，被永久跳过。
+/// <para>
+/// <b>2026-12-13（T2-01，ADR-042 勘正版）</b>：本栈已按提交水位消除该风险——每次追加成功后把
+/// 水位推进到本批最大位置（<c>GREATEST</c>），<c>ReadAllAsync</c> 只返回水位以内的行，在途写者
+/// 已取号未提交时水位不会到达它的号段。水位表 <c>event_log_watermark</c> 由调用方建表
+///（<c>docs/sql/migration-2026-12-13-event-log-watermark.md</c>）；表缺失时读写行为与本修复前
+/// 一致（<c>ReadAllAsync</c> 不限制上界），此时仍需「所有追加方提交延迟相近」或改用
+/// <c>ReadStreamAsync</c>（流内 StreamVersion 严格连续，不受自增分配倒挂影响）。
+/// </para>
 /// </para>
 /// <para>
 /// 📌 <b>ITM-075 分类对齐（v5.0 兑现，2026-10-27）</b>：批与逐行路径的唯一冲突分类
@@ -105,6 +111,18 @@ public class PalOrmEventLog<TProvider> : IEventLog, IEventLogVersionReader
         // 写路径非迭代器、异常直接上抛，失败路径不计数与姊妹语义一致，无需 finally）。
         using var activity = PalActivitySource.StartEventLogAppend(streamName, events.Count);
 
+        var result = await AppendCoreAsync(streamName, expectedVersion, events, cancellationToken).ConfigureAwait(false);
+
+        // T2-01（ADR-042 勘正版）：追加成功后把提交水位推进到本批最大位置。所有写入分支
+        // 都经本出口，分支新增时不会漏掉。水位表缺失时跳过并计数，不影响已完成的写入。
+        await AdvanceWatermarkAsync(result.LastGlobalPosition, cancellationToken).ConfigureAwait(false);
+        return result;
+    }
+
+    private async ValueTask<AppendEventsResult> AppendCoreAsync(
+        string streamName, ExpectedStreamVersion expectedVersion,
+        IReadOnlyList<EventData> events, CancellationToken cancellationToken)
+    {
         // 单事件 PG 快路径：INSERT ... SELECT MAX+1 ... RETURNING，一次往返完成
         // 版本判定与写入（守卫失匹零行，冲突路径再查）。批量与其它方言保持原路径。
         if (events.Count == 1 && TProvider.Dialect == SqlDialect.PostgreSql)
@@ -724,10 +742,17 @@ public class PalOrmEventLog<TProvider> : IEventLog, IEventLogVersionReader
         ArgumentOutOfRangeException.ThrowIfLessThan(fromPosition, 0);
         ArgumentOutOfRangeException.ThrowIfLessThan(maxCount, 1);
         // ITM-079 修复：SQL LIMIT 下推（同 ReadStreamAsync——语义与字面量拼接方式一致）
-        var readAllSql = FormattableStringFactory.Create(
-            "SELECT global_position, event_id, event_id_bin, event_name, stream_name, stream_version, schema_version, content_type, payload, metadata, recorded_at, actor_id, reason, correlation_id, causation_id, trace_parent, trace_state FROM events WHERE global_position >= {0} ORDER BY global_position"
-                + (maxCount != int.MaxValue ? $" LIMIT {maxCount}" : string.Empty),
-            fromPosition);
+        // T2-01（ADR-042 勘正版）：取提交水位作为上界。水位行或水位表缺失时返回 null，
+        // 走不带上界的原 SQL，行为与实施前一致。
+        var watermark = await TryReadWatermarkAsync(cancellationToken).ConfigureAwait(false);
+        var limitClause = maxCount != int.MaxValue ? $" LIMIT {maxCount}" : string.Empty;
+        var readAllSql = watermark is { } upper
+            ? FormattableStringFactory.Create(
+                "SELECT global_position, event_id, event_id_bin, event_name, stream_name, stream_version, schema_version, content_type, payload, metadata, recorded_at, actor_id, reason, correlation_id, causation_id, trace_parent, trace_state FROM events WHERE global_position >= {0} AND global_position <= {1} ORDER BY global_position" + limitClause,
+                fromPosition, upper)
+            : FormattableStringFactory.Create(
+                "SELECT global_position, event_id, event_id_bin, event_name, stream_name, stream_version, schema_version, content_type, payload, metadata, recorded_at, actor_id, reason, correlation_id, causation_id, trace_parent, trace_state FROM events WHERE global_position >= {0} ORDER BY global_position" + limitClause,
+                fromPosition);
         using var activity = PalActivitySource.StartEventLogReadAll(fromPosition);
         var read = 0;
         // ITM-167 修复：补 metrics 并置入 finally + yield 前计数（同 ReadStreamAsync，
@@ -736,10 +761,13 @@ public class PalOrmEventLog<TProvider> : IEventLog, IEventLogVersionReader
         {
             if (UseBinaryEventId)
             {
-                var binarySql = FormattableStringFactory.Create(
-                    "SELECT global_position, event_id_bin, event_name, stream_name, stream_version, schema_version, content_type, payload, metadata, recorded_at, actor_id, reason, correlation_id, causation_id, trace_parent, trace_state FROM events WHERE global_position >= {0} ORDER BY global_position"
-                        + (maxCount != int.MaxValue ? $" LIMIT {maxCount}" : string.Empty),
-                    fromPosition);
+                var binarySql = watermark is { } binaryUpper
+                    ? FormattableStringFactory.Create(
+                        "SELECT global_position, event_id_bin, event_name, stream_name, stream_version, schema_version, content_type, payload, metadata, recorded_at, actor_id, reason, correlation_id, causation_id, trace_parent, trace_state FROM events WHERE global_position >= {0} AND global_position <= {1} ORDER BY global_position" + limitClause,
+                        fromPosition, binaryUpper)
+                    : FormattableStringFactory.Create(
+                        "SELECT global_position, event_id_bin, event_name, stream_name, stream_version, schema_version, content_type, payload, metadata, recorded_at, actor_id, reason, correlation_id, causation_id, trace_parent, trace_state FROM events WHERE global_position >= {0} ORDER BY global_position" + limitClause,
+                        fromPosition);
                 await foreach (var row in Session.QueryAsyncEnumerable<EventLogBinaryRow>(
                     binarySql, readFromReplica: !_readFromPrimary, ct: cancellationToken).ConfigureAwait(false))
                 {
@@ -832,5 +860,116 @@ public class PalOrmEventLog<TProvider> : IEventLog, IEventLogVersionReader
         => value is not null && Ulid.TryParse(value, System.Globalization.CultureInfo.InvariantCulture, out var ulid)
             ? ulid
             : (Ulid?)null;
+
+    // ── 提交水位（T2-01，ADR-042 勘正版）──
+
+    /// <summary>水位行的键；单行表，一个事件日志一个水位。</summary>
+    private const string WatermarkId = "default";
+
+    /// <summary>PG 事务内保护水位语句的保存点名。</summary>
+    private const string WatermarkSavepointName = "palddd_event_log_watermark";
+
+    /// <summary>水位表状态：未知，尚待探测。</summary>
+    private const int WatermarkTableUnknown = 0;
+
+    /// <summary>水位表状态：已确认存在。</summary>
+    private const int WatermarkTablePresent = 1;
+
+    /// <summary>
+    /// 水位表状态：已确认不存在。本实例不再发水位语句，避免未建表的调用方在每次追加与
+    /// 读取上多付一次必然失败的往返。
+    /// </summary>
+    private const int WatermarkTableAbsent = 2;
+
+    private int _watermarkTableState;
+
+    /// <summary>
+    /// 把提交水位推进到 <paramref name="lastGlobalPosition"/>（取较大值，不回退）。
+    /// 追加挂在环境事务上时，水位语句加入同一事务，随事件一起提交或回滚。
+    /// <para>
+    /// 水位表由调用方建表。表缺失时跳过推进并计数 <see cref="PalMetrics.EventLogWatermarkSkipped"/>，
+    /// 已完成的写入不受影响。PG 的事务在访问缺失表后会进入 aborted 状态（25P02，实测），
+    /// 所以挂环境事务且尚未探测过时先用保存点包住，失败即回滚到保存点。SQLite 与 MySQL
+    /// 访问缺失表后事务仍可用（实测），直接执行。保存点不显式释放，随事务结束自动清理。
+    /// </para>
+    /// </summary>
+    private async Task AdvanceWatermarkAsync(long lastGlobalPosition, CancellationToken ct)
+    {
+        if (Volatile.Read(ref _watermarkTableState) == WatermarkTableAbsent)
+        {
+            PalMetrics.EventLogWatermarkSkipped.Add(1);
+            return;
+        }
+
+        var tx = PalOrmAmbientTransaction.TryGet(Session);
+        var useSavepoint = tx is not null
+            && TProvider.Dialect == SqlDialect.PostgreSql
+            && Volatile.Read(ref _watermarkTableState) == WatermarkTableUnknown;
+
+        if (useSavepoint)
+            await Session.SavepointAsync(tx!, WatermarkSavepointName, ct).ConfigureAwait(false);
+
+        try
+        {
+            // 方言 UPSERT：SQLite/PG 用 ON CONFLICT，MySQL 用 ON DUPLICATE KEY UPDATE。
+            // PG 的 MAX() 是聚合函数，两值取大必须用 GREATEST（PG 18.6 实测 42883）。
+            // MySQL 的 VALUES(col) 在 8.0.20 起标记弃用但 8.4 仍可用（真库实测无警告）。
+            var sql = TProvider.Dialect switch
+            {
+                SqlDialect.PostgreSql => FormattableStringFactory.Create(
+                    "INSERT INTO event_log_watermark (id, watermark) VALUES ({0}, {1}) ON CONFLICT (id) DO UPDATE SET watermark = GREATEST(event_log_watermark.watermark, excluded.watermark)",
+                    WatermarkId, lastGlobalPosition),
+                SqlDialect.MySql => FormattableStringFactory.Create(
+                    "INSERT INTO event_log_watermark (id, watermark) VALUES ({0}, {1}) ON DUPLICATE KEY UPDATE watermark = GREATEST(event_log_watermark.watermark, VALUES(watermark))",
+                    WatermarkId, lastGlobalPosition),
+                _ => FormattableStringFactory.Create(
+                    "INSERT INTO event_log_watermark (id, watermark) VALUES ({0}, {1}) ON CONFLICT (id) DO UPDATE SET watermark = MAX(event_log_watermark.watermark, excluded.watermark)",
+                    WatermarkId, lastGlobalPosition),
+            };
+            await Session.ExecuteAsync(sql, ct).ConfigureAwait(false);
+            Volatile.Write(ref _watermarkTableState, WatermarkTablePresent);
+        }
+        catch (Exception ex) when (SqlErrorClassifier.IsTableMissing(ex))
+        {
+            Volatile.Write(ref _watermarkTableState, WatermarkTableAbsent);
+            PalMetrics.EventLogWatermarkSkipped.Add(1);
+            if (useSavepoint)
+                await Session.RollbackToAsync(tx!, WatermarkSavepointName, CancellationToken.None).ConfigureAwait(false);
+        }
+    }
+
+    /// <summary>
+    /// 读取提交水位；水位行或水位表不存在时返回 null（调用方按「不限制上界」处理）。
+    /// PG 环境事务内访问缺失表会让事务进入 aborted 状态（25P02，实测），故用保存点保护。
+    /// </summary>
+    private async ValueTask<long?> TryReadWatermarkAsync(CancellationToken ct)
+    {
+        if (Volatile.Read(ref _watermarkTableState) == WatermarkTableAbsent)
+            return null;
+
+        var tx = PalOrmAmbientTransaction.TryGet(Session);
+        var useSavepoint = tx is not null
+            && TProvider.Dialect == SqlDialect.PostgreSql
+            && Volatile.Read(ref _watermarkTableState) == WatermarkTableUnknown;
+
+        if (useSavepoint)
+            await Session.SavepointAsync(tx!, WatermarkSavepointName, ct).ConfigureAwait(false);
+
+        try
+        {
+            var value = await Session.ScalarAsync<long?>(
+                $"SELECT watermark FROM event_log_watermark WHERE id = {WatermarkId}", ct: ct).ConfigureAwait(false);
+            // 查询成功即证明表存在；无行时返回 null（首次追加前的新库）。
+            Volatile.Write(ref _watermarkTableState, WatermarkTablePresent);
+            return value;
+        }
+        catch (Exception ex) when (SqlErrorClassifier.IsTableMissing(ex))
+        {
+            Volatile.Write(ref _watermarkTableState, WatermarkTableAbsent);
+            if (useSavepoint)
+                await Session.RollbackToAsync(tx!, WatermarkSavepointName, CancellationToken.None).ConfigureAwait(false);
+            return null;
+        }
+    }
 
 }

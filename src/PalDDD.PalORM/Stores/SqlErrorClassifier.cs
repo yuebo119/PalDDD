@@ -82,4 +82,33 @@ internal static class SqlErrorClassifier
             static key => key.Type.GetProperty(key.Property));
         return property?.GetValue(ex);
     }
+
+    /// <summary>
+    /// 「表不存在」判定（T2-01，ADR-042：水位表由调用方建表，库不自动创建）。
+    /// 码集经真库探针实测（2026-12-13，pg186 / mysql84 / 内存 SQLite）：PG <c>42P01</c>、
+    /// MySQL <c>1146</c>（SqlState <c>42S02</c>）、SQLite 消息含 <c>no such table</c>。
+    /// PG 的 <c>DbException.ErrorCode</c> 在实测中退化为 <c>E_FAIL</c>，故一律用 <c>SqlState</c>。
+    /// </summary>
+    public static bool IsTableMissing(Exception exception)
+    {
+        for (var ex = exception; ex is not null; ex = ex.InnerException)
+        {
+            var typeName = ex.GetType().Name;
+
+            if (typeName.Equals("PostgresException", StringComparison.Ordinal)
+                && ex is System.Data.Common.DbException { SqlState: "42P01" })
+                return true;
+
+            if (typeName.Equals("MySqlException", StringComparison.Ordinal)
+                && ex is System.Data.Common.DbException mySqlDb
+                && (mySqlDb.SqlState == "42S02" || mySqlDb.ErrorCode == 1146))
+                return true;
+
+            if (typeName.Equals("SqliteException", StringComparison.Ordinal)
+                && !string.IsNullOrEmpty(ex.Message)
+                && ex.Message.Contains("no such table", StringComparison.OrdinalIgnoreCase))
+                return true;
+        }
+        return false;
+    }
 }
