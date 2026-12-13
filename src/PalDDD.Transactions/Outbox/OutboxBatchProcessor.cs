@@ -25,6 +25,10 @@ public sealed class OutboxBatchProcessor
 
     private readonly IPalOutboxStore _store;
     private readonly Messaging.IMessageBroker _broker;
+    // T2-12（DIM 短路）：broker 能力标志是 init-only（构造后不变），在此缓存——
+    // CanPublishRaw 在每条消息的发布路径上读取，原形态每次走一次接口（默认实现）调用。
+    private readonly bool _supportsRawPublish;
+    private readonly bool _supportsConcurrentPublish;
     private readonly Serialization.IMessageSerializer _serializer;
     private readonly Serialization.IMessageCatalog _messageCatalog;
     private readonly IPalLogger<OutboxBatchProcessor> _logger;
@@ -55,6 +59,8 @@ public sealed class OutboxBatchProcessor
 
         _store = store;
         _broker = broker;
+        _supportsRawPublish = broker.SupportsRawPublish;
+        _supportsConcurrentPublish = broker.SupportsConcurrentPublish;
         _serializer = serializer;
         _messageCatalog = messageCatalog;
         _options = options;
@@ -779,7 +785,7 @@ public sealed class OutboxBatchProcessor
     /// 按存储版本解析，payload 与该描述符逐字节对应，无需再反序列化/重序列化。
     /// </summary>
     private bool CanPublishRaw(OutboxMessage msg, Serialization.MessageDescriptor descriptor)
-        => _broker.SupportsRawPublish
+        => _supportsRawPublish
            && string.Equals(msg.ContentType, _serializer.ContentType, StringComparison.OrdinalIgnoreCase)
            && string.Equals(descriptor.ContentType, _serializer.ContentType, StringComparison.OrdinalIgnoreCase);
 
@@ -797,7 +803,7 @@ public sealed class OutboxBatchProcessor
             return new DeliveryPolicy(1, options.BatchMarkThreshold, TimeSpan.MaxValue);
 
         var window = options.MaxInFlightPublishes;
-        if (_broker.SupportsConcurrentPublish)
+        if (_supportsConcurrentPublish)
             window = Math.Max(window, 16);
 
         var threshold = options.BatchMarkThreshold;
@@ -812,11 +818,11 @@ public sealed class OutboxBatchProcessor
         // R11 F25：Auto 的能力回落必须可见——原实现静默保留窗口 1/逐条标记，运维会
         // 以为已启用批处理。进程内只提示一次（scoped processor 每 tick 都会走到这里）。
         if (options.DeliveryMode == OutboxDeliveryMode.Auto
-            && (!_broker.SupportsConcurrentPublish || !canBatchMark)
+            && (!_supportsConcurrentPublish || !canBatchMark)
             && Interlocked.Exchange(ref s_deliveryFallbackLogged, 1) == 0)
         {
             _logger.Warning(
-                $"Outbox: DeliveryMode=Auto capability fallback — broker.SupportsConcurrentPublish={_broker.SupportsConcurrentPublish}, store.IsBatchMark={_store is IBatchMarkOutboxStore}, store.RequiresSaveAfterMark={_store.RequiresSaveAfterMark}; publish window and/or batch mark stay at the configured/serial values.");
+                $"Outbox: DeliveryMode=Auto capability fallback — broker.SupportsConcurrentPublish={_supportsConcurrentPublish}, store.IsBatchMark={_store is IBatchMarkOutboxStore}, store.RequiresSaveAfterMark={_store.RequiresSaveAfterMark}; publish window and/or batch mark stay at the configured/serial values.");
         }
 
         return new DeliveryPolicy(
