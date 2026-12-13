@@ -44,6 +44,9 @@ public abstract class EventLogDbContext(
     /// <summary>持久化全局事件位置分配器状态。</summary>
     public DbSet<EventLogGlobalPositionAllocator> GlobalPositionAllocators => Set<EventLogGlobalPositionAllocator>();
 
+    /// <summary>事件日志提交水位（T2-01，ADR-042 勘正版；单行表）。</summary>
+    public DbSet<EventLogWatermark> Watermarks => Set<EventLogWatermark>();
+
     /// <inheritdoc />
     public async ValueTask<AppendEventsResult> AppendAsync(
         string streamName,
@@ -117,6 +120,11 @@ public abstract class EventLogDbContext(
             cancellationToken)
             .ConfigureAwait(false);
         PalMetrics.EventLogAppended.Add(events.Count);
+
+        // T2-01（ADR-042 勘正版）：追加提交后把提交水位推进到本批最大位置。无显式事务时
+        // SaveChanges 自持提交，随后的推进语句是新快照，精确覆盖本批；调用方显式事务时
+        // 推进语句在同一事务内，保守但安全（更小号在途时水位不越过它）。
+        await AdvanceWatermarkAsync(result.LastGlobalPosition, cancellationToken).ConfigureAwait(false);
         return result;
     }
 
@@ -185,10 +193,17 @@ public abstract class EventLogDbContext(
         // 对齐 InMemoryEventLog 二十一轮 / ITM-120）。
         try
         {
+            // T2-01（ADR-042 勘正版）：取提交水位作为上界。水位行或水位表缺失时返回 null，
+            // 不加上界，行为与实施前一致。
+            var watermark = await TryReadWatermarkAsync(cancellationToken).ConfigureAwait(false);
+            var filtered = Events
+                .AsNoTracking()
+                .Where(e => e.GlobalPosition >= fromPosition);
+            if (watermark is { } upper)
+                filtered = filtered.Where(e => e.GlobalPosition <= upper);
+
             var query = ProjectReadRows(
-                    Events
-                        .AsNoTracking()
-                        .Where(e => e.GlobalPosition >= fromPosition)
+                    filtered
                         .OrderBy(e => e.GlobalPosition)
                         .Take(maxCount))
                 .AsAsyncEnumerable()
@@ -358,6 +373,17 @@ public abstract class EventLogDbContext(
             e.Property(x => x.Id).HasMaxLength(64);
             e.Property(x => x.NextGlobalPosition);
             e.Property(x => x.Revision).IsConcurrencyToken();
+        });
+
+        // T2-01（ADR-042 勘正版）：提交水位单行表。表名与列名对齐 docs/sql 的
+        // event_log_watermark（Dapper/PalORM 栈同契约），EF 用户经 EnsureCreated
+        // 或迁移获得该表；已部署的库需生成迁移或手工执行迁移文档的 DDL。
+        modelBuilder.Entity<EventLogWatermark>(e =>
+        {
+            e.ToTable("event_log_watermark");
+            e.HasKey(x => x.Id);
+            e.Property(x => x.Id).HasColumnName("id").HasMaxLength(64);
+            e.Property(x => x.Watermark).HasColumnName("watermark");
         });
     }
 
@@ -592,6 +618,116 @@ public abstract class EventLogDbContext(
             }
         }
 
+        return false;
+    }
+
+    // ── 提交水位（T2-01，ADR-042 勘正版）──
+
+    /// <summary>水位表状态：已确认存在。</summary>
+    private const int WatermarkTablePresent = 1;
+
+    /// <summary>
+    /// 水位表状态：已确认不存在。本实例不再发水位语句，避免已部署但未迁移的库在每次
+    /// 追加与读取上多付一次必然失败的往返。
+    /// </summary>
+    private const int WatermarkTableAbsent = 2;
+
+    private int _watermarkTableState;
+
+    /// <summary>
+    /// 把提交水位推进到 <paramref name="lastGlobalPosition"/>（取较大值，不回退）。
+    /// <para>
+    /// 水位表由模型定义（<see cref="Watermarks"/>），EnsureCreated 或迁移建表；已部署的库
+    /// 需生成迁移或执行 <c>docs/sql/migration-2026-12-13-event-log-watermark.md</c> 的 DDL。
+    /// 表缺失时跳过推进并计数 <see cref="PalMetrics.EventLogWatermarkSkipped"/>，已完成的
+    /// 写入不受影响。
+    /// </para>
+    /// </summary>
+    private async Task AdvanceWatermarkAsync(long lastGlobalPosition, CancellationToken ct)
+    {
+        if (Volatile.Read(ref _watermarkTableState) == WatermarkTableAbsent)
+        {
+            PalMetrics.EventLogWatermarkSkipped.Add(1);
+            return;
+        }
+
+        // 方言 UPSERT：SQLite/PG 用 ON CONFLICT，MySQL 用 ON DUPLICATE KEY UPDATE。
+        // PG 的 MAX() 是聚合函数，两值取大必须用 GREATEST（PG 18.6 实测 42883）。
+        var provider = Database.ProviderName;
+        var sql = provider switch
+        {
+            not null when provider.Contains("Npgsql", StringComparison.OrdinalIgnoreCase) =>
+                "INSERT INTO event_log_watermark (id, watermark) VALUES ('default', {0}) ON CONFLICT (id) DO UPDATE SET watermark = GREATEST(event_log_watermark.watermark, excluded.watermark)",
+            not null when provider.Contains("MySql", StringComparison.OrdinalIgnoreCase) =>
+                "INSERT INTO event_log_watermark (id, watermark) VALUES ('default', {0}) ON DUPLICATE KEY UPDATE watermark = GREATEST(event_log_watermark.watermark, VALUES(watermark))",
+            _ => "INSERT INTO event_log_watermark (id, watermark) VALUES ('default', {0}) ON CONFLICT (id) DO UPDATE SET watermark = MAX(event_log_watermark.watermark, excluded.watermark)",
+        };
+
+        try
+        {
+            await Database.ExecuteSqlRawAsync(sql, [lastGlobalPosition], ct).ConfigureAwait(false);
+            Volatile.Write(ref _watermarkTableState, WatermarkTablePresent);
+        }
+        catch (Exception ex) when (IsTableMissing(ex))
+        {
+            Volatile.Write(ref _watermarkTableState, WatermarkTableAbsent);
+            PalMetrics.EventLogWatermarkSkipped.Add(1);
+        }
+    }
+
+    /// <summary>
+    /// 读取提交水位；水位行或水位表不存在时返回 null（调用方按「不限制上界」处理）。
+    /// </summary>
+    private async ValueTask<long?> TryReadWatermarkAsync(CancellationToken ct)
+    {
+        if (Volatile.Read(ref _watermarkTableState) == WatermarkTableAbsent)
+            return null;
+
+        try
+        {
+            var value = await Watermarks
+                .AsNoTracking()
+                .Where(x => x.Id == EventLogWatermark.SingletonId)
+                .Select(x => (long?)x.Watermark)
+                .FirstOrDefaultAsync(ct)
+                .ConfigureAwait(false);
+            // 查询成功即证明表存在；无行时返回 null（首次追加前的新库）。
+            Volatile.Write(ref _watermarkTableState, WatermarkTablePresent);
+            return value;
+        }
+        catch (Exception ex) when (IsTableMissing(ex))
+        {
+            Volatile.Write(ref _watermarkTableState, WatermarkTableAbsent);
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// 「表不存在」判定（T2-01）。码集经真库探针实测（2026-12-13）：PG <c>42P01</c>、
+    /// MySQL <c>1146</c>（SqlState <c>42S02</c>）、SQLite 消息含 <c>no such table</c>。
+    /// PG 的 <c>DbException.ErrorCode</c> 实测退化为 <c>E_FAIL</c>，故一律用 <c>SqlState</c>。
+    /// EF 的查询与 ExecuteSqlRaw 直接抛 provider 异常，未被包装为 DbUpdateException。
+    /// </summary>
+    private static bool IsTableMissing(Exception exception)
+    {
+        for (var inner = exception; inner is not null; inner = inner.InnerException)
+        {
+            var typeName = inner.GetType().Name;
+
+            if (typeName.Equals("PostgresException", StringComparison.Ordinal)
+                && inner is System.Data.Common.DbException { SqlState: "42P01" })
+                return true;
+
+            if (typeName.Equals("MySqlException", StringComparison.Ordinal)
+                && inner is System.Data.Common.DbException mySql
+                && (mySql.SqlState == "42S02" || mySql.ErrorCode == 1146))
+                return true;
+
+            if (typeName.Equals("SqliteException", StringComparison.Ordinal)
+                && !string.IsNullOrEmpty(inner.Message)
+                && inner.Message.Contains("no such table", StringComparison.OrdinalIgnoreCase))
+                return true;
+        }
         return false;
     }
 }

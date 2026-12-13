@@ -871,6 +871,7 @@ class PalDDD.EventLog.EventLogDbContext
   property Microsoft.EntityFrameworkCore.DbSet<PalDDD.EventLog.StoredEvent> Events
   property Microsoft.EntityFrameworkCore.DbSet<PalDDD.EventLog.EventLogGlobalPositionAllocator> GlobalPositionAllocators
   property System.Boolean UseBinaryEventId
+  property Microsoft.EntityFrameworkCore.DbSet<PalDDD.EventLog.EventLogWatermark> Watermarks
   method System.Threading.Tasks.ValueTask<PalDDD.EventLog.AppendEventsResult> AppendAsync(System.String streamName, PalDDD.EventLog.ExpectedStreamVersion expectedVersion, System.Collections.Generic.IReadOnlyList<PalDDD.EventLog.EventData> events, System.Threading.CancellationToken cancellationToken)
   method System.Threading.Tasks.Task<System.Int32> CountMissingBinaryEventIdsAsync(System.Threading.CancellationToken cancellationToken)
   method System.Threading.Tasks.ValueTask<System.Int64> GetStreamVersionAsync(System.String streamName, System.Threading.CancellationToken cancellationToken)
@@ -886,6 +887,12 @@ class PalDDD.EventLog.EventLogGlobalPositionAllocator
 class PalDDD.EventLog.EventLogPositionReserver
   ctor(System.Int32 chunkSize)
   method System.Threading.Tasks.ValueTask<System.Int64> ReserveAsync(PalDDD.EventLog.EventLogDbContext context, System.Int32 count, System.Threading.CancellationToken cancellationToken)
+class PalDDD.EventLog.EventLogWatermark
+  ctor()
+  property System.String Id
+  property System.Int64 Watermark
+  field const System.String SingletonId = default
+  method PalDDD.EventLog.EventLogWatermark Create(System.Int64 watermark)
 static class PalDDD.EventLog.ServiceCollectionExtensions
   method Microsoft.Extensions.DependencyInjection.IServiceCollection AddPalEventLogEfCore(Microsoft.Extensions.DependencyInjection.IServiceCollection services, System.Int32 chunkSize)
 class PalDDD.EventLog.StoredEvent

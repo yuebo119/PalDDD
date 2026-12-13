@@ -33,7 +33,7 @@ CREATE TABLE event_log_watermark (
 | 已执行 | 每次追加成功后推进水位 | 只返回水位以内的行 |
 | 未执行 | 写入照常成功，跳过水位推进并累加 `paldd.eventlog.watermark_skipped` | 不限制上界，行为与升级前一致 |
 
-栈覆盖：Dapper 栈与 PalORM 栈（含三方言）已实现。InMemory 栈的位置在进程锁内分配、无提交序问题，不需要水位。EF Core 栈尚未实现，`ReadAllAsync` 行为不变。
+栈覆盖：Dapper 栈、PalORM 栈（含三方言）与 EF Core 栈已实现。EF Core 栈的水位表由 `EventLogDbContext` 模型定义（表名与列名对齐本 DDL），新库经 `EnsureCreated` 或迁移自动建表，已部署的库需生成迁移或手工执行本 DDL。InMemory 栈的位置在进程锁内分配、无提交序问题，不需要水位。
 
 未执行 DDL 时不存在位置洞保护。该指标持续增长即表示未建表。
 
