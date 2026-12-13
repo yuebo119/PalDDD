@@ -231,14 +231,17 @@ public static class PalActivitySource
 /// EventsConsumed/OutboxPending/SagaActive/BehaviorDuration）——声明但框架零调用，
 /// 误导用户认为会产出数据。需要这些指标时在调用方自行 Meter.CreateCounter 并 Add。
 /// <para>
-/// 📐 <b>零 tag 设计声明（v25 P3 勘正族 C11 · ITM-229 精神显式化）</b>：全部 33 个活 Counter
+/// 📐 <b>零 tag 设计声明（v25 P3 勘正族 C11 · ITM-229 精神显式化）</b>：全部 36 个活 Counter
 /// （计数沿革：v71 增 SagaScanFailed；v72 勘正同步为当时计数；v3.0.0 增
 /// <c>paldd.outbox.dead</c> 与 <c>paldd.outbox.persist_failed</c> 后此处计数再次未同步，
 /// 2026-09-23 复查修正为 23；2026-10-18 ADR-030 遥测接入增五个 <c>paldd.stream.*</c> 计数器
 /// 后为 28；2026-10-21 评审补计 ADR-031 的 <c>paldd.stream.attached</c> /
 /// <c>paldd.stream.gap</c> 后为 30；2026-11-07 审计 S3 补计
 /// <c>paldd.broker.consume_failed</c> / <c>paldd.broker.publish_failed</c> 后为 32；
-/// 2026-12-12 T0-04 增 <c>paldd.entity.event_chain_truncated</c> 后为 33）
+/// 2026-12-12 T0-04 增 <c>paldd.entity.event_chain_truncated</c> 后为 33；
+/// 2026-12-13 T2-01 增 <c>paldd.eventlog.watermark_skipped</c> 后为 34；
+/// 2026-12-14 T4-07 增 <c>paldd.projection.lease_renewal_failed</c> 与
+/// <c>paldd.projection.lease_stolen</c> 后为 36）
 /// 有意零 tag——框架层零分配纪律（无 tag 的 <c>Add(T)</c> 是零额外分配路径，带 tag 调用引入
 /// 键值对构造开销）+ 指标基数安全（事件类型/投影名/流名等维度随业务无界增长，tag 化会造成
 /// 时序库基数爆炸）。调用方需要维度时用自身 <c>Meter.CreateCounter</c> 自建带 tag Counter；
@@ -422,4 +425,12 @@ public static class PalMetrics
     /// <summary>broker 发布失败总数（路由失败 / 连接断 / 确认失败）</summary>
     public static readonly Counter<long> BrokerPublishFailed = Meter.CreateCounter<long>(
         "paldd.broker.publish_failed", description: "broker 发布失败总数（路由失败/连接断/确认失败）");
+
+    /// <summary>投影租约续期失败数（返回 false 或抛异常后停止该条续期）</summary>
+    public static readonly Counter<long> ProjectionLeaseRenewalFailed = Meter.CreateCounter<long>(
+        "paldd.projection.lease_renewal_failed", description: "投影租约续期失败数");
+
+    /// <summary>投影租约续期时发现租约已被接管而停止续期数</summary>
+    public static readonly Counter<long> ProjectionLeaseStolen = Meter.CreateCounter<long>(
+        "paldd.projection.lease_stolen", description: "投影租约续期时发现已被接管数");
 }

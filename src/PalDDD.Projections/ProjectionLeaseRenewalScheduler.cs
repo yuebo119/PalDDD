@@ -27,6 +27,7 @@
 // ✅ AOT 安全：零反射、零动态代码。
 // ─────────────────────────────────────────────────────────────
 
+using PalDDD.Core.Diagnostics;
 using PalDDD.Core.Logging;
 
 namespace PalDDD.Projections;
@@ -253,6 +254,8 @@ internal static class ProjectionLeaseRenewalScheduler
                     checkpoints[c], now, entry.Timeout, ct).ConfigureAwait(false);
                 if (!renewed)
                 {
+                    PalMetrics.ProjectionLeaseRenewalFailed.Add(1);
+                    PalMetrics.ProjectionLeaseStolen.Add(1);
                     Warn(entry,
                         $"Projection '{entry.ProjectionName}' lease renewal failed for position {checkpoints[c].Position}; "
                         + "another worker may take over and project concurrently.");
@@ -267,6 +270,7 @@ internal static class ProjectionLeaseRenewalScheduler
         {
             // R13 F13：续期故障不得覆盖 handler 结果——记一次后停止该条续期，
             // 租约由 LeaseDuration 兜底（与修前 StopLeaseHeartbeatAsync 的告警同义）。
+            PalMetrics.ProjectionLeaseRenewalFailed.Add(1);
             Warn(entry,
                 $"Projection '{entry.ProjectionName}' lease heartbeat failed; handler result is authoritative: {ex.Message}");
             Volatile.Write(ref entry.Stopped, 1);

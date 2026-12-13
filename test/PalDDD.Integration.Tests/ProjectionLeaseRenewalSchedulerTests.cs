@@ -1,4 +1,5 @@
 using PalDDD.Projections;
+using PalDDD.Testing;
 
 namespace PalDDD.Integration.Tests;
 
@@ -125,6 +126,112 @@ public sealed class ProjectionLeaseRenewalSchedulerTests
 
     private static ProjectionCheckpoint Checkpoint(string projectionName)
         => new(projectionName, "test-source", "0", ProjectionCheckpointStatus.Processing, DateTimeOffset.UtcNow);
+
+    [Test]
+    [NotInParallel("projection-lease-scheduler")]
+    public async Task RenewalFailure_IncrementsLeaseRenewalAndStolenCounters()
+    {
+        using var renewalListener = new RecordingMeterListener("paldd.projection.lease_renewal_failed");
+        using var stolenListener = new RecordingMeterListener("paldd.projection.lease_stolen");
+        var store = new FalseRenewalStore();
+        var registration = ProjectionLeaseRenewalScheduler.Register(
+            store,
+            [Checkpoint("stolen")],
+            TimeSpan.FromMilliseconds(60),
+            "stolen-projection",
+            null,
+            TimeProvider.System);
+
+        try
+        {
+            var deadline = DateTime.UtcNow.AddSeconds(5);
+            while (store.RenewCalls == 0 && DateTime.UtcNow < deadline)
+                await Task.Delay(25);
+
+            await Task.Delay(125);
+            await Assert.That(store.RenewCalls).IsGreaterThanOrEqualTo(1)
+                .Because("租约续期返回 false 时调度器必须实际调用 Store 续期");
+            await Assert.That(renewalListener.Measurements.Sum()).IsEqualTo(1)
+                .Because("续期失败必须计入 lease_renewal_failed 且只记一次（Stopped 后不再续期）");
+            await Assert.That(stolenListener.Measurements.Sum()).IsEqualTo(1)
+                .Because("续期返回 false 表示租约已被接管，必须计入 lease_stolen");
+        }
+        finally
+        {
+            registration.Dispose();
+        }
+    }
+
+    [Test]
+    [NotInParallel("projection-lease-scheduler")]
+    public async Task RenewalException_IncrementsOnlyRenewalFailedCounter()
+    {
+        using var renewalListener = new RecordingMeterListener("paldd.projection.lease_renewal_failed");
+        using var stolenListener = new RecordingMeterListener("paldd.projection.lease_stolen");
+        var store = new ThrowingRenewalStore();
+        var registration = ProjectionLeaseRenewalScheduler.Register(
+            store,
+            [Checkpoint("throwing")],
+            TimeSpan.FromMilliseconds(60),
+            "throwing-projection",
+            null,
+            TimeProvider.System);
+
+        try
+        {
+            var deadline = DateTime.UtcNow.AddSeconds(5);
+            while (store.RenewCalls == 0 && DateTime.UtcNow < deadline)
+                await Task.Delay(25);
+
+            await Task.Delay(125);
+            await Assert.That(store.RenewCalls).IsGreaterThanOrEqualTo(1)
+                .Because("续期抛异常时调度器必须实际调用 Store 续期");
+            await Assert.That(renewalListener.Measurements.Sum()).IsEqualTo(1)
+                .Because("续期抛异常必须计入 lease_renewal_failed 且只记一次");
+            await Assert.That(stolenListener.Measurements.Sum()).IsEqualTo(0)
+                .Because("续期抛异常不是已被接管，不得计入 lease_stolen");
+        }
+        finally
+        {
+            registration.Dispose();
+        }
+    }
+
+    /// <summary>续期返回 false 的 Store（模拟租约已被他人接管）。</summary>
+    private sealed class FalseRenewalStore : IProjectionLeaseRenewalStore
+    {
+        private int _renewCalls;
+
+        public int RenewCalls => Volatile.Read(ref _renewCalls);
+
+        public ValueTask<bool> RenewLeaseAsync(
+            ProjectionCheckpoint checkpoint,
+            DateTimeOffset now,
+            TimeSpan processingTimeout,
+            CancellationToken ct = default)
+        {
+            Interlocked.Increment(ref _renewCalls);
+            return ValueTask.FromResult(false);
+        }
+    }
+
+    /// <summary>续期直接抛异常的 Store。</summary>
+    private sealed class ThrowingRenewalStore : IProjectionLeaseRenewalStore
+    {
+        private int _renewCalls;
+
+        public int RenewCalls => Volatile.Read(ref _renewCalls);
+
+        public ValueTask<bool> RenewLeaseAsync(
+            ProjectionCheckpoint checkpoint,
+            DateTimeOffset now,
+            TimeSpan processingTimeout,
+            CancellationToken ct = default)
+        {
+            Interlocked.Increment(ref _renewCalls);
+            throw new InvalidOperationException("renewal store unavailable");
+        }
+    }
 
     /// <summary>第一次读返回当前时间（供 Register 初始化），此后抛异常。</summary>
     private sealed class ThrowAfterFirstUseTimeProvider : TimeProvider
