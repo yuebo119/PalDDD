@@ -2,12 +2,14 @@
 
   <PropertyGroup>
     <RootNamespace>PalDDD.Compression.Native</RootNamespace>
-    <Description>Pal.DDD 压缩抽象层的原生绑定适配器 — 通过 NativeCompressions 提供 LZ4 / ZStandard / OpenZL 压缩支持。依赖原生二进制，不可 AOT。</Description>
+    <Description>Pal.DDD 压缩抽象层的原生绑定适配器 — 通过 NativeCompressions 提供 LZ4 / ZStandard / OpenZL 压缩支持。</Description>
     <!-- Justification（八轮评审 P3 注明）：
          CA1812 — internal 压缩器由 DI 容器动态实例化（TryAddEnumerable），分析器看不到调用点
          CA1716 — GZip/Deflate 等算法名与系统类型名刻意同名，属领域术语而非遮蔽冲突 -->
     <NoWarn>$(NoWarn);CA1812;CA1716</NoWarn>
-    <!-- 原生二进制绑定不支持 AOT -->
+    <!-- T3-06：NativeCompressions.LZ4.Core/Zstandard.Core 未标记 AOT 兼容
+         （IL3058 实测），库级声明必须保持 false；应用级 NativeAOT 仍由
+         PalDDD.CompressionNativeAotProbe 探针覆盖三算法往返。 -->
     <IsAotCompatible>false</IsAotCompatible>
     <IsTrimmable>false</IsTrimmable>
     <VerifyReferenceAotCompatibility>false</VerifyReferenceAotCompatibility>

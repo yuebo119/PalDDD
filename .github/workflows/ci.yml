@@ -349,6 +349,12 @@ jobs:
       - name: Run AOT-published binary (AotSample)
         run: ./samples/PalDDD.AotSample/bin/Release/net11.0/linux-x64/publish/PalDDD.AotSample
 
+      - name: PublishAot verify (CompressionNativeAotProbe)
+        run: dotnet publish samples/PalDDD.CompressionNativeAotProbe/PalDDD.CompressionNativeAotProbe.csproj -c Release -r linux-x64 -p:PublishAot=true --verbosity normal
+
+      - name: Run AOT-published binary (CompressionNativeAotProbe)
+        run: ./samples/PalDDD.CompressionNativeAotProbe/bin/Release/net11.0/linux-x64/publish/PalDDD.CompressionNativeAotProbe
+
   dapper-aot-probe:
     # 2026-10-21 R8：Dapper 栈批量路径的 AOT 守卫。此前 aot-verify 只发布两个样本，
     # Dapper 探针不在 CI——private 嵌套行类型导致拦截器静默回落（PG AppendSingleRow /
