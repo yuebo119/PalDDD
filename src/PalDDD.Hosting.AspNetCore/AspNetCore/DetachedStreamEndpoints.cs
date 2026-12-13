@@ -94,7 +94,7 @@ public static class DetachedStreamEndpoints
                 await context.Response.WriteAsJsonAsync(
                     ValidationProblemResponseFactory.CreateBadRequest(StatusCodes.Status400BadRequest, $"Invalid query binding: {ex.Message}"),
                     PalAspNetCoreJsonContext.Default.ValidationProblemResponse,
-                    contentType: null, cancellationToken: context.RequestAborted).ConfigureAwait(false);
+                    contentType: ProblemResponseContentType.Value, cancellationToken: context.RequestAborted).ConfigureAwait(false);
                 return;
             }
             await StartAndAttachAsync(context, query, itemJsonTypeInfo, eventSelector, idSelector, keepAliveInterval)
@@ -161,7 +161,7 @@ public static class DetachedStreamEndpoints
                 ValidationProblemResponseFactory.CreateInvalidBody(
                     "Query binding returned null. Ensure all required query parameters are provided."),
                 PalAspNetCoreJsonContext.Default.ValidationProblemResponse,
-                contentType: null, cancellationToken: context.RequestAborted).ConfigureAwait(false);
+                contentType: ProblemResponseContentType.Value, cancellationToken: context.RequestAborted).ConfigureAwait(false);
             return;
         }
 
@@ -332,7 +332,7 @@ public static class DetachedStreamEndpoints
         await context.Response.WriteAsJsonAsync(
             ValidationProblemResponseFactory.Create(ex),
             PalAspNetCoreJsonContext.Default.ValidationProblemResponse,
-            contentType: null, cancellationToken: context.RequestAborted).ConfigureAwait(false);
+            contentType: ProblemResponseContentType.Value, cancellationToken: context.RequestAborted).ConfigureAwait(false);
     }
 
     private static async Task WriteProblemAsync(HttpContext context, int statusCode, string message)
@@ -353,6 +353,6 @@ public static class DetachedStreamEndpoints
                 statusCode,
                 [new ValidationProblemError("run", message)]),
             PalAspNetCoreJsonContext.Default.ValidationProblemResponse,
-            contentType: null, cancellationToken: context.RequestAborted).ConfigureAwait(false);
+            contentType: ProblemResponseContentType.Value, cancellationToken: context.RequestAborted).ConfigureAwait(false);
     }
 }

@@ -220,6 +220,30 @@ public sealed class ExceptionMiddlewareTests
         yield return () => new InvalidOperationException("response already started");
     }
 
+    [Test]
+    public async Task InvokeAsync_ErrorResponses_UseProblemJsonContentType()
+    {
+        // T2-07（2026-12-13）：错误体媒体类型为 RFC 7807 的 application/problem+json
+        //（此前统一 application/json；客户端无法按媒体类型区分成功与问题响应）。
+        (RequestDelegate Next, int ExpectedStatus)[] cases =
+        [
+            (_ => throw new PalValidationException([new PalValidationError("p", "m")]), StatusCodes.Status400BadRequest),
+            (_ => throw new HandlerNotFoundException(typeof(MissingCommand)), StatusCodes.Status404NotFound),
+            (_ => throw new TimeoutException(), StatusCodes.Status504GatewayTimeout),
+            (_ => throw new InvalidOperationException("boom"), StatusCodes.Status500InternalServerError),
+        ];
+
+        foreach (var (next, expectedStatus) in cases)
+        {
+            var middleware = new ExceptionMiddleware(next, NullPalLogger<ExceptionMiddleware>.Instance);
+            var context = CreateContext();
+            await middleware.InvokeAsync(context);
+
+            await Assert.That(context.Response.StatusCode).IsEqualTo(expectedStatus);
+            await Assert.That(context.Response.ContentType).IsEqualTo("application/problem+json");
+        }
+    }
+
     private static string ReadBody(HttpContext context)
     {
         context.Response.Body.Position = 0;

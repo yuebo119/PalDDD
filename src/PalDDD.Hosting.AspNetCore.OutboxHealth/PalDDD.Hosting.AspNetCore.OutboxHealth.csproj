@@ -22,4 +22,10 @@
   </ItemGroup>
 
   <ItemGroup><Using Include="PalDDD.Transactions" Alias="Transactions"/></ItemGroup>
+
+  <!-- T2-07：健康检查去重与 Outbox 探测逻辑与 Hosting 共享源码（单一出处）。 -->
+  <ItemGroup>
+    <Compile Include="..\PalDDD.Shared\HealthCheckNameDeduplication.cs" Link="Shared\HealthCheckNameDeduplication.cs" />
+    <Compile Include="..\PalDDD.Shared\OutboxHealthProbe.cs" Link="Shared\OutboxHealthProbe.cs" />
+  </ItemGroup>
 </Project>

@@ -36,6 +36,8 @@
 
 - **PG 通知器退化为信号源**：升级后请注意——注册了 `AddPalOutbox()` 的宿主，LISTEN/NOTIFY 收到通知后不再由通知器自己再跑一条批处理循环，而是唤醒后台轮询循环立即执行（经 `IOutboxWakeUpSignal`）。效果是消除轮询周期延迟，且同一时刻只有一条投递循环在跑；未调用 `AddPalOutbox()` 时回退为原形态。
 
+- **错误响应媒体类型改为 `application/problem+json`**：升级后请注意——框架写入的 4xx/5xx 问题响应（验证失败 400、处理器缺失 404、请求体超限 413、超时 504、未处理异常 500、流式端点的 400/404/409/503）的 `Content-Type` 由 `application/json; charset=utf-8` 改为 RFC 7807 的 `application/problem+json`。响应体结构不变；按精确媒体类型字符串匹配的客户端需放宽为前缀匹配或按状态码分支。健康检查等 200 响应与命令/查询成功响应不受影响。
+
 ### 变更要点
 
 - **Kafka 批量位点提交与 Retention 条件并行**：Kafka 确认路径按分区聚合位点后单次提交；`IRetentionStore` 新增方言条件并行能力，`RetentionProcessor` 按方言并行清理。〔内部〕
@@ -84,6 +86,8 @@
 - **投影续租改为进程级调度**：修前每条消息都新建取消源与定时器并跑一次 LINQ 去重，本机实测 50.8 µs / 13.9 KB 每条；现改为进程级单一扫描循环加在飞租约表，逐条只付注册/注销，实测 2.2 µs / 457 B 每条，续期节奏与失败告警语义不变。
 
 - **内存 Outbox 成本与积压解耦**：修前租约与批量标记随积压线性增长（积压 50 万时 69.8 ms / 79 MB 每批）；现以「主存储 + 到期优先队列」重写，同一场景 0.27 ms / 30 KB，单批端到端从 134 µs/条降到 4 µs/条。
+
+- **健康检查去重与 Outbox 探测共享单一出处**：Hosting 的 `EnsureUniqueHealthCheckNames` 与可选包 OutboxHealth 的 PostConfigure 原为两处同构实现（注释要求同步），现抽到 `src/PalDDD.Shared` 源码链接共享；两个 `PalOutboxHealthCheck` 的探测逻辑同样收敛到共享 `OutboxHealthProbe`。行为与公共 API 不变（检查类保留各自的可见性与构造签名）。〔内部〕
 
 - **Kafka 批量确认聚合**：批量订阅结算从「每条命令单独入队并各等一轮」改为整批一次入队、共享一个完成信号；顺序与门控（自动存储模式下为空操作、Seek 逆序）与逐条路径一致。
 

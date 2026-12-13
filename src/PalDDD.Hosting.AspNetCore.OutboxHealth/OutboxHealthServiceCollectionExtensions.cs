@@ -1,7 +1,6 @@
 using Microsoft.Extensions.DependencyInjection;
-using Microsoft.Extensions.Diagnostics.HealthChecks;
 using PalDDD.Core.Logging;
-using PalDDD.Transactions;
+using PalDDD.Shared;
 
 namespace PalDDD.Hosting.AspNetCore.OutboxHealth;
 
@@ -18,36 +17,11 @@ public static class OutboxHealthServiceCollectionExtensions
     public static IServiceCollection AddPalOutboxHealthCheck(this IServiceCollection services)
     {
         ArgumentNullException.ThrowIfNull(services);
-        // R11 F2/F3：可选包也是 Hosting 注册入口——自带日志门面与健康检查去重，
-        // 与 AddPalHealthChecks 并用时不再因重名 outbox 让 /health 抛异常。
-        // 去重逻辑与 Hosting 的 EnsureUniqueHealthCheckNames 同构（本包刻意不引用
-        // Hosting，避免为 12 行逻辑传递整个适配层）。
+        // T2-07（2026-12-13）：去重逻辑与 Hosting 的 EnsureUniqueHealthCheckNames 共享
+        // src/PalDDD.Shared 单一出处（本包仍不引用 Hosting，只源码链接共享文件）——
+        // 原实现两处同构 40 行，注释要求两处同步，漂移风险随改动累积。
         services.EnsurePalLoggerFacade();
-        if (!services.Any(static descriptor => descriptor.ServiceType == typeof(PalOutboxHealthDeduplicationMarker)))
-        {
-            services.AddSingleton<PalOutboxHealthDeduplicationMarker>();
-            services.AddOptions<HealthCheckServiceOptions>().PostConfigure(options =>
-            {
-                // R13 F7：与 Hosting 的 EnsureUniqueHealthCheckNames 同步改为保留最后一次
-                // （原实现保留首个，与注释相反；两种注册顺序各错一半）。
-                var snapshot = options.Registrations.ToList();
-                var lastIndexByName = new Dictionary<string, int>(StringComparer.Ordinal);
-                for (var i = 0; i < snapshot.Count; i++)
-                    lastIndexByName[snapshot[i].Name] = i;
-
-                List<HealthCheckRegistration>? duplicates = null;
-                for (var i = 0; i < snapshot.Count; i++)
-                {
-                    if (lastIndexByName[snapshot[i].Name] != i)
-                        (duplicates ??= []).Add(snapshot[i]);
-                }
-
-                if (duplicates is null)
-                    return;
-                foreach (var duplicate in duplicates)
-                    options.Registrations.Remove(duplicate);
-            });
-        }
+        HealthCheckNameDeduplication.EnsureUnique(services, typeof(PalOutboxHealthDeduplicationMarker));
         services.AddHealthChecks()
             .AddCheck<PalOutboxHealthCheck>("outbox", tags: ["pal", "persistence"]);
         return services;

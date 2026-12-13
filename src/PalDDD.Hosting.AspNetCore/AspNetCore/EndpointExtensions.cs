@@ -155,7 +155,7 @@ public static class EndpointExtensions
                 await context.Response.WriteAsJsonAsync(
                     ValidationProblemResponseFactory.CreateBadRequest(StatusCodes.Status400BadRequest, $"Invalid query binding: {ex.Message}"),
                     PalAspNetCoreJsonContext.Default.ValidationProblemResponse,
-                    contentType: null, cancellationToken: context.RequestAborted).ConfigureAwait(false);
+                    contentType: ProblemResponseContentType.Value, cancellationToken: context.RequestAborted).ConfigureAwait(false);
                 return;
             }
             if (query is null)
@@ -170,7 +170,7 @@ public static class EndpointExtensions
                     ValidationProblemResponseFactory.CreateInvalidBody(
                         "Query binding returned null. Ensure all required query parameters are provided."),
                     PalAspNetCoreJsonContext.Default.ValidationProblemResponse,
-                    contentType: null, cancellationToken: context.RequestAborted).ConfigureAwait(false);
+                    contentType: ProblemResponseContentType.Value, cancellationToken: context.RequestAborted).ConfigureAwait(false);
                 return;
             }
             var dispatcher = context.RequestServices.GetRequiredService<CQRS.Dispatcher>();
@@ -250,7 +250,7 @@ public static class EndpointExtensions
                 await context.Response.WriteAsJsonAsync(
                     ValidationProblemResponseFactory.CreateBadRequest(StatusCodes.Status400BadRequest, $"Invalid query binding: {ex.Message}"),
                     PalAspNetCoreJsonContext.Default.ValidationProblemResponse,
-                    contentType: null, cancellationToken: context.RequestAborted).ConfigureAwait(false);
+                    contentType: ProblemResponseContentType.Value, cancellationToken: context.RequestAborted).ConfigureAwait(false);
                 return;
             }
             if (query is null)
@@ -261,7 +261,7 @@ public static class EndpointExtensions
                     ValidationProblemResponseFactory.CreateInvalidBody(
                         "Query binding returned null. Ensure all required query parameters are provided."),
                     PalAspNetCoreJsonContext.Default.ValidationProblemResponse,
-                    contentType: null, cancellationToken: context.RequestAborted).ConfigureAwait(false);
+                    contentType: ProblemResponseContentType.Value, cancellationToken: context.RequestAborted).ConfigureAwait(false);
                 return;
             }
             await StreamQueryCoreAsync(
@@ -609,7 +609,7 @@ public static class EndpointExtensions
             await context.Response.WriteAsJsonAsync(
                 ValidationProblemResponseFactory.CreateUnsupportedContentType(),
                 PalAspNetCoreJsonContext.Default.ValidationProblemResponse,
-                contentType: null, cancellationToken: context.RequestAborted).ConfigureAwait(false);
+                contentType: ProblemResponseContentType.Value, cancellationToken: context.RequestAborted).ConfigureAwait(false);
             return (false, default);
         }
         T? body;
@@ -629,7 +629,7 @@ public static class EndpointExtensions
             await context.Response.WriteAsJsonAsync(
                 ValidationProblemResponseFactory.CreateInvalidBody("Request body is not valid JSON."),
                 PalAspNetCoreJsonContext.Default.ValidationProblemResponse,
-                contentType: null, cancellationToken: context.RequestAborted).ConfigureAwait(false);
+                contentType: ProblemResponseContentType.Value, cancellationToken: context.RequestAborted).ConfigureAwait(false);
             return (false, default);
         }
         catch (CQRS.PalValidationException ex)
@@ -647,7 +647,7 @@ public static class EndpointExtensions
             await context.Response.WriteAsJsonAsync(
                 ValidationProblemResponseFactory.CreateInvalidBody("Request body is required."),
                 PalAspNetCoreJsonContext.Default.ValidationProblemResponse,
-                contentType: null, cancellationToken: context.RequestAborted).ConfigureAwait(false);
+                contentType: ProblemResponseContentType.Value, cancellationToken: context.RequestAborted).ConfigureAwait(false);
             return (false, default);
         }
         return (true, body);
@@ -667,7 +667,7 @@ public static class EndpointExtensions
         await context.Response.WriteAsJsonAsync(
             response,
             PalAspNetCoreJsonContext.Default.ValidationProblemResponse,
-            contentType: null,
+            contentType: ProblemResponseContentType.Value,
             cancellationToken: ct).ConfigureAwait(false);
     }
 }

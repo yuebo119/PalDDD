@@ -388,6 +388,9 @@ public sealed partial class DetachedStreamTests
 
         await Assert.That(attach.StatusCode).IsEqualTo(System.Net.HttpStatusCode.BadRequest)
             .Because("超过 MaxLastEventIdLength 的续跑位置必须以 400 拒绝");
+        // T2-07（2026-12-13）：流式端点的问题响应同样用 RFC 7807 媒体类型
+        await Assert.That(attach.Content.Headers.ContentType?.MediaType).IsEqualTo("application/problem+json")
+            .Because("错误响应媒体类型应为 application/problem+json");
     }
 
     /// <summary>带所有者头的请求（所有权用例：启动/附着/取消三形态共用）。</summary>

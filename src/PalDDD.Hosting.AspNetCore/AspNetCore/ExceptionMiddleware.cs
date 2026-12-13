@@ -56,7 +56,7 @@ public sealed class ExceptionMiddleware
             await context.Response.WriteAsJsonAsync(
                 response,
                 PalAspNetCoreJsonContext.Default.ValidationProblemResponse,
-                contentType: null,
+                contentType: ProblemResponseContentType.Value,
                 cancellationToken: context.RequestAborted).ConfigureAwait(false);
         }
         catch (CQRS.HandlerNotFoundException ex)
@@ -82,7 +82,7 @@ public sealed class ExceptionMiddleware
             await context.Response.WriteAsJsonAsync(
                 response,
                 PalAspNetCoreJsonContext.Default.HandlerNotFoundProblemResponse,
-                contentType: null,
+                contentType: ProblemResponseContentType.Value,
                 cancellationToken: context.RequestAborted).ConfigureAwait(false);
         }
         catch (BadHttpRequestException ex)
@@ -102,7 +102,7 @@ public sealed class ExceptionMiddleware
             await context.Response.WriteAsJsonAsync(
                 response,
                 PalAspNetCoreJsonContext.Default.ValidationProblemResponse,
-                contentType: null,
+                contentType: ProblemResponseContentType.Value,
                 cancellationToken: context.RequestAborted).ConfigureAwait(false);
         }
         catch (TimeoutException ex)
@@ -125,7 +125,7 @@ public sealed class ExceptionMiddleware
             await context.Response.WriteAsJsonAsync(
                 response,
                 PalAspNetCoreJsonContext.Default.GatewayTimeoutProblemResponse,
-                contentType: null,
+                contentType: ProblemResponseContentType.Value,
                 cancellationToken: context.RequestAborted).ConfigureAwait(false);
         }
         catch (OperationCanceledException)
@@ -148,7 +148,7 @@ public sealed class ExceptionMiddleware
             await context.Response.WriteAsJsonAsync(
                 response,
                 PalAspNetCoreJsonContext.Default.InternalServerErrorProblemResponse,
-                contentType: null,
+                contentType: ProblemResponseContentType.Value,
                 cancellationToken: context.RequestAborted).ConfigureAwait(false);
         }
     }

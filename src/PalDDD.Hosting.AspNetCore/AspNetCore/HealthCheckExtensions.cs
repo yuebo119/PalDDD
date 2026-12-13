@@ -8,7 +8,7 @@ using Microsoft.AspNetCore.Routing;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Diagnostics.HealthChecks;
 using PalDDD.Core.Logging;
-using System.Diagnostics.CodeAnalysis;
+using PalDDD.Shared;
 
 namespace PalDDD.Hosting.AspNetCore;
 
@@ -93,32 +93,9 @@ public static class HealthCheckExtensions
     /// </summary>
     internal static IServiceCollection EnsureUniqueHealthCheckNames(this IServiceCollection services)
     {
-        if (services.Any(static descriptor => descriptor.ServiceType == typeof(PalHealthCheckDeduplicationMarker)))
-            return services;
-
-        services.AddSingleton<PalHealthCheckDeduplicationMarker>();
-        services.AddOptions<HealthCheckServiceOptions>().PostConfigure(options =>
-        {
-            // R13 F7：保留**最后一次**注册（后注册者覆盖先注册者，与注释/DI 惯例一致）。
-            // 原实现保留首个：两种注册顺序各错一半——用户先注册 "outbox" 时框架检查被
-            // 顶替；框架先注册时用户的后注册被丢弃。幸存者 Tags 决定 tag 过滤端点是否包含该项。
-            var snapshot = options.Registrations.ToList();
-            var lastIndexByName = new Dictionary<string, int>(StringComparer.Ordinal);
-            for (var i = 0; i < snapshot.Count; i++)
-                lastIndexByName[snapshot[i].Name] = i;
-
-            List<HealthCheckRegistration>? duplicates = null;
-            for (var i = 0; i < snapshot.Count; i++)
-            {
-                if (lastIndexByName[snapshot[i].Name] != i)
-                    (duplicates ??= []).Add(snapshot[i]);
-            }
-
-            if (duplicates is null)
-                return;
-            foreach (var duplicate in duplicates)
-                options.Registrations.Remove(duplicate);
-        });
+        // T2-07（2026-12-13）：去重实现抽到 src/PalDDD.Shared 单一出处，与可选包
+        // OutboxHealth 共享（R13 F7 的「保留最后一次」语义不变）。
+        HealthCheckNameDeduplication.EnsureUnique(services, typeof(PalHealthCheckDeduplicationMarker));
         return services;
     }
 
@@ -203,29 +180,14 @@ internal sealed class PalMessageBrokerHealthCheck(Message.IMessageBroker? broker
 }
 
 /// <summary>检查发件箱存储可用性 — 通过尝试 DB 查询探测</summary>
-[SuppressMessage("Design", "CA1031:Do not catch general exception types",
-    Justification = "健康检查需将依赖探针失败转换为 unhealthy 结果，需捕获 Exception 基类。")]
 internal sealed class PalOutboxHealthCheck : IHealthCheck
 {
     private readonly Transactions.IPalOutboxStore? _store;
 
     public PalOutboxHealthCheck(Transactions.IPalOutboxStore? store = null) => _store = store;
 
-    public async Task<HealthCheckResult> CheckHealthAsync(
+    // T2-07（2026-12-13）：探测逻辑与可选包 OutboxHealth 共享同一实现（src/PalDDD.Shared）。
+    public Task<HealthCheckResult> CheckHealthAsync(
         HealthCheckContext context, CancellationToken cancellationToken = default)
-    {
-        if (_store is null)
-            return HealthCheckResult.Degraded("发件箱存储未注册");
-
-        try
-        {
-            // 尝试获取待处理消息来验证数据库连接
-            await _store.GetPendingMessagesAsync(1, Transactions.IPalOutboxStore.DefaultMaxRetryCount, cancellationToken).ConfigureAwait(false);
-            return HealthCheckResult.Healthy("发件箱存储可用（DB 查询成功）");
-        }
-        catch (Exception ex) when (ex is not OperationCanceledException)
-        {
-            return HealthCheckResult.Unhealthy("发件箱存储不可用", ex);
-        }
-    }
+        => OutboxHealthProbe.CheckAsync(_store, cancellationToken);
 }

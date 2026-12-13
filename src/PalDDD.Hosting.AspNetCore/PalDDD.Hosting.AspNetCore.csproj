@@ -31,4 +31,10 @@
        编译期可见性不进发布包 -->
   <ItemGroup><InternalsVisibleTo Include="PalDDD.Hosting.AspNetCore.Tests"/><InternalsVisibleTo Include="PalDDD.Benchmarks"/></ItemGroup>
   <ItemGroup><Using Include="PalDDD.Core" Alias="Core"/><Using Include="PalDDD.CQRS" Alias="CQRS"/><Using Include="PalDDD.Core.Diagnostics" Alias="Diagnostics"/><Using Include="PalDDD.Messaging" Alias="Message"/><Using Include="PalDDD.Transactions" Alias="Transactions"/></ItemGroup>
+
+  <!-- T2-07：健康检查去重与 Outbox 探测逻辑与可选包 OutboxHealth 共享源码（单一出处）。 -->
+  <ItemGroup>
+    <Compile Include="..\PalDDD.Shared\HealthCheckNameDeduplication.cs" Link="Shared\HealthCheckNameDeduplication.cs" />
+    <Compile Include="..\PalDDD.Shared\OutboxHealthProbe.cs" Link="Shared\OutboxHealthProbe.cs" />
+  </ItemGroup>
 </Project>
