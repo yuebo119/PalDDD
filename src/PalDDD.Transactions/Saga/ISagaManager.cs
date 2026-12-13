@@ -11,10 +11,9 @@ namespace PalDDD.Transactions;
 /// <remarks>
 /// v5.0 接口公开化（2026-10-27，兑现 v65 P3 声明的「破坏性变更中开放外部实现」窗口）：
 /// 本接口原含 <c>internal</c> 成员使程序集外类型无法实现（CS0535），现该成员（非泛型
-/// 子 Saga 分派）整体移出接口——反射路由与 manager 实例状态无关（纯 object →
-/// ProcessEventAsync 路由），平移至框架内 <c>SagaChildDispatch</c> 静态分派器，不再属于
-/// manager 契约；若留在接口上（无论 internal 还是 public），public 面的 DAM 标注都会
-/// 与「AOT 兼容程序集公共面零 <c>RequiresDynamicCode</c>」红线冲突。
+/// 子 Saga 分派）整体移出接口——非泛型执行路由与 manager 实例状态无关（纯 object →
+/// ProcessEventAsync 路由），由 <c>ChildSagaStep</c> 的 <c>IChildSagaRuntime</c> 编译期
+/// 特化实现承担，不再属于 manager 契约。
 /// <see cref="InvalidateInterrupted"/>/<see cref="AcquireInvalidationFenceAsync"/> 为 DIM
 /// 空默认（无进程内中断条目语义的实现可直接放行）。外部程序集可实现本接口提供持久化
 /// manager；进程内语义（中断条目、失效集、决策栅栏）见 <see cref="DefaultSagaManager"/>。

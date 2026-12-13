@@ -1,46 +1,62 @@
 namespace PalDDD.Transactions.Tests;
 
 // ═══════════════════════════════════════════════════════════════
-// T3-01（2026-12-13）：IChildSagaRuntime 与 SagaChildDispatch 反射路径双轨等价
+// T3-02（2026-12-13）：ChildSagaStep / IChildSagaRuntime 编译期特化执行
 // ───────────────────────────────────────────────────────────────
-// T3-01 只切换分派面（ChildSagaStep 编译期特化实现 IChildSagaRuntime），旧反射分派器
-// 保留到 T3-02 删除。本测试锁定两条路径对同一子 Saga / 同一输入产出逐字等价的终态，
-// 作为 T3-01 的等价性证据；T3-02 删除 SagaChildDispatch 时同步移除旧路径断言。
+// T3-01 双轨等价已证明新路径与旧反射分派逐字等价；T3-02 删除旧分派器后，
+// 本文件保留新路径独立断言（子 Saga 输入事件路由 + 输出投影），作为
+// 删除后的回归锚点。
 // ═══════════════════════════════════════════════════════════════
 
 public sealed class ChildSagaRuntimeParityTests
 {
     [Test]
-    public async Task ChildSagaStep_ExecuteAsync_MatchesReflectionDispatch()
+    public async Task ChildSagaStep_ExecuteAsync_RoutesInputAndMarksChildState()
     {
         var step = new ChildSagaStep<ParityChildState, string, string>(
             "child",
             parent => "input",
             child => child.Mark);
 
-        var child = new ParityChildSaga();
+        var childSaga = new ParityChildSaga();
         var inputEvent = new ParityChildSaga.ChildSagaInputEvent("input");
+        var state = new ParityChildState();
 
-        var stateA = new ParityChildState();
-        var stateB = new ParityChildState();
+        var result = await ((IChildSagaRuntime)step).ExecuteAsync(
+            childSaga, state, inputEvent, CancellationToken.None).ConfigureAwait(false);
 
-        // 旧路径：SagaChildDispatch 反射分派（internal，IVT 可达）
-        var viaDispatch = await SagaChildDispatch.ExecuteAsync(
-            child, stateA, inputEvent, CancellationToken.None).ConfigureAwait(false);
+        await Assert.That(((ParityChildState)result).Mark).IsEqualTo("child-run");
+        await Assert.That(state.Mark).IsEqualTo("child-run");
+        await Assert.That(state.Status).IsEqualTo(result.Status);
+    }
 
-        // 新路径：IChildSagaRuntime 编译期特化
-        var viaRuntime = await ((IChildSagaRuntime)step).ExecuteAsync(
-            child, stateB, inputEvent, CancellationToken.None).ConfigureAwait(false);
+    [Test]
+    public async Task ChildSagaStep_ExecuteAsync_RejectsMismatchedRuntimeAndStateTypes()
+    {
+        var step = new ChildSagaStep<ParityChildState, string, string>(
+            "child",
+            parent => "input",
+            child => child.Mark);
 
-        await Assert.That(((ParityChildState)viaDispatch).Mark).IsEqualTo("child-run");
-        await Assert.That(((ParityChildState)viaRuntime).Mark).IsEqualTo("child-run");
-        await Assert.That(stateA.Status).IsEqualTo(stateB.Status);
+        await Assert.That(async () => await ((IChildSagaRuntime)step).ExecuteAsync(
+                new object(), new ParityChildState(), new object(), CancellationToken.None)
+                .ConfigureAwait(false))
+            .Throws<ArgumentException>();
+
+        await Assert.That(async () => await ((IChildSagaRuntime)step).ExecuteAsync(
+                new ParityChildSaga(), new OtherSagaState(), new object(), CancellationToken.None)
+                .ConfigureAwait(false))
+            .Throws<ArgumentException>();
     }
 }
 
 internal sealed class ParityChildState : SagaState
 {
     public string Mark { get; set; } = "";
+}
+
+internal sealed class OtherSagaState : SagaState
+{
 }
 
 internal sealed class ParityChildSaga : Saga<ParityChildState>

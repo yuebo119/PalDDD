@@ -25,8 +25,8 @@ namespace PalDDD.Transactions;
 /// 未知 SagaId 或二次恢复抛 <see cref="InvalidOperationException"/>（不再静默丢弃决策）。
 /// <b>本实现仅进程内</b>：中断条目随进程重启丢失。v5.0 起接口已公开化（原 internal 成员
 /// 转 public DIM），需要持久化的应用可实现 <see cref="ISagaManager"/> 替换本实现。<br/>
-/// 子 Saga 执行直接委托给子编排器的 ProcessEventAsync（非泛型分派经接口 DIM 默认实现
-/// 复用同程序集 <c>SagaChildDispatch</c>）。
+/// 子 Saga 执行直接委托给子编排器的 ProcessEventAsync（非泛型分派经
+/// <c>ChildSagaStep</c> 的 <c>IChildSagaRuntime</c> 编译期特化实现）。
 /// </remarks>
 public sealed class DefaultSagaManager : ISagaManager
 {

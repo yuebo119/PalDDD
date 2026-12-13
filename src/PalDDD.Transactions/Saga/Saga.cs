@@ -748,8 +748,6 @@ public abstract class Saga<TState> where TState : SagaState, new()
         // P3-SRC-401 声明（保留）：子 saga 含 InterruptStep 且未显式设 SagaManager 时，中断条目
         // 落入其临时 DefaultSagaManager 实例（执行完丢弃），滞留中断态无警告；含 Interrupt 的
         // 子 saga 必须显式设 SagaManager（见 InterruptStep 的 HITL 设计注释）。
-        // v5.0 接口公开化：原「临时 manager 使前提不可检测」所指的 manager 局部变量随非泛型
-        // 分派外移（SagaChildDispatch）已无使用，删除变量、声明语义不变。
 
         await SafeObserveStartedAsync(observer, current.SagaId, stepKey, ct).ConfigureAwait(false);
 
@@ -764,8 +762,8 @@ public abstract class Saga<TState> where TState : SagaState, new()
                 // Execute child saga via non-generic dispatch (avoids dynamic keyword)
                 var childEvent = new ChildSagaInputEvent(input);
                 // R3（P1-3）：GetTimestamp/GetElapsedTime 替代 Stopwatch.StartNew（Normal 车道同款）
-                // T3-01（2026-12-13）：非泛型分派改经 IChildSagaRuntime（ChildSagaStep 编译期特化
-                // 实现，零反射），取代 SagaChildDispatch 的反射路由；行为与反射路径逐字等价。
+                // T3-01/T3-02（2026-12-13/14）：非泛型分派经 IChildSagaRuntime
+                // （ChildSagaStep 编译期特化实现，零反射）；旧反射分派已删除。
                 var startTimestamp = System.Diagnostics.Stopwatch.GetTimestamp();
                 var finalChildState = await childStep.ExecuteAsync(
                     resolved, childState, childEvent, token).ConfigureAwait(false);

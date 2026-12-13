@@ -20,7 +20,7 @@ namespace PalDDD.Transactions;
 
 /// <summary>内部子 Saga 步骤接口——非泛型调度，提取输入/输出为 object。</summary>
 /// <remarks>T3-01（2026-12-13）：继承 <see cref="IChildSagaRuntime"/>，父 Saga 的子步骤执行
-/// 经接口调用编译期特化实现，不再经反射分派（<c>SagaChildDispatch</c> 的 GetMethod + Invoke）。</remarks>
+/// 经接口调用编译期特化实现，不再经反射分派。</remarks>
 internal interface IInternalChildSagaStep : IChildSagaRuntime
 {
     object? ExtractInput(SagaState parentState);
@@ -98,7 +98,6 @@ public sealed class ChildSagaStep<TChildState, TInput, TOutput> : SagaStep, IInt
     /// <c>Saga&lt;TChildState&gt;</c>（castclass，非反射），<paramref name="childState"/>
     /// 断言为 <c>TChildState</c>，直接调用 <c>ProcessEventAsync</c> 完成
     /// <c>ValueTask&lt;TChildState&gt;</c> 到 <c>ValueTask&lt;SagaState&gt;</c> 的收口。
-    /// 行为与 <c>SagaChildDispatch</c> 反射路径逐字等价（同一入口、同一状态类型）。
     /// </remarks>
     ValueTask<SagaState> IChildSagaRuntime.ExecuteAsync(
         object childSaga,

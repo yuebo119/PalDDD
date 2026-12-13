@@ -3,7 +3,7 @@
 // ────────────────────────────────────────────────────────────
 // 把非泛型上下文（object 子 Saga、SagaState 子状态、object 触发事件）路由到子 Saga 的
 // ProcessEventAsync。由 ChildSagaStep 以泛型特化实现（编译期已知 TChildState，类型检查
-// 用 castclass 而非反射），替代 SagaChildDispatch 的 GetMethod + Invoke + ValueTask 拆箱，
+// 用 castclass 而非反射），替代原反射分派（GetMethod + Invoke + ValueTask 拆箱），
 // 消除子 Saga 执行路径的反射面，为 AOT 声明恢复铺路。
 // ────────────────────────────────────────────────────────────
 
