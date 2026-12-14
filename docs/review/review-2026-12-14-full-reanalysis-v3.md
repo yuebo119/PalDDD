@@ -12,7 +12,8 @@
 | 类别 | 数量 |
 |---|---:|
 | 必修 | 11 |
-| 值得 | 9 |
+| 值得 | 6 |
+| 可选 | 2 |
 | 仅文档 | 3 |
 | 延后 | 12 |
 | 放弃 | 8 |
@@ -28,6 +29,7 @@
 | Saga 补偿后的异常路径 | 读 `Saga.cs:616-639` 与 `SagaCompensation.cs:155-169` | **确认且更严重**：补偿全部成功时 `RunAsync` 只把状态置为 `Compensated` 并返回，随后 `RunRetryLaneAsync` **仍然 `throw new AggregateException`**（`:637`）。所以不只是"补偿失败时丢终态"，补偿成功时也丢。修复点在 `ExecuteLeasedAsync` 的异常路径保存 `leased` |
 | AOT 门禁顺序 | 读 `ServiceRegistration.cs:209-215` | **确认**：`ThrowIfAotNotSupported()` 在 `if (!services.Any(IsTimeoutBehavior))` 之前；管道版本在之后 |
 | 框架内部是否有嵌套序列化调用点 | 扫描全部自定义 `JsonConverter` | 只有 `Core.SourceGen/IdentityGenerator.cs` 生成的 Id 类型 converter，不回调 `Serialize`。2.6 的可达性完全取决于用户自定义 converter |
+| 值得项再收缩 | 逐项复核原「值得 9 项」 | 2 项降为可选（Outbox 窗口兜底：后果是重复投递不是丢数据；EF 单次检测：收益随实体数变化），1 项并入相邻项（StreamRun 三处小修随字节预算与 SSE 预算同批），余 6 项 |
 
 三条被实测推翻的既有判断，作为"不做"的依据：
 
@@ -164,23 +166,27 @@
 
 ---
 
-## 3. 值得 9 项
+## 3. 值得 6 项
 
 有明确收益或已证实风险，但需要先量或成本略高。
 
 | # | 项 | 改法 | 前置量具 | 验收 / 放弃条件 |
 |---|---|---|---|---|
-| 1 | Outbox 窗口兜底超时 | 窗口已满且最老发布任务超过 `LeaseDuration/2` 时 `WaitAsync`，触发后走失败分支。不建议默认开单条 `PublishTimeout`（慢 broker 的正常发布会被误判） | 无 | 注入永不完成的 broker：tick 在阈值内返回。若重复投递率上升 >1%，回退为 opt-in |
-| 2 | Rabbit 聚合判据读实际并发 | `CanAggregateBatchAck` 改为读生效值；无法得知时按 1 处理并显式传 1。现状 `consumerDispatchConcurrency` 为 null 时通道继承 `ConnectionFactory` 值（RabbitMQ.Client 7.3.0 XML 原文），宿主把 factory 设为 8 时判据仍返回 true，`multiple:true` 会一并确认仍在并发 handler 中的消息 | 无 | factory 并发设 8 后返回 false |
-| 3 | Kafka 结算失败不再静默 | `TrySetException` 替代 `TrySetResult`；文档与代码对齐（四参订阅已强制 `EnableAutoOffsetStore=false`，而 `IMessageAck` 文档仍称调用方需自行设置） | 无 | `StoreOffset` 失败时 `AcknowledgeAsync` 抛；CHANGELOG 记行为变更 |
-| 4 | StreamRun 字节预算 + 门禁 | `MaxBufferedBytesPerRun`（默认 256 KB）与进程总预算；预算项进 `--smoke` 或独立探针，超限 exit 1。现状 `MaxBufferedItems = 1024` 按条计数，1000 run × 1024 项常驻，大项流无上界 | 无 | 10 KB/项 × 100 项：RSS 增长符合预算，超出项置 gap |
-| 5 | 普通 SSE 预算 | 抽 `StreamBudget`（时长 + 条数），普通与 detached 两条路径共用。现状普通端点无预算，handler 不响应取消时请求永久挂起 | 无 | 不响应取消的 handler 在 `MaxRunDuration` 内被强制结束 |
-| 6 | StreamRun 三处小修 | 终态释放 `_budgetTimer`（现在要等 `RetentionAfterCompletion` 10 分钟）；`Cancel` 判据改 `owner is not null && !Equals`（现在默认配置恒失效）；`Dispose` 先置终态再释放 CTS（现在停机时附着收尾抛 ODE） | 无 | 终态后定时器计数回落；默认配置 `Cancel` 返回 true；停机无 ODE 日志 |
-| 7 | EF 拦截器单次检测 | 拦截器内临时 `AutoDetectChangesEnabled=false`，`finally` 恢复。`ChangeTracker.Entries<T>()` 在自动检测开启时会再跑一次全量检测，而 `SaveChanges` 内部已检测过 | 现有 EF AddSingle 基线 + 检测次数日志 | 检测次数从 2 降到 1；耗时下降 >5% 保留，否则回滚 |
-| 8 | PalORM 差距重测 | 跑 `--persist-pg` / `--persist-mysql` 取新基线 | 必须 | 已知 2026-10-08 基线 PG `Outbox_GetPending_Batch100`：PalORM 16.485 ms vs Dapper 665.4 μs（24.8×），夹具确认会话复用、不含建连，但当时 PalORM 6.x，现 7.6.0。差距 <5× 关闭；>10× 才进入"强类型重载"第一步 |
-| 9 | 租约回读补批上限 | `SqliteOutboxDbContext.cs:132-136` 与 `PalOrmOutboxStore.cs:192-195` 两处加 `Take/LIMIT batchSize`。注释已声明"同 owner 同 until 两次租约互相可见"是接受的语义，`until` 为微秒精度，生产触发条件近乎为零，故不列必修 | 无 | 同 owner 同 tick 双租约时单次返回不超过 `batchSize` |
+| 1 | Rabbit 聚合判据读实际并发 | `CanAggregateBatchAck` 改为读生效值；无法得知时按 1 处理并显式传 1。现状 `consumerDispatchConcurrency` 为 null 时通道继承 `ConnectionFactory` 值（RabbitMQ.Client 7.3.0 XML 原文），宿主把 factory 设为 8 时判据仍返回 true，`multiple:true` 会一并确认仍在并发 handler 中的消息，被吞掉的消息无法重投 | 无 | factory 并发设 8 后返回 false |
+| 2 | Kafka 结算失败不再静默 | `TrySetException` 替代 `TrySetResult`；文档与代码对齐（四参订阅已强制 `EnableAutoOffsetStore=false`，而 `IMessageAck` 文档仍称调用方需自行设置） | 无 | `StoreOffset` 失败时 `AcknowledgeAsync` 抛；CHANGELOG 记行为变更 |
+| 3 | StreamRun 字节预算 + 门禁 | `MaxBufferedBytesPerRun`（默认 256 KB）与进程总预算；预算项进 `--smoke` 或独立探针，超限 exit 1。现状 `MaxBufferedItems = 1024` 按条计数，1000 run × 1024 项常驻，大项流无上界 | 无 | 10 KB/项 × 100 项：RSS 增长符合预算，超出项置 gap |
+| 4 | 普通 SSE 预算 | 抽 `StreamBudget`（时长 + 条数），普通与 detached 两条路径共用。现状普通端点无预算，handler 不响应取消时请求永久挂起 | 无 | 不响应取消的 handler 在 `MaxRunDuration` 内被强制结束 |
+| 5 | PalORM 差距重测 | 跑 `--persist-pg` / `--persist-mysql` 取新基线 | 必须 | 已知 2026-10-08 基线 PG `Outbox_GetPending_Batch100`：PalORM 16.485 ms vs Dapper 665.4 μs（24.8×），夹具确认会话复用、不含建连，但当时 PalORM 6.x，现 7.6.0。差距 <5× 关闭；>10× 才进入"强类型重载"第一步 |
+| 6 | 租约回读补批上限 | `SqliteOutboxDbContext.cs:132-136` 与 `PalOrmOutboxStore.cs:192-195` 两处加 `Take/LIMIT batchSize`。注释已声明"同 owner 同 until 两次租约互相可见"是接受的语义，`until` 为微秒精度，生产触发条件近乎为零，故不列必修 | 无 | 同 owner 同 tick 双租约时单次返回不超过 `batchSize` |
 
-第 4、5、6 项共用 `StreamBudget` 与同一批文件，一次改完。
+第 3、4 项共用 `StreamBudget` 与同一批文件。原"StreamRun 三处小修"（终态释放 `_budgetTimer`、`Cancel` 判据改 `owner is not null && !Equals`、`Dispose` 先置终态）随这两项同批完成，不单列。
+
+### 3.1 可选 2 项（有条件才做）
+
+| 项 | 为什么降为可选 |
+|---|---|
+| Outbox 窗口兜底超时 | 触发需要 broker 永久挂起。在 at-least-once 契约下，后果是重复投递与吞吐停摆，不是数据丢失；租约到期会重投。改法（窗口已满且最老任务超过 `LeaseDuration/2` 时 `WaitAsync`）本身 10 行，但没有真实挂起事故时不值得引入超时语义 |
+| EF 拦截器单次检测 | `ChangeTracker.Entries<T>()` 在自动检测开启时确实会再跑一次全量检测，但收益随跟踪实体数变化。先测检测次数与 `SaveChanges` 耗时，下降 <5% 按项目纪律不做 |
 
 ---
 
@@ -233,24 +239,24 @@
 ## 7. 执行顺序
 
 ```
-第 1 批（正确性，1 天）：2.1、2.2、2.3、2.4、2.5、2.8、2.9、2.10、值得 9
+第 1 批（正确性，1 天）：2.1、2.2、2.3、2.4、2.5、2.8、2.9、2.10、值得 6
    ├─ 2.1 与 2.3 同时产出并发探针（双写者水位、回滚可领取）
    └─ 每项先写红测试，红→绿→变异红
 
-第 2 批（资源与消息，1.5 天）：2.6、2.7、2.11、值得 1、值得 2、值得 3
+第 2 批（资源与消息，1.5 天）：2.6、2.7、2.11、值得 1、值得 2
    └─ 2.6 与 2.11 涉及序列化/发布路径，改完跑一次 --smoke
 
-第 3 批（流式，1 天）：值得 4、5、6
+第 3 批（流式，1 天）：值得 3、4
    └─ 共用 StreamBudget，一次改完同批文件
 
-第 4 批（量具与决策，1 天）：值得 7、8
+第 4 批（量具与决策，1 天）：值得 5
    └─ 先出数字，再决定是否进入"强类型重载"
 ```
 
 硬约束：
 
 - 第 1 批不夹带性能改动。
-- 第 4 批两项必须先出数字，没有基线不合并。
+- 第 4 批必须先出数字，没有基线不合并。
 - 第 3 批改完跑一次 `--stream` 车道。
 
 ---
@@ -276,7 +282,7 @@
 | 2.3 回滚后立即可重领导致重复消费 | 租约与 fencing 仍在；观察重复率，超过 1% 改为延迟重领 |
 | 2.6 重入检测误伤框架内部嵌套 | 上线前扫描框架内是否有嵌套调用点 |
 | 2.11 外部注入路径默认保守 | 文档标注；需要并发的调用方显式传参 |
-| 值得 7、8 无数字就合并 | 硬禁止：没有基线不进入第 4 批 |
+| 可选 2 项无数字就合并 | 硬禁止：没有基线不进入第 4 批 |
 
 ---
 
