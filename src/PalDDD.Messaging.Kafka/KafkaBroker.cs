@@ -754,10 +754,16 @@ public sealed class KafkaBroker : MessageBrokerBase, IAsyncDisposable, IMessageB
                         // 消费线程因一次确认失败而终止。
                         _logger.Warning(
                             $"Kafka ack command failed ({command.Kind} {command.Offset}) @ {_consumerConfig.GroupId}: {ex.Message}");
+                        // T3-20：修前 finally 一律 TrySetResult——StoreOffset/Commit 失败时
+                        // AcknowledgeAsync 正常返回，调用方误判位点已推进（静默跳过或重复）。
+                        // 现在把失败传给等待方；finally 的 TrySetResult 对已置异常幂等 no-op。
+                        command.Completion?.TrySetException(new InvalidOperationException(
+                            $"Kafka ack command failed ({command.Kind} {command.Offset}) @ {_consumerConfig.GroupId}: {ex.Message}",
+                            ex));
                     }
                     finally
                     {
-                        // 无论成功失败都完成等待方：handler 不应因确认落空而挂死。
+                        // 成功路径完成等待方；失败路径已置异常（TrySetResult 返回 false，无副作用）。
                         command.Completion?.TrySetResult();
                     }
                 }

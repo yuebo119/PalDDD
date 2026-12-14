@@ -556,11 +556,16 @@ public sealed class RabbitMqBroker : MessageBrokerBase, IAsyncDisposable, IMessa
         // M3（2026-10-19）：默认每订阅独立 consumer channel；发布 channel 只承担发布/确认。
         // 共享单 channel 旧行为可通过 UseSharedConsumerChannel=true 复现。
         var ownsConsumerChannel = !UseSharedConsumerChannel;
-        var consumerOptions = _consumerDispatchConcurrency is { } concurrency
+        // T3-19：显式 1 而非 null——null 会让通道继承 ConnectionFactory.ConsumerDispatchConcurrency
+        //（7.3.0 XML 原文），宿主在 factory 上设 8 时实际并发为 8，而批量聚合判据读的是本类
+        // 属性（null）并返回 true，multiple:true 会一并确认仍在并发 handler 中的消息。
+        // 现在未显式配置时固定 1：实际并发可确定，聚合判据与生效值一致。
+        var consumerDispatchConcurrency = _consumerDispatchConcurrency ?? 1;
+        var consumerOptions = ownsConsumerChannel
             ? new CreateChannelOptions(
                 publisherConfirmationsEnabled: false,
                 publisherConfirmationTrackingEnabled: false,
-                consumerDispatchConcurrency: concurrency)
+                consumerDispatchConcurrency: consumerDispatchConcurrency)
             : null;
         var consumerChannel = ownsConsumerChannel
             ? await _connection.CreateChannelAsync(consumerOptions, ct).ConfigureAwait(false)
@@ -568,7 +573,7 @@ public sealed class RabbitMqBroker : MessageBrokerBase, IAsyncDisposable, IMessa
 
         // 2026-11-23 性能轮：批量 multiple-ack 聚合授权（判据见 ReceivedAsync 处注释）。
         // 共享 channel（ownsConsumerChannel=false）恒关；并发 dispatch >1 恒关。
-        var batchAggregateEnabled = CanAggregateBatchAck(ownsConsumerChannel, _consumerDispatchConcurrency);
+        var batchAggregateEnabled = CanAggregateBatchAck(ownsConsumerChannel, consumerDispatchConcurrency);
 
         try
         {

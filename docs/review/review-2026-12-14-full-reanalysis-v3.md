@@ -45,9 +45,13 @@
 | 2.8 PalORM UTC | 已完成 | PalORM 全量 |
 | 2.9 PG NULLS FIRST | 已完成 | 公共 API 快照更新（两个 const 值） |
 | 2.10 AOT 门禁 | 已完成 | DI 201/201 |
+| 值得 1 Rabbit 聚合 | 已完成：消费通道未显式配置时固定并发 1，聚合判据读生效值 | Messaging.Tests 66/66 + Integration 580 |
+| 值得 2 Kafka 结算 | 已完成：确认命令失败置异常而非 TrySetResult | 同上（真 broker 语义由 CI Testcontainers 覆盖） |
 | 值得 6 租约回读 | **撤销** | `LeasePending_SameTickTwoBatches_SecondReadbackIncludesFirstBatch` 锁定既有契约（第二次回读含第一批），加 Take 会使该测试红。该项需行为变更决策，本轮不做 |
 
-剩余未实施：2.6 TLS 重入、2.7 中断接口、2.11 Rabbit 保守声明、值得 1-5、可选 2 项。
+2.6 TLS 重入、2.7 中断接口、2.11 Rabbit 保守声明已完成（提交 a2d4edd）；值得 3-5 未实施。
+
+**值得 3 的技术修正（2026-12-14）**：`StreamRun<TItem>` 缓冲存的是对象引用，泛型代码无法得知每项占用字节——「按字节预算」需要调用方提供 `Func<TItem,int>` 估计函数，默认无法启用（默认不启用等于没做）。降级为：可选 `itemSizeEstimator` + 文档给出「项数 × 平均项大小 ≤ 目标内存 / 并发 run」的配置公式。值得 5（普通 SSE 时长 + 条数预算）不受影响，仍可做。
 
 三条被实测推翻的既有判断，作为"不做"的依据：
 

@@ -38,6 +38,8 @@
 
 - **错误响应媒体类型改为 `application/problem+json`**：升级后请注意——框架写入的 4xx/5xx 问题响应（验证失败 400、处理器缺失 404、请求体超限 413、超时 504、未处理异常 500、流式端点的 400/404/409/503）的 `Content-Type` 由 `application/json; charset=utf-8` 改为 RFC 7807 的 `application/problem+json`。响应体结构不变；按精确媒体类型字符串匹配的客户端需放宽为前缀匹配或按状态码分支。健康检查等 200 响应与命令/查询成功响应不受影响。
 
+- **Kafka 确认失败不再静默返回成功**：升级后请注意——`IMessageAck.AcknowledgeAsync` / `RejectAsync` 在底层 `StoreOffset` / `Commit` 失败（分区撤销、channel 关闭）时此前正常返回，调用方误判位点已推进；现在把失败以 `InvalidOperationException` 传给等待方（确认命令完成源置异常）。按「ack 不会抛」编写的 handler 需处理该异常（通常记录失败让消息重投，与 at-least-once 一致）。
+
 - **Rabbit 直连构造的能力声明改为保守（`publisherConfirmsAssumed`）**：升级后请注意——`new RabbitMqBroker(connection, channel, ...)` 直连构造现在默认 `SupportsConcurrentPublish = false`（Outbox 不升并发发布窗口），因为 `IChannel` 不暴露 publisher confirms 启用状态，未配 confirms 时 `mandatory:true` 的路由失败会被静默丢弃而 Outbox 标记 Processed。走 `RabbitMqBroker.CreateAsync` 工厂（显式启用 confirms + tracking）时仍为 true。直连注入自建 channel 且已正确配置 confirms 的调用方，需显式传 `publisherConfirmsAssumed: true` 恢复旧吞吐；未配 confirms 的调用方保持默认 false 即避免静默丢消息。
 
 - **Dapper 栈 SQLite 连接默认启用外键**：升级后请注意——`DapperConfiguration.Create(DapperDbType.Sqlite, ...)` 与 `AddPalDapperTransactions(DapperDbType.Sqlite, ...)` 产出的连接现在默认 `foreign_keys=1`，与 `AddPalSqlite` 同口径。此前该入口不设外键，孤儿行与删除父行静默放行；依赖宽松写入的调用方需在连接串显式 `Foreign Keys=False`。
@@ -50,6 +52,8 @@
 - **ChildSagaStep 解析委托接管**：子 Saga 状态解析改由 `ChildSagaStep` 持有的强类型委托完成，移除 `Saga` 侧的 `MakeGenericMethod` 反射路径（零反射约束对齐）。〔内部〕
 
 - **MemoryPack 非泛型路径改用编译期委托注册表**：`MemoryPackMessageCodecRegistry` 在目录注册时捕获 `Serialize<T>` / `Deserialize<T>` 泛型委托（公开 `MemoryPackMessageCodecs` 记录），非泛型入口不再走运行时 Type→Formatter 查找；未注册的描述符在任何序列化入口显式失败（`InvalidOperationException`），不静默回退到运行时类型路径。公共 API 快照同提交新增该记录类型与相关重载。
+- **Rabbit 消费通道并发显式固定为 1（未显式配置时）**：修前 `consumerDispatchConcurrency` 为 null 让通道继承 `ConnectionFactory.ConsumerDispatchConcurrency`，宿主把 factory 设为 8 时实际并发为 8，而 `multiple:true` 聚合判据读 `RabbitMqBroker` 自身属性（null）并返回 true——一次聚合会确认仍在并发 handler 中执行、尚未得出结论的消息。现在未显式配置时通道显式传 1（实际并发可确定、聚合安全）；需要并发的调用方设 `ConsumerDispatchConcurrency` 属性（>1 时聚合自动关闭）。factory 级同名字段不再被本类继承。
+
 - **序列化线程本地池加机械重入防线**：`JsonMessageSerializer` 与 `JsonLinesEventStream` 的 ThreadStatic Writer/Buffer 池此前只有注释声明「不可重入」——自定义 `JsonConverter.Write` 内同线程回调 `Serialize` 会清空外层缓冲并产出截断 JSON（无异常、无日志）。现在入口用 `ref struct` 作用域守卫做线程内深度计数，嵌套调用立即抛 `InvalidOperationException`（消息含「不可重入」），把静默数据损坏变成可定位失败；正常连续序列化不受影响。
 
 - **中断恢复注册收敛到 `ISagaManager` 接口**：`ISagaManager` 新增 DIM 方法 `RegisterInterrupted`（默认抛 `NotSupportedException`），`DefaultSagaManager` 的注册方法改为 public 实现。修前 `Saga` 以 `is DefaultSagaManager` 特判，外部程序集实现的 manager（v5.0 已允许）注册点不可达、Saga 静默停在 `AwaitingHumanDecision`；现在未实现该能力的 manager 在首次 `InterruptStep` 时显式失败。
