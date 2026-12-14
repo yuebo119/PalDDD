@@ -31,6 +31,24 @@
 | 框架内部是否有嵌套序列化调用点 | 扫描全部自定义 `JsonConverter` | 只有 `Core.SourceGen/IdentityGenerator.cs` 生成的 Id 类型 converter，不回调 `Serialize`。2.6 的可达性完全取决于用户自定义 converter |
 | 值得项再收缩 | 逐项复核原「值得 9 项」 | 2 项降为可选（Outbox 窗口兜底：后果是重复投递不是丢数据；EF 单次检测：收益随实体数变化），1 项并入相邻项（StreamRun 三处小修随字节预算与 SSE 预算同批），余 6 项 |
 
+### 1.2 实施状态（2026-12-14）
+
+已实施并通过四项目全量验证（Transactions 340、Integration 580、DI 201、PalORM 206；合计 1,251 通过 / 76 跳过 / 0 失败）：
+
+| 项 | 状态 | 锁定测试 |
+|---|---|---|
+| 2.1 水位 | 已完成独立令牌与失败降级；本地缓存与精确档未做 | ADR-042 勘正段 |
+| 2.2 Saga 终态 | 已完成 | `ExecuteLeased_RetriesExhausted_SavesCompensatedStateAndReleasesLease`（变异红） |
+| 2.3 回滚可调度性 | 已完成（Dapper + PalORM） | `Dapper_PartialHit_RollsBackWholeBatchAndReturnsZero` 加强（变异红） |
+| 2.4 MySQL 引号 | 已完成 | MySQL 真库用例（CI Testcontainers） |
+| 2.5 SQLite 外键 | 已完成 | `DapperSqliteConnectionTests`（变异红） |
+| 2.8 PalORM UTC | 已完成 | PalORM 全量 |
+| 2.9 PG NULLS FIRST | 已完成 | 公共 API 快照更新（两个 const 值） |
+| 2.10 AOT 门禁 | 已完成 | DI 201/201 |
+| 值得 6 租约回读 | **撤销** | `LeasePending_SameTickTwoBatches_SecondReadbackIncludesFirstBatch` 锁定既有契约（第二次回读含第一批），加 Take 会使该测试红。该项需行为变更决策，本轮不做 |
+
+剩余未实施：2.6 TLS 重入、2.7 中断接口、2.11 Rabbit 保守声明、值得 1-5、可选 2 项。
+
 三条被实测推翻的既有判断，作为"不做"的依据：
 
 1. **MySQL Inbox 首插静默不投递：证伪。** CI 最近 5 次 build-and-test 均为 `16/16 projects passed，failed=0，skipped=0`，Testcontainers 真实启动 MySQL，`PalOrmInboxMultiDialectTests.Inbox_MySql_TryStartProcessing_FirstAttempt` 断言返回非 null 且通过。`OutboxMessageRow.cs:35-39` 记录的是 PalORM 生成代码的多语句形态，手写 `Session.ScalarAsync` 不受影响。

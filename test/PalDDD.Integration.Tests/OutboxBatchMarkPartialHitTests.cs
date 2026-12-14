@@ -61,6 +61,13 @@ public sealed class OutboxBatchMarkPartialHitTests
             "SELECT status FROM outbox_messages WHERE id = @id", new { id = first.ToString() });
         await Assert.That(firstStatus).IsEqualTo((int)OutboxStatus.Pending)
             .Because("已命中行必须被回滚为 Pending（修前留为 Processed 且无任何调用方可见信号）");
+
+        // T3-10 锁定：回滚必须恢复可调度时间。标记语句把 next_attempt_at 置 NULL，
+        // 修前回滚只回 status/processed_at，而领取谓词是 next_attempt_at <= now——
+        // NULL 比较恒假，行永久滞留（只能人工修库）。
+        var pending = await store.GetPendingMessagesAsync(10, 10, default);
+        await Assert.That(pending.Any(m => m.Id == first)).IsTrue()
+            .Because("回滚后的行必须能被下一轮 GetPending 取到（next_attempt_at 已恢复）");
     }
 
     /// <summary>全命中路径不回滚：返回批大小且内存回写为 Processed（回归保护）。</summary>

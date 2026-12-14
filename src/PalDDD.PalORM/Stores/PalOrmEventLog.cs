@@ -115,7 +115,15 @@ public class PalOrmEventLog<TProvider> : IEventLog, IEventLogVersionReader
 
         // T2-01（ADR-042 勘正版）：追加成功后把提交水位推进到本批最大位置。所有写入分支
         // 都经本出口，分支新增时不会漏掉。水位表缺失时跳过并计数，不影响已完成的写入。
-        await AdvanceWatermarkAsync(result.LastGlobalPosition, cancellationToken).ConfigureAwait(false);
+        // T3-09：append 已提交后水位是辅助语句——独立令牌 + 失败降级，不把成功写入报成失败。
+        try
+        {
+            await AdvanceWatermarkAsync(result.LastGlobalPosition, CancellationToken.None).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is System.Data.Common.DbException or TimeoutException or OperationCanceledException)
+        {
+            PalMetrics.EventLogWatermarkSkipped.Add(1);
+        }
         return result;
     }
 

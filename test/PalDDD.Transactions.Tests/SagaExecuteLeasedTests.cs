@@ -99,6 +99,42 @@ public sealed class SagaExecuteLeasedTests
             .Throws<NotSupportedException>();
     }
 
+    /// <summary>
+    /// T3-14：重试耗尽且补偿成功时，终态必须落库并释放租约。
+    /// 修前 ProcessEventAsync 在内存置 Compensated 后仍抛 AggregateException，
+    /// ExecuteLeasedAsync 的异常路径既不保存也不释放，租约到期后整条流程重放、重复补偿。
+    /// </summary>
+    [Test]
+    public async Task ExecuteLeased_RetriesExhausted_SavesCompensatedStateAndReleasesLease()
+    {
+        var store = new InMemorySagaStateStore<TestSagaState>();
+        var state = new TestSagaState { CurrentState = "Start", Status = SagaStatus.Active };
+        store.Add(state);
+        var saga = new FailingProbeSaga();
+
+        await Assert.That(async () =>
+            await saga.ExecuteLeasedAsync(state, new object(), store, "owner-a", TimeSpan.FromMinutes(1)))
+            .Throws<AggregateException>();
+
+        var stored = await store.GetByIdAsync(state.SagaId, CancellationToken.None);
+        await Assert.That(stored!.Status).IsEqualTo(SagaStatus.Compensated)
+            .Because("补偿成功后的终态必须落库（修前只留在内存）");
+        await Assert.That(stored.LeasedBy).IsNull()
+            .Because("异常路径也必须释放租约，无需等 LeaseDuration 过期");
+    }
+
+    /// <summary>单步 Saga：执行必失败、补偿成功（终态应为 Compensated）。</summary>
+    private sealed class FailingProbeSaga : Saga<TestSagaState>
+    {
+        public FailingProbeSaga()
+        {
+            MaxRetries = 0;
+            When("Start", new SagaStep("Step",
+                execute: (_, _, _) => throw new InvalidOperationException("boom"),
+                compensate: (_, _) => ValueTask.CompletedTask));
+        }
+    }
+
     /// <summary>单步 Saga：execute 计次并可选注入「执行期间」动作。</summary>
     private sealed class LeaseProbeSaga : Saga<TestSagaState>
     {

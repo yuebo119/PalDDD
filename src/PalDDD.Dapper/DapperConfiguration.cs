@@ -47,10 +47,27 @@ public static class DapperConfiguration
 
         return type switch
         {
-            DapperDbType.Sqlite => new Microsoft.Data.Sqlite.SqliteConnection(connectionString),
+            DapperDbType.Sqlite => CreateSqliteConnection(connectionString),
             DapperDbType.PostgreSql => new Npgsql.NpgsqlConnection(connectionString),
             DapperDbType.MySql => new MySqlConnector.MySqlConnection(connectionString),
             _ => throw new ArgumentOutOfRangeException(nameof(type)),
         };
+    }
+
+    /// <summary>
+    /// SQLite 连接统一启用外键（与 <c>AddPalSqlite</c> 同口径）。
+    /// <para>
+    /// Microsoft.Data.Sqlite 默认关闭外键，而本入口曾被 <c>AddPalDapperTransactions</c>
+    /// 直接使用——走该入口的宿主全部 FK 约束不生效，与同仓推荐入口行为相反。
+    /// 驱动在每条物理连接首开时自动发送 PRAGMA，无需每 scope 重跑。
+    /// </para>
+    /// </summary>
+    private static Microsoft.Data.Sqlite.SqliteConnection CreateSqliteConnection(string connectionString)
+    {
+        var builder = new Microsoft.Data.Sqlite.SqliteConnectionStringBuilder(connectionString)
+        {
+            ForeignKeys = true,
+        };
+        return new Microsoft.Data.Sqlite.SqliteConnection(builder.ConnectionString);
     }
 }

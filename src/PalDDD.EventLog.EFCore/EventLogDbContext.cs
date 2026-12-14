@@ -124,7 +124,15 @@ public abstract class EventLogDbContext(
         // T2-01（ADR-042 勘正版）：追加提交后把提交水位推进到本批最大位置。无显式事务时
         // SaveChanges 自持提交，随后的推进语句是新快照，精确覆盖本批；调用方显式事务时
         // 推进语句在同一事务内，保守但安全（更小号在途时水位不越过它）。
-        await AdvanceWatermarkAsync(result.LastGlobalPosition, cancellationToken).ConfigureAwait(false);
+        // T3-09：append 已提交后水位是辅助语句——独立令牌 + 失败降级，不把成功写入报成失败。
+        try
+        {
+            await AdvanceWatermarkAsync(result.LastGlobalPosition, CancellationToken.None).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is System.Data.Common.DbException or TimeoutException or OperationCanceledException or InvalidOperationException)
+        {
+            PalMetrics.EventLogWatermarkSkipped.Add(1);
+        }
         return result;
     }
 

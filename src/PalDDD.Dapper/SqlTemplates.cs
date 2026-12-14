@@ -90,7 +90,7 @@ public static class SqlTemplates
     /// 不能用租约 token；id 唯一 + 本批时间戳等值已足以限定本批写入。
     /// </summary>
     public const string OutboxMarkProcessedBatchRollback =
-        "UPDATE outbox_messages SET status=0,processed_at=NULL WHERE id IN ";
+        "UPDATE outbox_messages SET status=0,processed_at=NULL,next_attempt_at=@now WHERE id IN ";
 
     /// <summary>
     /// 标记消息为"死信"。<br/>
@@ -178,7 +178,7 @@ public static class SqlTemplates
         "UPDATE outbox_messages SET locked_by=@owner, locked_until=@until, next_attempt_at=@until WHERE id IN "
         + "(SELECT id FROM outbox_messages WHERE status=0 AND retry_count<@maxRetryCount"
         + " AND next_attempt_at<=@now"
-        + " ORDER BY next_attempt_at, created_at LIMIT @n FOR UPDATE SKIP LOCKED) RETURNING *";
+        + " ORDER BY next_attempt_at NULLS FIRST, created_at LIMIT @n FOR UPDATE SKIP LOCKED) RETURNING *";
 
     /// <summary>
     /// SQLite（及非 PG/MySQL 方言）原子租约获取 — IN 子查询形态（SQLite 支持子查询内 LIMIT）。<br/>

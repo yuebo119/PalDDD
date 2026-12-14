@@ -142,7 +142,7 @@ public class PalOrmOutboxStore<TProvider> : IPalOutboxStore, IImmediateWriteOutb
             if (TProvider.Dialect == global::PalORM.SqlDialect.PostgreSql)
             {
                 var rows = await Session.QueryAsync<OutboxMessageRow>(
-                    $"UPDATE outbox_messages SET locked_by = {owner}, locked_until = {until}, next_attempt_at = {until} WHERE id IN (SELECT id FROM outbox_messages WHERE status = {pending} AND retry_count < {maxRetryCount} AND next_attempt_at <= {now} ORDER BY next_attempt_at, created_at LIMIT {batchSize} FOR UPDATE SKIP LOCKED) RETURNING id, type, payload, content_type, schema_version, status, retry_count, created_at, processed_at, next_attempt_at, locked_by, locked_until, error, correlation_id, causation_id, trace_parent, trace_state",
+                    $"UPDATE outbox_messages SET locked_by = {owner}, locked_until = {until}, next_attempt_at = {until} WHERE id IN (SELECT id FROM outbox_messages WHERE status = {pending} AND retry_count < {maxRetryCount} AND next_attempt_at <= {now} ORDER BY next_attempt_at NULLS FIRST, created_at LIMIT {batchSize} FOR UPDATE SKIP LOCKED) RETURNING id, type, payload, content_type, schema_version, status, retry_count, created_at, processed_at, next_attempt_at, locked_by, locked_until, error, correlation_id, causation_id, trace_parent, trace_state",
                     ct: ct).ConfigureAwait(false);
                 return rows.Select(r => r.ToDomain()).ToList();
             }
@@ -497,7 +497,9 @@ public class PalOrmOutboxStore<TProvider> : IPalOutboxStore, IImmediateWriteOutb
                 // 参数化成 @pN 语法错误）。
                 var sql = new System.Text.StringBuilder(220 + count * 30)
                     .Append("UPDATE outbox_messages SET status = {0}, processed_at = {1}, error = NULL, next_attempt_at = NULL, locked_by = NULL, locked_until = NULL WHERE id IN (");
-                var args = new List<object?>(count + 6) { statusProcessed, processedAt };
+                // T3-11：批量路径与单条路径统一归一 UTC（单条 :288 已 ToUniversalTime）；
+                // 非零偏移入参在 SQLite 文本列会破坏字典序等于时间序的前提。
+                var args = new List<object?>(count + 6) { statusProcessed, processedAt.ToUniversalTime() };
                 for (var i = 0; i < count; i++)
                 {
                     if (i > 0) sql.Append(',');
@@ -556,8 +558,9 @@ public class PalOrmOutboxStore<TProvider> : IPalOutboxStore, IImmediateWriteOutb
         {
             var count = Math.Min(OutboxBatchMarkChunkRows, ids.Length - start);
             var sql = new System.Text.StringBuilder(200 + count * 30)
-                .Append("UPDATE outbox_messages SET status = {0}, processed_at = NULL WHERE id IN (");
-            var args = new List<object?>(count + 3) { statusPending };
+                .Append("UPDATE outbox_messages SET status = {0}, processed_at = NULL, next_attempt_at = {1} WHERE id IN (");
+            // T3-10：回滚必须恢复可调度时间（标记语句已把 next_attempt_at 置 NULL）。
+            var args = new List<object?>(count + 4) { statusPending, Clock.GetUtcNow().ToUniversalTime() };
             for (var i = 0; i < count; i++)
             {
                 if (i > 0) sql.Append(',');
@@ -567,7 +570,8 @@ public class PalOrmOutboxStore<TProvider> : IPalOutboxStore, IImmediateWriteOutb
             sql.Append(") AND status = {").Append(args.Count).Append('}');
             args.Add(statusProcessed);
             sql.Append(" AND processed_at = {").Append(args.Count).Append('}');
-            args.Add(processedAt);
+            // T3-11：守卫必须与标记写入值同形（标记侧已归一 UTC），否则带偏移入回滚 0 行。
+            args.Add(processedAt.ToUniversalTime());
             rolled += await Session.ExecuteAsync(
                 System.Runtime.CompilerServices.FormattableStringFactory.Create(sql.ToString(), args.ToArray()),
                 ct).ConfigureAwait(false);

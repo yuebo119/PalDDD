@@ -373,7 +373,7 @@ TState>(DbContextOptions options) : DbContext(options), ISagaStateStore<TState>,
         DateTimeOffset? dueBefore,
         DateTimeOffset now)
     {
-        var ids = ResolveLeaseIdentifiers(mySql: false);
+        var ids = ResolveLeaseIdentifiers(mySql: IsMySqlProvider());
         var dueClause = dueBefore is null
             ? string.Empty
             : $"AND ({ids.NextCheckAt} IS NULL OR {ids.NextCheckAt} <= {{6}})";
@@ -576,7 +576,7 @@ SET t.{ids.LeasedBy} = {{0}}, t.{ids.LeasedUntil} = {{1}}, t.{ids.Version} = t.{
         CancellationToken ct = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(owner);
-        var ids = ResolveLeaseIdentifiers(mySql: false);
+        var ids = ResolveLeaseIdentifiers(mySql: IsMySqlProvider());
 #pragma warning disable S2077 // 表/列名来自编译期物理名映射，值全部经参数数组绑定
         var sql = $"UPDATE {ids.Table} "
             + $"SET {ids.LeasedBy} = {{0}}, {ids.LeasedUntil} = {{1}}, {ids.Version} = {ids.Version} + 1 "
@@ -596,7 +596,7 @@ SET t.{ids.LeasedBy} = {{0}}, t.{ids.LeasedUntil} = {{1}}, t.{ids.Version} = t.{
     public async ValueTask<bool> ReleaseLeaseAsync(string owner, PalUlid sagaId, CancellationToken ct = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(owner);
-        var ids = ResolveLeaseIdentifiers(mySql: false);
+        var ids = ResolveLeaseIdentifiers(mySql: IsMySqlProvider());
 #pragma warning disable S2077 // 表/列名来自编译期物理名映射，值全部经参数数组绑定
         var sql = $"UPDATE {ids.Table} "
             + $"SET {ids.LeasedBy} = NULL, {ids.LeasedUntil} = NULL, {ids.Version} = {ids.Version} + 1 "

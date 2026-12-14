@@ -572,6 +572,9 @@ public sealed class DapperOutboxStore : IPalOutboxStore, IImmediateWriteOutboxSt
             var count = Math.Min(OutboxBatchMarkChunkRows, ids.Length - start);
             var dp = new DynamicParameters();
             dp.Add("at", ToTimeParam(processedAt));
+            // T3-10：回滚必须恢复可调度时间。标记语句把 next_attempt_at 置 NULL，
+            // 回滚若不回填，NULL <= now 恒假，行永久不可领取（只能人工修库）。
+            dp.Add("now", ToTimeParam(_timeProvider.GetUtcNow()));
             var sb = new System.Text.StringBuilder(200 + count * 14)
                 .Append(SqlTemplates.OutboxMarkProcessedBatchRollback)
                 .Append('(');

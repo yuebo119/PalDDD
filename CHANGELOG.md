@@ -38,6 +38,8 @@
 
 - **错误响应媒体类型改为 `application/problem+json`**：升级后请注意——框架写入的 4xx/5xx 问题响应（验证失败 400、处理器缺失 404、请求体超限 413、超时 504、未处理异常 500、流式端点的 400/404/409/503）的 `Content-Type` 由 `application/json; charset=utf-8` 改为 RFC 7807 的 `application/problem+json`。响应体结构不变；按精确媒体类型字符串匹配的客户端需放宽为前缀匹配或按状态码分支。健康检查等 200 响应与命令/查询成功响应不受影响。
 
+- **Dapper 栈 SQLite 连接默认启用外键**：升级后请注意——`DapperConfiguration.Create(DapperDbType.Sqlite, ...)` 与 `AddPalDapperTransactions(DapperDbType.Sqlite, ...)` 产出的连接现在默认 `foreign_keys=1`，与 `AddPalSqlite` 同口径。此前该入口不设外键，孤儿行与删除父行静默放行；依赖宽松写入的调用方需在连接串显式 `Foreign Keys=False`。
+
 ### 变更要点
 
 - **Kafka 批量位点提交与 Retention 条件并行**：Kafka 确认路径按分区聚合位点后单次提交；`IRetentionStore` 新增方言条件并行能力，`RetentionProcessor` 按方言并行清理。〔内部〕
@@ -46,6 +48,20 @@
 - **ChildSagaStep 解析委托接管**：子 Saga 状态解析改由 `ChildSagaStep` 持有的强类型委托完成，移除 `Saga` 侧的 `MakeGenericMethod` 反射路径（零反射约束对齐）。〔内部〕
 
 - **MemoryPack 非泛型路径改用编译期委托注册表**：`MemoryPackMessageCodecRegistry` 在目录注册时捕获 `Serialize<T>` / `Deserialize<T>` 泛型委托（公开 `MemoryPackMessageCodecs` 记录），非泛型入口不再走运行时 Type→Formatter 查找；未注册的描述符在任何序列化入口显式失败（`InvalidOperationException`），不静默回退到运行时类型路径。公共 API 快照同提交新增该记录类型与相关重载。
+- **Outbox 批量标记回滚恢复可调度时间（Dapper/PalORM）**：部分命中整批回滚时，回滚语句此前只恢复 `status`/`processed_at`，而标记语句已把 `next_attempt_at` 置 NULL——`NULL <= now` 恒假让回滚行永久不可领取。现在回滚同时回填 `next_attempt_at`；`OutboxBatchMarkPartialHitTests` 增加「下一轮 GetPending 可取到」的锁定断言。
+
+- **PG Outbox 租约排序显式 NULLS FIRST（Dapper/PalORM）**：PG 的 ASC 默认 NULLS LAST，`next_attempt_at IS NULL` 的存量行在满批时被非 NULL 行永久挤出；PG 分支补 `NULLS FIRST`（SQLite/MySQL 天然在前，SQL 不变）。
+
+- **Saga 重试耗尽后补偿终态落库并释放租约**：`ExecuteLeasedAsync` 在 `ProcessEventAsync` 抛异常时，若内存状态已迁移为 `Compensated`/`CompensationFailed`，现在会保存该终态（fencing 仍生效）并释放租约；修前终态只留在内存，租约到期后整条流程重放并重复补偿。
+
+- **MySQL 下 Saga 定向租约可用**：`TryLeaseAsync`/`ReleaseLeaseAsync` 的标识符引号按 provider 选择；修前硬编码双引号，MySQL 默认 sql_mode 下语法错误。
+
+- **EventLog 水位推进失败不再反转追加结果**：三栈追加已提交后，水位 UPSERT 改用独立令牌，失败只累加 `paldd.eventlog.watermark_skipped`；修前沿用请求令牌，取消窗口把成功写入报成失败，调用方重试撞唯一索引。
+
+- **AOT 门禁不再误拒重复注册**：`AddPalTimeoutBehavior` 的 AOT 检查移到互斥检查之后——已用闭合重载注册全部超时行为的 AOT 应用再调开放版不再被拒绝启动。
+
+- **PalORM 批量标记时间归一 UTC**：批量路径的 `processed_at` 与回滚守卫参数统一 `ToUniversalTime()`，与单条路径一致；修前非零偏移入参在 SQLite 文本列破坏「字典序等于时间序」。
+
 - **PalORM MySQL Outbox 插入修复**：`OutboxMessageRow` 主键改为 string 持久化属性 `IdText` 加 `[NotMapped]` 的 `Ulid Id` 映射。带值转换器的键会让 PalORM 在 MySQL 走 `INSERT ...; SELECT LAST_INSERT_ID()`，MySqlConnector 3.0 对该形态返回 null，插入被误判为失败；字符串键使 MySQL 走普通 INSERT。schema 与 26 字符文本格式不变。
 
 - **新增 PalDDD.Aot 路线 A 元包**：`PalDDD.Aot` 聚合 AOT 核心包集（Core/CQRS/DI/Messaging/Serialization/Compression/Transactions/Hosting/EventLog/Idempotency/Projections/PalORM/Dapper 核心），排除 EF Core 五包、Kafka/RabbitMQ 与全量 Extension。成员与排除项以 `docs/aot-matrix.json` 为单一事实源，`scripts/aot-matrix.cs` 阻断元包引用不支持 AOT 的包；`samples/PalDDD.AotMetapackageSample` 由 CI aot-verify 发布并实跑。消费方按方言另加 `PalDDD.PalORM.*` 或 `PalDDD.Dapper.*` 适配包。

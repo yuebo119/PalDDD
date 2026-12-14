@@ -206,10 +206,13 @@ public static class ServiceRegistration
                 + "WaitAsync(timeout) at the call site instead.");
         }
 
-        ThrowIfAotNotSupported();
-
+        // T3-12：AOT 门禁只在确实需要开放泛型注册时执行。修前门禁在互斥检查之前，
+        // AOT 应用已用闭合重载注册全部超时行为后，再调本方法会被无谓拒绝启动。
         if (!services.Any(IsTimeoutBehavior))
+        {
+            ThrowIfAotNotSupported();
             services.AddScoped(typeof(CQRS.IPipelineBehavior<,>), typeof(CQRS.TimeoutBehavior<,>));
+        }
 
         // options 每次调用都写入（后注册覆盖），与行为去重分离：改超时值不必先移除行为注册
         services.AddSingleton(new CQRS.PalTimeoutBehaviorOptions(timeout));

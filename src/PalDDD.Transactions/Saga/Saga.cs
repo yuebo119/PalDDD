@@ -369,6 +369,28 @@ public abstract class Saga<TState> where TState : SagaState, new()
                 throw new SagaFenceLostException(result.SagaId, owner);
             return result;
         }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            // T3-14：重试耗尽时 ProcessEventAsync 已在内存把状态置为终态（Compensated /
+            // CompensationFailed）后抛 AggregateException。修前该终态不落库、租约不释放，
+            // 租约到期后整条流程重放并重复执行补偿副作用。这里保存内存终态（fencing 仍生效：
+            // Version 落后时 SaveChanges 返回 0），保存失败只记指标，原始异常照常上抛。
+            if (leased.Status is SagaStatus.Compensated or SagaStatus.CompensationFailed)
+            {
+                try
+                {
+                    await store.SaveChangesAsync(leased, CancellationToken.None).ConfigureAwait(false);
+                }
+                catch (Exception saveEx) when (saveEx is not OutOfMemoryException)
+                {
+                    // 复用补偿失败指标：语义是「补偿终态未能可靠持久化」，与动作失败同族。
+                    PalMetrics.SagaCompensationFailed.Add(1);
+                }
+            }
+            // 终态已尽力落库；无论保存结果如何都释放租约，避免占锁到过期。
+            release = true;
+            throw;
+        }
         finally
         {
             if (release)
