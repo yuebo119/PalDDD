@@ -8,6 +8,23 @@
 
 **2026-12-12 当前口径**：**36 个基准类**（Framework 5 + App 2 + Feature 5 + Infra 7 + Persistence 4 + SagaLane 1 + Concurrency 2 + Remote 5 + Delivery 4 + Stream 1；原 Comparison 2 类随外来对比基准移除），入口以 `bench/PalDDD.Benchmarks/Program.cs` 为单一真源；`--smoke` 6/6 分配预算已接入 CI `perf-smoke`（每次提交）；BDN 0.16.0-preview.2 已恢复默认 Switcher 入口（2026-10-17），显式 InProcess 路径保留；EPSL v1.6 系统对账与修复见 `docs/review/review-2026-10-18-epsl-system.md`（当前系统版本 v1.7，2026-10-19 全局升位）。**2026-10-23 增**：车道、profile 与每类采样档的单一真源是 `bench/bench-registry.json`；`--profile standard|full|remote-smoke|remote-full` 的命令与预算见 `perf-budgets.md` §2.1，优化归因与前后对照见 `docs/review/perf-system-optimization-2026-10-23.md`。下面 2026-10-08 段保留首轮口径（22 类），不回溯改写。
 
+## T0-00 基线（2026-12-14，HEAD fff2e20）
+
+**全量车道**：`eps-run --full` 16 PASS / 0 FAIL / 0 SKIP，总耗时约 1811 秒（30.2 分钟），dotnet 11.0.101。逐车道耗时：smoke 1s、app 49s、framework 72s、verify-persist 2s、infra 44s、coverage 92s、concurrency 124s、saga 10s、compression 118s、persist 57s、persist-mark 27s、stream 117s、delivery 1027s、qps 58s、sqlgen 12s、eps-perf-check 0s。汇总原文 `bench/logs/eps-run-20261214-120021-summary.md`。
+
+**回放车道基线**（`--m2-probe`，100k 事件，`ProjectionRebuilder.ReplayAsync` + `GeneratorSource` 字符串位置）：
+
+| 检查点批宽 | 检查点调用 | 耗时 | 分配 |
+| ---: | ---: | ---: | ---: |
+| 1 | 200,000 | 138 ms | 30,238 KB |
+| 100 | 4,000 | 41 ms | 8,467 KB |
+| 1000 | 400 | 45 ms | 7,979 KB |
+
+口径：`GC.GetTotalAllocatedBytes(precise: false)` 包裹单次回放；本机单进程、无并发负载。T2-01 数值化的预注册判定以 batch=1 行（分配 30,238 KB / 138 ms）为基线，目标分配下降 ≥30% 或耗时下降 ≥15%，任一带宽下降则回滚。跨批次绝对值只作趋势，判定按同会话交替 A/B。
+
+**测试与 AOT**：`verify-conventions` 全 16 个测试项目零失败；CI run `49206106029` 的 `aot-verify` success（AotMetapackageSample、CompressionNativeAotProbe 均 PublishAot 后实跑 all checks passed），`dapper-aot-probe` 与 `dialect-probe` success。本机 win-x64 原生链接仍缺 VS C++ 工具链，不作为发布判据。
+
+
 2026-10-08 性能测试系统优化后，**22 个基准类（Framework 5 + App 2 + Infra 7 + Persistence 3 + SagaLane 1 + Concurrency 2 + Remote 2）全部具备正式报告入口**：`--framework` / `--app` / `--infra` / `--concurrency` / `--persist-pg` / `--persist-mysql` / `--persist` / `--persist-medium` / `--saga` / `--compression` 以模式级 ManualConfig（`Job.MediumRun` + InProcessEmitToolchain + MemoryDiagnoser）绕过 net11-rc moniker 限制（当时 BDN 0.15.8 默认 Switcher 入口不可用；2026-10-17 升 0.16.0-preview.2 后已恢复；根因与 jobs-union 双 job 坑详见 `bench/PalDDD.Benchmarks/Program.cs` 头注——类级 `[ShortRunJob]` 已全部移除，同 `--persist` 五十四轮先例）。`--smoke` 新增分配预算断言（Success/FromValue ≤1、Failed ≤50、RaiseEvent ≤140 B/op，超限退出码 1；变异验红实证：预算压至 1 时 RaiseEvent 判 ⛔ 退出码 1；R1 轮 2026-10-14 增 Start* 遥测入口 ≤1 B/op 两条——断言落 bench 进程：测试宿主订阅全局 ActivitySource 使 HasListeners 恒真，旧码 int tag 装箱 24.000/24.002 B/op 判红、守卫前置后 0 过）。
 
 **同日缺口补齐轮**：新增 `--app` 车道（DispatcherBenchmarks + SerializationBenchmarks——CQRS 分发链与消息序列化此前是消息发布路径的两大缺位面：分发仅有 <500B 分配契约无计时，序列化零数据）；CompressionBenchmarks 补 LZ4/ZStandard 原生绑定四项（同一 Provider 五算法同负载可比，此前 README 宣传的原生绑定零基准）；`--concurrency` 车道（Outbox N worker 租约争用，InMemory 簿记层 + Dapper SQLite 真库层）把「多实例并发发布零丢失零重复」从正确性主张升级为性能数据——**不变量每 wave 成立（800/800 精确租走、零重复守卫全程未触发），性能形态两层分化**：InMemory 8 worker 退化 1.5×（锁竞争正常量级），Dapper SQLite 多连接并发退化 **25×**（158ms vs 串行 6.2ms——busy 等待升级延迟所致，单机 SQLite 单写者的真实最坏形态）。**后续追加**：Inbox 编排层入 `--infra`（首投 163ns/600B、重复拒绝 3-op 236ns，Error <2%）；`--persist-pg` / `--persist-mysql` 网络真库车道**建成并完成首轮真跑**（wslc 外部实例路径：`PALDDD_BENCH_PG_CONN`/`PALDDD_BENCH_MYSQL_CONN` 环境变量 + 库名 palddd_bench 白名单守卫，Testcontainers 路径保留给 Docker 环境）——多实例租约三形态落地：**PG 真并行（4W 中位 ~2.8×）/ MySQL Dapper 栈 N≥2 InnoDB 死锁（ADR-024 取舍的并发新实证）/ SQLite 25× busy 平台期**，详见 PG/MySQL 真库基线段。「22 类全覆盖」（2026-10-08 口径；2026-10-18 为 37 类，见上）指**运行入口覆盖**，特性面仍非全覆盖——剩余缺口见「未完成项」清单。

@@ -630,7 +630,7 @@ public sealed class OutboxBatchProcessor
                         : publishValueTask.AsTask();
                     // T1-15：窗口路径同款发布超时（超时任务走统一的 HandleOutcomeAsync 失败分支）。
                     if (options.PublishTimeout is { } publishTimeout && !publishTask.IsCompleted)
-                        publishTask = publishTask.WaitAsync(publishTimeout);
+                        publishTask = publishTask.WaitAsync(publishTimeout, ct);
                 }
                 catch (Exception ex) when (ex is not OperationCanceledException)
                 {

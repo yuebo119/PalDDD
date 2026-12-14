@@ -14,7 +14,7 @@ internal static class ProjectionProbe
     public static async Task<int> RunM2Async(CancellationToken ct = default)
     {
         const int count = 100_000;
-        var results = new List<(int Batch, int TryStart, int Completed, long ElapsedMs)>();
+        var results = new List<(int Batch, int TryStart, int Completed, long ElapsedMs, long AllocBytes)>();
 
         // 2026-10-22 性能轮：默认批宽改为 1000，量具同步加一档（1 / 100 / 1000）。
         foreach (var batchSize in new[] { 1, 100, 1000 })
@@ -28,13 +28,15 @@ internal static class ProjectionProbe
             var rebuilder = new ProjectionRebuilder<SerializationBenchmarks.BenchOrderPlaced>(
                 "m2-probe", "m2-source", new GeneratorSource(count), store, processor);
 
+            var allocBefore = GC.GetTotalAllocatedBytes(precise: false);
             var sw = Stopwatch.StartNew();
             var processed = await rebuilder.ReplayAsync(ct);
             sw.Stop();
+            var allocBytes = GC.GetTotalAllocatedBytes(precise: false) - allocBefore;
 
             if (processed != count)
                 throw new InvalidOperationException($"M2 batch={batchSize}: processed {processed} != {count}");
-            results.Add((batchSize, store.TryStartCalls, store.CompletedCalls, sw.ElapsedMilliseconds));
+            results.Add((batchSize, store.TryStartCalls, store.CompletedCalls, sw.ElapsedMilliseconds, allocBytes));
         }
 
         var perEvent = results[0];
@@ -53,9 +55,9 @@ internal static class ProjectionProbe
             throw new InvalidOperationException($"M2 batch=1000 checkpoint calls exceed 250: {wide}");
 
         Console.WriteLine(
-            $"M2 PASS: events={count}, batch=1 calls={perEvent.TryStart + perEvent.Completed} ({perEvent.ElapsedMs}ms), " +
-            $"batch=100 calls={batched.TryStart + batched.Completed} ({batched.ElapsedMs}ms), " +
-            $"batch=1000 calls={wide.TryStart + wide.Completed} ({wide.ElapsedMs}ms), " +
+            $"M2 PASS: events={count}, batch=1 calls={perEvent.TryStart + perEvent.Completed} ({perEvent.ElapsedMs}ms, {perEvent.AllocBytes / 1024.0:F0}KB), " +
+            $"batch=100 calls={batched.TryStart + batched.Completed} ({batched.ElapsedMs}ms, {batched.AllocBytes / 1024.0:F0}KB), " +
+            $"batch=1000 calls={wide.TryStart + wide.Completed} ({wide.ElapsedMs}ms, {wide.AllocBytes / 1024.0:F0}KB), " +
             $"reduction=(1 vs 100)={(perEvent.TryStart + perEvent.Completed) / (double)(batched.TryStart + batched.Completed):F0}x, " +
             $"(100 vs 1000)={(batched.TryStart + batched.Completed) / (double)(wide.TryStart + wide.Completed):F0}x");
         return 0;

@@ -244,6 +244,7 @@ internal sealed class StreamRun<TItem> : IStreamRun, IDisposable
         Justification = "预算强制终态的收尾异常不得逃逸到计时器线程；运行名额归还在 FinishAsync 开头的终态通知里完成。")]
     private async Task ForceFinishAsync()
     {
+#pragma warning disable RCS1075 // 预算强制终态的收尾异常不得逃逸到计时器线程（CA1031 SuppressMessage 已声明同一意图）
         try
         {
             await FinishAsync(StreamRunState.Cancelled, failure: null, produced: 0).ConfigureAwait(false);
@@ -252,6 +253,7 @@ internal sealed class StreamRun<TItem> : IStreamRun, IDisposable
         {
             // 收尾失败不影响终态通知（NotifyTerminal 在 FinishAsync 开头执行）。
         }
+#pragma warning restore RCS1075
     }
 
     /// <summary>终态/释放时归还注册表名额（至多一次；Dispose 与 Finish 双路径安全）。</summary>

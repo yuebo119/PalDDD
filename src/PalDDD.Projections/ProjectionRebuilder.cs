@@ -270,7 +270,7 @@ public sealed class ProjectionRebuilder<TMessage>
             var batchSize = _processor.CheckpointBatchSize;
             if (batchSize <= 1)
             {
-                await foreach (var replayEvent in stream.ConfigureAwait(false))
+                await foreach (var replayEvent in stream.WithCancellation(ct).ConfigureAwait(false))
                 {
                     ct.ThrowIfCancellationRequested();
 
@@ -288,7 +288,7 @@ public sealed class ProjectionRebuilder<TMessage>
             {
                 var batch = new List<(TMessage Message, ProjectionContext Context)>(batchSize);
                 var batchStarted = _timeProvider.GetTimestamp();
-                await foreach (var replayEvent in stream.ConfigureAwait(false))
+                await foreach (var replayEvent in stream.WithCancellation(ct).ConfigureAwait(false))
                 {
                     ct.ThrowIfCancellationRequested();
                     if (batch.Count == 0)

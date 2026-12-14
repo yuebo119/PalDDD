@@ -1228,7 +1228,8 @@ public sealed class DapperEventLog : IEventLog, IEventLogVersionReader
     private async Task ExecutePlainAsync(string sql, System.Data.Common.DbTransaction? tx, CancellationToken ct)
     {
         await using var cmd = _connection.CreateCommand();
-        cmd.CommandText = sql;
+        // nosemgrep: csharp.lang.security.sqli.csharp-sqli.csharp-sqli -- sql 仅由调用方传入的常量保存点名（WatermarkSavepoint），无插值、无外部输入
+        cmd.CommandText = sql; // NOSONAR: S2077 仅常量保存点名，无外部输入
         cmd.Transaction = tx;
         await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
     }

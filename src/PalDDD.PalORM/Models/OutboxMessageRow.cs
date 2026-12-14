@@ -1,7 +1,6 @@
 using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
 using ByteAether.Ulid;
-using PalDDD.PalORM.Converters;
 using PalORM;
 using PalDDD.Transactions;
 
@@ -31,11 +30,25 @@ namespace PalDDD.PalORM.Models;
 [Table("outbox_messages")]
 public sealed partial class OutboxMessageRow
 {
-    /// <summary>消息 ID（Ulid → 26 字符 Base32 字符串存储；应用层赋值，非自增）。</summary>
+    /// <summary>消息 ID 的持久化文本（26 字符 Base32 ULID；应用层赋值，非自增）。</summary>
+    /// <remarks>
+    /// 主键以 string 映射而非 <see cref="Ulid"/> + 值转换器：PalORM 的
+    /// <c>SupportsInsertWithoutReturning</c> 要求所有可插入列的 ConverterTypeName 为 null，
+    /// 带转换器的键会让 MySQL 走 <c>INSERT ...; SELECT LAST_INSERT_ID()</c>；MySqlConnector 3.0
+    /// 对该多语句形态的首结果集返回 null，插入被误判失败（2026-12-14 CI 实证）。
+    /// 字符串键使 MySQL 走普通 INSERT（insertNoReturning=true），schema 与文本格式不变。
+    /// </remarks>
     [Key(AutoIncrement = false)]
     [Column("id")]
-    [Converter(typeof(UlidStringConverter))]
-    public Ulid Id { get; set; }
+    public string IdText { get; set; } = "";
+
+    /// <summary>消息 ID（领域 Ulid；映射自 <see cref="IdText"/>，不参与持久化列）。</summary>
+    [NotMapped]
+    public Ulid Id
+    {
+        get => Ulid.Parse(IdText, CultureInfo.InvariantCulture);
+        set => IdText = value.ToString(null, CultureInfo.InvariantCulture);
+    }
 
     /// <summary>消息类型标识（领域事件全名）。</summary>
     [Column("type")]

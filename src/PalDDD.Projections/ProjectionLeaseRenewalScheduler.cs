@@ -36,6 +36,8 @@ namespace PalDDD.Projections;
 /// </summary>
 internal static class ProjectionLeaseRenewalScheduler
 {
+#pragma warning disable S1450 // s_cts 是进程级调度循环的跨调用生命周期字段，无法降为局部变量
+#pragma warning disable S2930 // 调度循环与进程同寿，无更早的释放点；停机由进程退出回收
     /// <summary>空表时的休眠间隔——无在飞租约时不产生任何 Store 调用。</summary>
     /// <remarks>Register 通过 <see cref="Wake"/> 即时唤醒睡眠中的循环，故空闲可低频；
     /// 2026-12-11 根因实证：无唤醒时，循环按其他大 timeout 条目算出长 delay（最长
@@ -51,7 +53,7 @@ internal static class ProjectionLeaseRenewalScheduler
 
     /// <summary>新注册唤醒信号——睡眠中的扫描循环收到后立即重算扫描间隔。</summary>
     private static readonly ManualResetEventSlim Wake = new(initialState: false);
-    private static CancellationTokenSource? s_cts;
+    private static CancellationTokenSource? s_cts; // NOSONAR: S1450 进程级调度循环生命周期字段，非每次调用局部
     private static Thread? s_thread;
 
     /// <summary>
@@ -106,7 +108,7 @@ internal static class ProjectionLeaseRenewalScheduler
         if (s_thread is not null)
             return;
 
-        s_cts = new CancellationTokenSource();
+        s_cts = new CancellationTokenSource(); // NOSONAR: S2930 静态循环与进程同寿，停机由进程退出回收
         var token = s_cts.Token;
         // 2026-12-11 修复：改专用后台线程（原 Task.Run + Task.Delay）。全量面板实证
         // 线程池饥饿（16 项目并行 + 测试基建的同步阻塞连接）时 Task.Delay 续体被推迟
@@ -291,6 +293,7 @@ internal static class ProjectionLeaseRenewalScheduler
     private static void Warn(Entry entry, string message)
     {
         // 每条在飞租约最多告警一次（Stopped 已置位后不再进入本方法）。
+#pragma warning disable RCS1075 // 日志器故障不得中断后台扫描循环（SuppressMessage CA1031 已声明同一意图）
         try
         {
             entry.Warn?.Invoke(message);
@@ -299,8 +302,10 @@ internal static class ProjectionLeaseRenewalScheduler
         {
             // 日志器故障不得中断扫描循环。
         }
+#pragma warning restore RCS1075
     }
 
+#pragma warning disable S3398 // 静态调度器级操作，不属于 Registration 实例生命周期
     private static void Unregister(Entry entry)
     {
         // T2-12（心跳取消）：注销同时置 Stopped——扫描层本就跳过已注销条目，但正在飞的
@@ -311,6 +316,7 @@ internal static class ProjectionLeaseRenewalScheduler
         {
             _ = Entries.Remove(entry);
         }
+#pragma warning restore S3398
     }
 
     private sealed class Entry
@@ -325,7 +331,9 @@ internal static class ProjectionLeaseRenewalScheduler
 
         public required string ProjectionName { get; init; }
 
+#pragma warning disable S3218 // Entry 的告警回调属性与外部 Warn 方法语义不同
         public required Action<string>? Warn { get; init; }
+#pragma warning restore S3218
 
         public required TimeProvider Clock { get; init; }
 
@@ -352,4 +360,6 @@ internal static class ProjectionLeaseRenewalScheduler
             Unregister(entry);
         }
     }
+#pragma warning restore S2930
+#pragma warning restore S1450
 }

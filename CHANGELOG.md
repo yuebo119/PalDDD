@@ -46,6 +46,8 @@
 - **ChildSagaStep 解析委托接管**：子 Saga 状态解析改由 `ChildSagaStep` 持有的强类型委托完成，移除 `Saga` 侧的 `MakeGenericMethod` 反射路径（零反射约束对齐）。〔内部〕
 
 - **MemoryPack 非泛型路径改用编译期委托注册表**：`MemoryPackMessageCodecRegistry` 在目录注册时捕获 `Serialize<T>` / `Deserialize<T>` 泛型委托（公开 `MemoryPackMessageCodecs` 记录），非泛型入口不再走运行时 Type→Formatter 查找；未注册的描述符在任何序列化入口显式失败（`InvalidOperationException`），不静默回退到运行时类型路径。公共 API 快照同提交新增该记录类型与相关重载。
+- **PalORM MySQL Outbox 插入修复**：`OutboxMessageRow` 主键改为 string 持久化属性 `IdText` 加 `[NotMapped]` 的 `Ulid Id` 映射。带值转换器的键会让 PalORM 在 MySQL 走 `INSERT ...; SELECT LAST_INSERT_ID()`，MySqlConnector 3.0 对该形态返回 null，插入被误判为失败；字符串键使 MySQL 走普通 INSERT。schema 与 26 字符文本格式不变。
+
 - **新增 PalDDD.Aot 路线 A 元包**：`PalDDD.Aot` 聚合 AOT 核心包集（Core/CQRS/DI/Messaging/Serialization/Compression/Transactions/Hosting/EventLog/Idempotency/Projections/PalORM/Dapper 核心），排除 EF Core 五包、Kafka/RabbitMQ 与全量 Extension。成员与排除项以 `docs/aot-matrix.json` 为单一事实源，`scripts/aot-matrix.cs` 阻断元包引用不支持 AOT 的包；`samples/PalDDD.AotMetapackageSample` 由 CI aot-verify 发布并实跑。消费方按方言另加 `PalDDD.PalORM.*` 或 `PalDDD.Dapper.*` 适配包。
 
 - **Saga 事件路径租约执行（ADR-041）**：新增 `ISagaSingleLeaseStore<TState>` 能力接口与 `Saga<TState>.ExecuteLeasedAsync`——事件驱动路径按 sagaId 定向获取「执行所有权」（租约 + 版本 fencing）：租约不可用抛 `SagaLeaseUnavailableException`（可重试，零步骤执行），保存时版本落后抛 `SagaFenceLostException`（不可重试，需重新加载）。`ProcessEventAsync` 保留并标注「调用方保证串行」。本轮落地四栈（InMemory / Dapper / PalORM / EF Core，含 7 项锁定测试），未实现能力的自定义存储显式抛 `NotSupportedException`，不静默降级为无租约执行。〔内部〕

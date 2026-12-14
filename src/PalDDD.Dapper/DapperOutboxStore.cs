@@ -555,7 +555,7 @@ public sealed class DapperOutboxStore : IPalOutboxStore, IImmediateWriteOutboxSt
         // 内存保持 Pending，由下一轮租约重试收敛。
         if (total > 0)
         {
-            var rolled = await RollbackProcessedBatchAsync(c, messages, processedAt, ct).ConfigureAwait(false);
+            var rolled = await RollbackProcessedBatchAsync(c, messages, processedAt).ConfigureAwait(false);
             return rolled == total ? 0 : total;
         }
         return total;
@@ -563,7 +563,7 @@ public sealed class DapperOutboxStore : IPalOutboxStore, IImmediateWriteOutboxSt
 
     /// <summary>T1-10：批量标记的整批回滚（恢复本批已命中行为 Pending；返回实际回滚行数）。</summary>
     private async Task<int> RollbackProcessedBatchAsync(
-        DbConnection c, IReadOnlyList<OutboxMessage> messages, DateTimeOffset processedAt, CancellationToken ct)
+        DbConnection c, IReadOnlyList<OutboxMessage> messages, DateTimeOffset processedAt)
     {
         var rolled = 0;
         var ids = messages.Select(static m => m.Id).ToArray();

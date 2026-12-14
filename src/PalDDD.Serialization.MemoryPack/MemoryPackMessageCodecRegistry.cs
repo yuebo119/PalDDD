@@ -62,10 +62,12 @@ public static class MemoryPackMessageCodecsFactory
             {
                 return MemoryPackSerializer.Deserialize<TMessage>(payload);
             }
+#pragma warning disable S1696 // MemoryPack 对空/截断载荷抛 NRE，此处收口为 MemoryPackSerializationException
             catch (NullReferenceException ex)
             {
                 throw new MemoryPackSerializationException("MemoryPack payload is empty or truncated.", ex);
             }
+#pragma warning restore S1696
         }
     }
 

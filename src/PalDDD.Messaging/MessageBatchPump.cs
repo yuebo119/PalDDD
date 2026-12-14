@@ -234,7 +234,9 @@ internal static class MessageBatchPump
                         if (!readable)
                         {
                             // 通道关闭：本批照常结算，外层循环下一轮退出。
+#pragma warning disable S907 // 嵌套读取循环的提前退出，等价 break 标志位但少一层状态变量
                             goto BatchReady;
+#pragma warning restore S907
                         }
                     }
                 }

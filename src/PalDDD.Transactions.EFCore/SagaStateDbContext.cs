@@ -577,6 +577,7 @@ SET t.{ids.LeasedBy} = {{0}}, t.{ids.LeasedUntil} = {{1}}, t.{ids.Version} = t.{
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(owner);
         var ids = ResolveLeaseIdentifiers(mySql: false);
+#pragma warning disable S2077 // 表/列名来自编译期物理名映射，值全部经参数数组绑定
         var sql = $"UPDATE {ids.Table} "
             + $"SET {ids.LeasedBy} = {{0}}, {ids.LeasedUntil} = {{1}}, {ids.Version} = {ids.Version} + 1 "
             + $"WHERE {ids.SagaId} = {{2}} AND ({ids.LeasedUntil} IS NULL OR {ids.LeasedUntil} <= {{3}} OR {ids.LeasedBy} = {{0}})";
@@ -584,6 +585,7 @@ SET t.{ids.LeasedBy} = {{0}}, t.{ids.LeasedUntil} = {{1}}, t.{ids.Version} = t.{
             sql,
             [owner, now.Add(leaseDuration), sagaId.ToString(null, System.Globalization.CultureInfo.InvariantCulture), now],
             ct).ConfigureAwait(false);
+#pragma warning restore S2077
         if (affected == 0)
             return null;
         return await SagaStates.AsNoTracking()
@@ -595,6 +597,7 @@ SET t.{ids.LeasedBy} = {{0}}, t.{ids.LeasedUntil} = {{1}}, t.{ids.Version} = t.{
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(owner);
         var ids = ResolveLeaseIdentifiers(mySql: false);
+#pragma warning disable S2077 // 表/列名来自编译期物理名映射，值全部经参数数组绑定
         var sql = $"UPDATE {ids.Table} "
             + $"SET {ids.LeasedBy} = NULL, {ids.LeasedUntil} = NULL, {ids.Version} = {ids.Version} + 1 "
             + $"WHERE {ids.SagaId} = {{0}} AND {ids.LeasedBy} = {{1}}";
@@ -602,6 +605,7 @@ SET t.{ids.LeasedBy} = {{0}}, t.{ids.LeasedUntil} = {{1}}, t.{ids.Version} = t.{
             sql,
             [sagaId.ToString(null, System.Globalization.CultureInfo.InvariantCulture), owner],
             ct).ConfigureAwait(false);
+#pragma warning restore S2077
         return affected > 0;
     }
 

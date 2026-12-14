@@ -1228,6 +1228,7 @@ class PalDDD.PalORM.Models.OutboxMessageRow
   property System.DateTimeOffset CreatedAt
   property System.String Error
   property ByteAether.Ulid.Ulid Id
+  property System.String IdText
   property System.String LockedBy
   property System.Nullable<System.DateTimeOffset> LockedUntil
   property System.Nullable<System.DateTimeOffset> NextAttemptAt

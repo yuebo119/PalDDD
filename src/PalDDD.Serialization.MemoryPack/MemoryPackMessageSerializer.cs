@@ -103,12 +103,14 @@ public sealed class MemoryPackMessageSerializer : IMessageSerializer
     }
 
     /// <inheritdoc />
+#pragma warning disable S4136 // 泛型重载紧跟 DAM 标注说明，非泛型实现按序列化/反序列化分组放置
     public object? Deserialize(ReadOnlySpan<byte> payload, MessageDescriptor descriptor)
     {
         ArgumentNullException.ThrowIfNull(descriptor);
         ValidateDescriptorContentType(descriptor);
         return RequireCodecs(descriptor).DeserializeNonGeneric(payload);
     }
+#pragma warning restore S4136
 
     private MemoryPackMessageCodecs RequireCodecs(MessageDescriptor descriptor)
     {

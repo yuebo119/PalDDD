@@ -926,7 +926,7 @@ public sealed class RabbitMqBroker : MessageBrokerBase, IAsyncDisposable, IMessa
     {
         try
         {
-            await channel.BasicNackAsync(deliveryTag, multiple: false, requeue: requeue).ConfigureAwait(false);
+            await channel.BasicNackAsync(deliveryTag, multiple: false, requeue: requeue, cancellationToken: CancellationToken.None).ConfigureAwait(false);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -977,7 +977,7 @@ public sealed class RabbitMqBroker : MessageBrokerBase, IAsyncDisposable, IMessa
     {
         try
         {
-            await channel.BasicAckAsync(deliveryTag, multiple: false).ConfigureAwait(false);
+            await channel.BasicAckAsync(deliveryTag, multiple: false, cancellationToken: CancellationToken.None).ConfigureAwait(false);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -995,7 +995,7 @@ public sealed class RabbitMqBroker : MessageBrokerBase, IAsyncDisposable, IMessa
     {
         try
         {
-            await channel.BasicAckAsync(maxDeliveryTag, multiple: true).ConfigureAwait(false);
+            await channel.BasicAckAsync(maxDeliveryTag, multiple: true, cancellationToken: CancellationToken.None).ConfigureAwait(false);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -1012,7 +1012,7 @@ public sealed class RabbitMqBroker : MessageBrokerBase, IAsyncDisposable, IMessa
     {
         try
         {
-            await channel.BasicNackAsync(maxDeliveryTag, multiple: true, requeue: requeue).ConfigureAwait(false);
+            await channel.BasicNackAsync(maxDeliveryTag, multiple: true, requeue: requeue, cancellationToken: CancellationToken.None).ConfigureAwait(false);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {

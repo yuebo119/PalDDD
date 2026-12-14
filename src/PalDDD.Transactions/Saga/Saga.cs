@@ -439,7 +439,7 @@ public abstract class Saga<TState> where TState : SagaState, new()
             case StepDispatchKind.ChildSaga:
 #pragma warning disable IL2026, IL3050 // ChildSaga dispatch uses reflection; safe in non-AOT scenarios
                 return await ExecuteChildSagaStepAsync(
-                    current, stepKey, step, @event, wasCompleted, startedAt, observer, ct).ConfigureAwait(false);
+                    current, stepKey, step, wasCompleted, startedAt, observer, ct).ConfigureAwait(false);
 #pragma warning restore IL2026, IL3050
 
             case StepDispatchKind.Interrupt:
@@ -728,7 +728,7 @@ public abstract class Saga<TState> where TState : SagaState, new()
     // ═══════════════════════════════════════════════════════════════
 
     private async ValueTask<TState> ExecuteChildSagaStepAsync(
-        TState current, string stepKey, SagaStep step, object @event,
+        TState current, string stepKey, SagaStep step,
         bool wasCompleted, DateTimeOffset startedAt,
         SagaExecutionObserver? observer, CancellationToken ct)
     {
