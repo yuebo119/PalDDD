@@ -11,11 +11,23 @@
 
 | 类别 | 数量 |
 |---|---:|
-| 必修 | 13 |
-| 值得 | 8 |
+| 必修 | 11 |
+| 值得 | 9 |
 | 仅文档 | 3 |
 | 延后 | 12 |
 | 放弃 | 8 |
+
+### 1.1 本轮再验证记录
+
+前两版已有逐项论证。本轮对尚未亲自验证的四项做了执行性验证，其中一项被证伪、一项被降级：
+
+| 项 | 验证方式 | 结果 |
+|---|---|---|
+| OutboxHealth 可选构造参数 | `dotnet run` 探针：`ActivatorUtilities.CreateInstance` 对 `C(IFoo? store = null)` 且 `IFoo` 未注册 | **证伪**：输出 `OK: store=null`，即默认值被消费，不抛异常。原结论"抛出 suitable constructor could not be located"不成立，该项删除 |
+| EF SQLite 租约回读无 `LIMIT` | 读 `SqliteOutboxDbContext.cs:127-136` | **降级**：注释明确写出"同 owner 同 until 的两次租约会互相可见（姊妹栈已接受语义）"，属已知并接受的取舍，不是遗漏。生产触发条件近乎为零（`until` 为微秒精度时间戳）。从必修降为值得 |
+| Saga 补偿后的异常路径 | 读 `Saga.cs:616-639` 与 `SagaCompensation.cs:155-169` | **确认且更严重**：补偿全部成功时 `RunAsync` 只把状态置为 `Compensated` 并返回，随后 `RunRetryLaneAsync` **仍然 `throw new AggregateException`**（`:637`）。所以不只是"补偿失败时丢终态"，补偿成功时也丢。修复点在 `ExecuteLeasedAsync` 的异常路径保存 `leased` |
+| AOT 门禁顺序 | 读 `ServiceRegistration.cs:209-215` | **确认**：`ThrowIfAotNotSupported()` 在 `if (!services.Any(IsTimeoutBehavior))` 之前；管道版本在之后 |
+| 框架内部是否有嵌套序列化调用点 | 扫描全部自定义 `JsonConverter` | 只有 `Core.SourceGen/IdentityGenerator.cs` 生成的 Id 类型 converter，不回调 `Serialize`。2.6 的可达性完全取决于用户自定义 converter |
 
 三条被实测推翻的既有判断，作为"不做"的依据：
 
@@ -27,7 +39,7 @@
 
 ---
 
-## 2. 必修 13 项
+## 2. 必修 11 项
 
 每一项都是"不改就是缺陷"。每项给缺陷事实、影响、改法与验收。
 
@@ -140,27 +152,7 @@
 
 **验收**：已闭合注册后再调开放重载不抛。
 
-### 2.11 租约回读补批上限
-
-**缺陷事实** [事实]：`SqliteOutboxDbContext.cs:132-136` 的回读 `Where(m => m.LockedBy == owner && m.LockedUntil == until)` 无 `Take(batchSize)`；`PalOrmOutboxStore.cs:192-195` 的 MySQL 回读同样无 `LIMIT`。MySQL EF 版在 `MySqlOutboxDbContext.cs:147` 有 `LIMIT`，Saga 三方言回读都有 `.Take(batchSize)`。
-
-**影响**：同一 owner 同一 tick（冻结时钟或同批租约）发起两次租约时，回读混入上一批未处理行，单次处理量可达 2×batch，租约时长与处理量失配。
-
-**改法**：两处加批上限。
-
-**验收**：同 owner 同 tick 双租约时单次返回不超过 `batchSize`。
-
-### 2.12 OutboxHealth 可选参数改显式工厂
-
-**缺陷事实** [事实]：`PalOutboxHealthCheck.cs:14-21` 用 `IPalOutboxStore? store = null` 的可选构造参数，注册侧 `AddCheck<T>` 经 `ActivatorUtilities.GetServiceOrCreateInstance<T>` 构造，而 `ActivatorUtilities` 不消费 C# 默认参数。
-
-**影响**：只注册健康检查、outbox 尚未接线的宿主，健康端点抛 "A suitable constructor could not be located"，`OutboxHealthProbe` 的"未注册返回 Degraded"分支不可达。
-
-**改法**：用显式工厂解析 `IPalOutboxStore`，缺失时构造 Degraded 实例。
-
-**验收**：未注册 store 时健康端点返回 Degraded。
-
-### 2.13 Rabbit 外部注入路径保守声明
+### 2.11 Rabbit 外部注入路径保守声明
 
 **缺陷事实** [事实]：`RabbitMqBroker.cs:96-130` 的构造函数在 `:112` 无条件 `SupportsConcurrentPublish = true`，而 `PublishAsync` 使用 `mandatory: true`，只有 channel 启用 publisher confirms 时路由失败才会抛 `PublishException`。构造函数注释已声明前置条件，并说明 `IChannel` 不提供该启用状态的公开探测成员（`PublisherConfirmationsEnabled` 是 `CreateChannelOptions` 的字段，不是 `IChannel` 的属性）。
 
@@ -172,7 +164,7 @@
 
 ---
 
-## 3. 值得 8 项
+## 3. 值得 9 项
 
 有明确收益或已证实风险，但需要先量或成本略高。
 
@@ -186,6 +178,7 @@
 | 6 | StreamRun 三处小修 | 终态释放 `_budgetTimer`（现在要等 `RetentionAfterCompletion` 10 分钟）；`Cancel` 判据改 `owner is not null && !Equals`（现在默认配置恒失效）；`Dispose` 先置终态再释放 CTS（现在停机时附着收尾抛 ODE） | 无 | 终态后定时器计数回落；默认配置 `Cancel` 返回 true；停机无 ODE 日志 |
 | 7 | EF 拦截器单次检测 | 拦截器内临时 `AutoDetectChangesEnabled=false`，`finally` 恢复。`ChangeTracker.Entries<T>()` 在自动检测开启时会再跑一次全量检测，而 `SaveChanges` 内部已检测过 | 现有 EF AddSingle 基线 + 检测次数日志 | 检测次数从 2 降到 1；耗时下降 >5% 保留，否则回滚 |
 | 8 | PalORM 差距重测 | 跑 `--persist-pg` / `--persist-mysql` 取新基线 | 必须 | 已知 2026-10-08 基线 PG `Outbox_GetPending_Batch100`：PalORM 16.485 ms vs Dapper 665.4 μs（24.8×），夹具确认会话复用、不含建连，但当时 PalORM 6.x，现 7.6.0。差距 <5× 关闭；>10× 才进入"强类型重载"第一步 |
+| 9 | 租约回读补批上限 | `SqliteOutboxDbContext.cs:132-136` 与 `PalOrmOutboxStore.cs:192-195` 两处加 `Take/LIMIT batchSize`。注释已声明"同 owner 同 until 两次租约互相可见"是接受的语义，`until` 为微秒精度，生产触发条件近乎为零，故不列必修 | 无 | 同 owner 同 tick 双租约时单次返回不超过 `batchSize` |
 
 第 4、5、6 项共用 `StreamBudget` 与同一批文件，一次改完。
 
@@ -240,12 +233,12 @@
 ## 7. 执行顺序
 
 ```
-第 1 批（正确性，1 天）：2.1、2.2、2.3、2.4、2.5、2.8、2.9、2.10、2.11、2.12
+第 1 批（正确性，1 天）：2.1、2.2、2.3、2.4、2.5、2.8、2.9、2.10、值得 9
    ├─ 2.1 与 2.3 同时产出并发探针（双写者水位、回滚可领取）
    └─ 每项先写红测试，红→绿→变异红
 
-第 2 批（资源与消息，1.5 天）：2.6、2.7、2.13、值得 1、值得 2、值得 3
-   └─ 2.6 与 2.13 涉及序列化/发布路径，改完跑一次 --smoke
+第 2 批（资源与消息，1.5 天）：2.6、2.7、2.11、值得 1、值得 2、值得 3
+   └─ 2.6 与 2.11 涉及序列化/发布路径，改完跑一次 --smoke
 
 第 3 批（流式，1 天）：值得 4、5、6
    └─ 共用 StreamBudget，一次改完同批文件
@@ -266,7 +259,7 @@
 
 | 类别 | 项数 | 形态 |
 |---|---:|---|
-| 锁定测试（修复前红） | 13 | 每项一个用例或断言加强 |
+| 锁定测试（修复前红） | 11 | 每项一个用例或断言加强 |
 | 并发探针 | 2 | 双写者水位交错、回滚后 `GetPending` 可领取 |
 | 分配/计数断言 | 3 | 单事件 append 语句数、EF 检测次数、StreamRun 字节预算 |
 | 文档更新 | 6 | ADR 勘正、pitfalls、conventions、usage、testing、CHANGELOG 行为变更 |
@@ -282,7 +275,7 @@
 | 2.2 异常路径二次写入失败 | 保存失败只记指标，不覆盖原异常；释放租约放 `finally` |
 | 2.3 回滚后立即可重领导致重复消费 | 租约与 fencing 仍在；观察重复率，超过 1% 改为延迟重领 |
 | 2.6 重入检测误伤框架内部嵌套 | 上线前扫描框架内是否有嵌套调用点 |
-| 2.13 外部注入路径默认保守 | 文档标注；需要并发的调用方显式传参 |
+| 2.11 外部注入路径默认保守 | 文档标注；需要并发的调用方显式传参 |
 | 值得 7、8 无数字就合并 | 硬禁止：没有基线不进入第 4 批 |
 
 ---
@@ -292,4 +285,4 @@
 - 所有 `[推断]` 项在实施前必须有探针，探针红才动代码。
 - 本文件没有实现任何修复，所有验收标准都是待执行的测试。
 - 2.1、2.6、值得 4 会触碰热路径，实施后必须跑一次 `--smoke` 与 `--stream` 车道。
-- 13 项必修合计约 3.5 个工作日，全部可在 v5 内完成；`RegisterInterrupted` 与 `publisherConfirmsAssumed` 是新增可选成员，不构成破坏性变更。
+- 11 项必修合计约 3.5 个工作日，全部可在 v5 内完成；`RegisterInterrupted` 与 `publisherConfirmsAssumed` 是新增可选成员，不构成破坏性变更。
