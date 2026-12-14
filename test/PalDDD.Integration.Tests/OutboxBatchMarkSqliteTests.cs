@@ -145,7 +145,8 @@ public sealed class DapperBatchMarkSqliteTests
 
         var affected = await store.MarkProcessedBatchAsync(leased, DateTimeOffset.UtcNow, cancellationToken);
 
-        await Assert.That(affected).IsEqualTo(2);
+        // T1-10 整批回滚：部分命中（首条双守卫拒）返回 0，命中行恢复 Pending
+        await Assert.That(affected).IsEqualTo(0);
         var (status, retry, lockedBy) = await ReadRowAsync(ids[0]);
         await Assert.That(status).IsEqualTo(0); // Pending 保留，未被批量误标
         await Assert.That(retry).IsEqualTo(1);
@@ -153,10 +154,9 @@ public sealed class DapperBatchMarkSqliteTests
         for (var i = 1; i < 3; i++)
         {
             var (s, _, _) = await ReadRowAsync(ids[i]);
-            await Assert.That(s).IsEqualTo(1);
+            await Assert.That(s).IsEqualTo(0); // 回滚为 Pending，不再保持 Processed
         }
         // 部分拒绝 → 内存零回写（保守契约：无法逐行定位被拒者）：全部入参保持内存快照形态
-        // ——成功行（leased[1]/[2]）的 DB 真相已 Processed（上方 raw 断言），内存不回写
         await Assert.That(leased[0].Status).IsEqualTo(OutboxStatus.Pending);
         await Assert.That(leased[1].Status).IsEqualTo(OutboxStatus.Pending);
         await Assert.That(leased[2].Status).IsEqualTo(OutboxStatus.Pending);
@@ -397,14 +397,14 @@ public sealed class PalOrmBatchMarkSqliteTests
 
         var affected = await store.MarkProcessedBatchAsync(leased, DateTimeOffset.UtcNow, default);
 
-        // 首条双守卫拒（retry_count 快照 + 租约 token），其余两条标记
-        await Assert.That(affected).IsEqualTo(2);
+        // T1-10 整批回滚：部分命中（首条双守卫拒）返回 0，命中行恢复 Pending
+        await Assert.That(affected).IsEqualTo(0);
         var first = leased[0].Id.ToString();
         await Assert.That(await CountAsync(session, first, $"status = {(int)OutboxStatus.Pending} AND retry_count = 1")).IsEqualTo(1);
         // 陈旧写未触碰租约列（重投路径已清空，保持空）
         await Assert.That(await CountAsync(session, first, "locked_by IS NULL AND locked_until IS NULL")).IsEqualTo(1);
         for (int i = 1; i < 3; i++)
-            await Assert.That(await CountAsync(session, leased[i].Id.ToString(), $"status = {(int)OutboxStatus.Processed}")).IsEqualTo(1);
+            await Assert.That(await CountAsync(session, leased[i].Id.ToString(), $"status = {(int)OutboxStatus.Pending}")).IsEqualTo(1);
         // 部分拒绝 → 内存零回写（保守契约：无法逐行定位被拒者）
         foreach (var m in leased)
             await Assert.That(m.Status).IsEqualTo(OutboxStatus.Pending);

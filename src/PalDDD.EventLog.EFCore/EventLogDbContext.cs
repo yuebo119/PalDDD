@@ -651,6 +651,14 @@ public abstract class EventLogDbContext(
             return;
         }
 
+        // 水位是关系型提交边界概念；非关系型提供方（InMemory 等）无表、无提交水位，
+        // 直接执行关系型 SQL 会抛 InvalidOperationException。按「无水位表」同口径跳过。
+        if (!Database.IsRelational())
+        {
+            PalMetrics.EventLogWatermarkSkipped.Add(1);
+            return;
+        }
+
         // 方言 UPSERT：SQLite/PG 用 ON CONFLICT，MySQL 用 ON DUPLICATE KEY UPDATE。
         // PG 的 MAX() 是聚合函数，两值取大必须用 GREATEST（PG 18.6 实测 42883）。
         var provider = Database.ProviderName;
@@ -681,6 +689,10 @@ public abstract class EventLogDbContext(
     private async ValueTask<long?> TryReadWatermarkAsync(CancellationToken ct)
     {
         if (Volatile.Read(ref _watermarkTableState) == WatermarkTableAbsent)
+            return null;
+
+        // 同推进侧：非关系型提供方无水位表，按无上限返回。
+        if (!Database.IsRelational())
             return null;
 
         try

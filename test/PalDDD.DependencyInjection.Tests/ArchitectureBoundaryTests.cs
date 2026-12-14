@@ -98,7 +98,7 @@ public sealed class ArchitectureBoundaryTests
             "PalDDD.Messaging.Kafka", "PalDDD.Messaging.RabbitMQ",
             "PalDDD.Hosting.AspNetCore", "PalDDD.Hosting.AspNetCore.OutboxHealth", "PalDDD.Compression.Native",
             "PalDDD.Serialization.MemoryPack", "PalDDD.Serialization.Evolution",
-            "PalDDD.Extension", "PalDDD.Base", "PalDDD.Prompts"
+            "PalDDD.Extension", "PalDDD.Base", "PalDDD.Prompts", "PalDDD.Aot"
         };
 
         // 受禁令的 Core/App/组合根层项目（漂移哨兵的分类完备集，见下方哨兵断言）

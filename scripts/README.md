@@ -1,6 +1,6 @@
 # scripts/ 索引
 
-> 49 个 file-based C# 脚本（零 package 依赖，`dotnet run scripts/<name>.cs` 运行；计数以 `gate-audit --inventory` 为准，2026-12-12）。
+> 50 个 file-based C# 脚本（零 package 依赖，`dotnet run scripts/<name>.cs` 运行；计数以 `gate-audit --inventory` 为准，2026-12-14）。
 > **权威分类与可信度**：`dotnet run scripts/gate-audit.cs -- --inventory` 的矩阵（WIRED/SELFTEST/PROBED/退出码/五态判定）——本索引只给「分组 + 一句话职责」，用法与退出码语义以各脚本头部注释为准。新增脚本必须在 gate-audit 矩阵归入 TOOL 或 UNWIRED-GATE（REVIEW 桶非空即 CI 红）。
 
 ## 提交/推送守卫（.githooks/pre-commit、pre-push 自动调用）
@@ -40,6 +40,7 @@
 | `eps-run` | EPSL 基准编排（--quick/--full/--profile；perf-nightly 调用） |
 | `perf-registry-check` | bench/bench-registry.json ↔ 车道实现双向对账 |
 | `review-freshness` | review 债双层新鲜度与豁免（pre-push） |
+| `aot-matrix` | `docs/aot-matrix.json` ↔ src 项目分类 / 元包依赖集一致性（不支持 AOT 包引用即红） |
 | `mutation-probe` | 变异探针（mutation.yml 唯一权威门禁，退出码 1 即 fail） |
 
 ## 发布流程（docs/release.md §十二）

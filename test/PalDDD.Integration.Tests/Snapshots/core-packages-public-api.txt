@@ -148,6 +148,8 @@ static class PalDDD.Core.Diagnostics.PalMetrics
   field static readonly System.Diagnostics.Metrics.Counter<System.Int64> OutboxPersistFailed
   field static readonly System.Diagnostics.Metrics.Counter<System.Int64> OutboxProcessed
   field static readonly System.Diagnostics.Metrics.Counter<System.Int64> ProjectionFailed
+  field static readonly System.Diagnostics.Metrics.Counter<System.Int64> ProjectionLeaseRenewalFailed
+  field static readonly System.Diagnostics.Metrics.Counter<System.Int64> ProjectionLeaseStolen
   field static readonly System.Diagnostics.Metrics.Counter<System.Int64> ProjectionReplayed
   field static readonly System.Diagnostics.Metrics.Counter<System.Int64> ReplayFailed
   field static readonly System.Diagnostics.Metrics.Counter<System.Int64> ReplayRead

@@ -13,25 +13,29 @@ namespace PalDDD.Integration.Tests;
 /// <summary>
 /// T1（基础库优化清单）：聚焦跨栈契约矩阵。同一组断言在 InMemory、Dapper SQLite、
 /// EF SQLite、PalORM SQLite 上各跑一遍；改坏任一栈的“批标记部分接受”语义即红。
-/// 其余四组语义（幂等空载荷、saga_data 空串、到期 NULL、Retention 物理名）由对应的
-/// 成对测试锁定，见 action-items 清单的矩阵覆盖说明。
+/// 注意契约分族（T1-10 整批回滚，2026-12-12）：Dapper/PalORM 栈在部分命中时整批回滚
+/// 并返回 0，EF/InMemory 栈保持保守零回写并返回命中数——本矩阵按各栈现行契约断言，
+/// 任一栈漂移即红。其余四组语义（幂等空载荷、saga_data 空串、到期 NULL、Retention 物理名）
+/// 由对应的成对测试锁定，见 action-items 清单的矩阵覆盖说明。
 /// </summary>
 public sealed class CrossStackContractMatrixTests
 {
     [Test]
-    public async Task BatchMark_PartialAccept_FourStacks_SameContract()
+    public async Task BatchMark_PartialAccept_FourStacks_ContractPerStack()
     {
+        // InMemory 与 EF 栈：部分接受返回命中数，DB 命中行保持 Processed。
         await using (var harness = new InMemoryBatchMarkHarness())
-            await AssertPartialAcceptAsync(harness);
-        await using (var harness = new DapperBatchMarkHarness())
-            await AssertPartialAcceptAsync(harness);
+            await AssertPartialAcceptAsync(harness, expectedAffected: 2);
         await using (var harness = new EfBatchMarkHarness())
-            await AssertPartialAcceptAsync(harness);
+            await AssertPartialAcceptAsync(harness, expectedAffected: 2);
+        // Dapper 与 PalORM 栈：T1-10 整批回滚，部分命中返回 0，命中行恢复 Pending。
+        await using (var harness = new DapperBatchMarkHarness())
+            await AssertPartialAcceptAsync(harness, expectedAffected: 0);
         await using (var harness = new PalOrmBatchMarkHarness())
-            await AssertPartialAcceptAsync(harness);
+            await AssertPartialAcceptAsync(harness, expectedAffected: 0);
     }
 
-    private static async Task AssertPartialAcceptAsync(IBatchMarkHarness harness)
+    private static async Task AssertPartialAcceptAsync(IBatchMarkHarness harness, int expectedAffected)
     {
         var leased = await harness.SeedAndLeaseAsync(3);
         var first = leased[0];
@@ -45,15 +49,18 @@ public sealed class CrossStackContractMatrixTests
 
         var affected = await harness.MarkBatchAsync(leased, DateTimeOffset.UtcNow);
 
-        await Assert.That(affected).IsEqualTo(2);
-        // 部分接受零回写：两条 Pending 入参保持 Pending（DB 真相由下一段断言承载）
+        await Assert.That(affected).IsEqualTo(expectedAffected);
+        // 所有栈：部分接受时内存入参保持 Pending 快照（零回写）
         await Assert.That(leased[1].Status).IsEqualTo(OutboxStatus.Pending);
         await Assert.That(leased[2].Status).IsEqualTo(OutboxStatus.Pending);
 
         var statuses = await harness.ReadStatusesAsync([first.Id, leased[1].Id, leased[2].Id]);
+        // 首条在批标记前已单条标记为 Processed，不参与回滚，两族均保持 Processed
         await Assert.That(statuses[0]).IsEqualTo(OutboxStatus.Processed);
-        await Assert.That(statuses[1]).IsEqualTo(OutboxStatus.Processed);
-        await Assert.That(statuses[2]).IsEqualTo(OutboxStatus.Processed);
+        // 保守零回写栈：命中行 DB 保持 Processed；整批回滚栈：命中行恢复 Pending
+        var expectedLeasedStatus = expectedAffected == 2 ? OutboxStatus.Processed : OutboxStatus.Pending;
+        await Assert.That(statuses[1]).IsEqualTo(expectedLeasedStatus);
+        await Assert.That(statuses[2]).IsEqualTo(expectedLeasedStatus);
     }
 
     private interface IBatchMarkHarness : IAsyncDisposable

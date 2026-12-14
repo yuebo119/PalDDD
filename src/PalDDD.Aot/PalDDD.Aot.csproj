@@ -1,0 +1,49 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    📦 PalDDD.Aot — AOT 核心聚合元包（仅依赖聚合，无源码）
+    T3-09（2026-12-14）：路线 A 并行验证元包。聚合矩阵见
+    docs/aot-matrix.json（T3-10 门禁维护的单一事实源）。
+    显式排除：EF Core 五包、Kafka/RabbitMQ、Compression.Native、
+    Extension、Base、Prompts、Analyzers/SourceGen（编译期）。
+    聚合 PalORM/Dapper 核心抽象；消费方按方言再加一个存储适配包
+    （PalDDD.PalORM.* 或 PalDDD.Dapper.*）。Hosting.AspNetCore.OutboxHealth
+    为 IsPackable=false 停发包，不入元包依赖。
+    所有依赖均设 PrivateAssets="build;analyzers"，与 Base/Extension 同口径：
+    元包仅聚合运行时依赖，不向消费方传递 build/analyzer 资产。
+  -->
+  <PropertyGroup>
+    <Description>Pal.DDD AOT 核心元包 — 路线 A（NativeAOT 并行验证）：CQRS + 事件日志 + 幂等 + 投影 + 事务 + 序列化 + 压缩抽象。不含 EF/Kafka/RabbitMQ/原生压缩与 MemoryPack 适配层（见 aot-matrix.json）。</Description>
+    <PackageTags>DDD;CQRS;EventSourcing;Outbox;Inbox;Saga;Projections;Idempotency;AOT;.NET11;NativeAot</PackageTags>
+    <IncludeBuildOutput>false</IncludeBuildOutput>
+    <GenerateDocumentationFile>false</GenerateDocumentationFile>
+    <NoWarn>$(NoWarn);NU5128</NoWarn>
+    <!-- 元包聚合时部分成员的程序集未标记 AOT 兼容（如 Hosting 的
+         FrameworkReference），IL3058 属引用面检查噪声，与元包运行时无涉；
+         路线 A 的真实兼容性由 PublishAot 样本（samples/PalDDD.AotSample）证明。 -->
+    <NoWarn>$(NoWarn);IL3058</NoWarn>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\PalDDD.Core\PalDDD.Core.csproj" PrivateAssets="build;analyzers" />
+    <ProjectReference Include="..\PalDDD.Serialization\PalDDD.Serialization.csproj" PrivateAssets="build;analyzers" />
+    <ProjectReference Include="..\PalDDD.Compression\PalDDD.Compression.csproj" PrivateAssets="build;analyzers" />
+    <ProjectReference Include="..\PalDDD.EventLog\PalDDD.EventLog.csproj" PrivateAssets="build;analyzers" />
+    <ProjectReference Include="..\PalDDD.Idempotency\PalDDD.Idempotency.csproj" PrivateAssets="build;analyzers" />
+    <ProjectReference Include="..\PalDDD.Projections\PalDDD.Projections.csproj" PrivateAssets="build;analyzers" />
+    <ProjectReference Include="..\PalDDD.Projections.EventLog\PalDDD.Projections.EventLog.csproj" PrivateAssets="build;analyzers" />
+    <ProjectReference Include="..\PalDDD.Messaging\PalDDD.Messaging.csproj" PrivateAssets="build;analyzers" />
+    <ProjectReference Include="..\PalDDD.Transactions\PalDDD.Transactions.csproj" PrivateAssets="build;analyzers" />
+    <ProjectReference Include="..\PalDDD.CQRS\PalDDD.CQRS.csproj" PrivateAssets="build;analyzers" />
+    <ProjectReference Include="..\PalDDD.DependencyInjection\PalDDD.DependencyInjection.csproj" PrivateAssets="build;analyzers" />
+    <ProjectReference Include="..\PalDDD.Hosting.AspNetCore\PalDDD.Hosting.AspNetCore.csproj" PrivateAssets="build;analyzers" />
+    <ProjectReference Include="..\PalDDD.Serialization.Evolution\PalDDD.Serialization.Evolution.csproj" PrivateAssets="build;analyzers" />
+    <ProjectReference Include="..\PalDDD.PalORM\PalDDD.PalORM.csproj" PrivateAssets="build;analyzers" />
+    <ProjectReference Include="..\PalDDD.Dapper\PalDDD.Dapper.csproj" PrivateAssets="build;analyzers" />
+    <PackageReference Include="ByteAether.Ulid" PrivateAssets="build;analyzers" />
+    <PackageReference Include="Microsoft.Extensions.DependencyInjection" PrivateAssets="build;analyzers" />
+    <PackageReference Include="Microsoft.Extensions.Logging" PrivateAssets="build;analyzers" />
+    <PackageReference Include="ZLogger" PrivateAssets="build;analyzers" />
+  </ItemGroup>
+
+</Project>

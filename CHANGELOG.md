@@ -16,7 +16,7 @@
 
 ### 行为变更
 
-- **`ReadAllAsync` 返回集合收窄到提交水位以内（Dapper/PalORM/EF Core 栈）**：升级后请注意——事件日志的 `global_position` 按取号顺序分配、按提交顺序可见，并发写入时读者可能在位置 6 已可见而位置 5 仍在途时读到 6 并把续读游标推到 6，随后提交的位置 5 永久漏读。Dapper、PalORM 与 EF Core 栈现在每次追加成功后把提交水位推进到本批最大位置，`ReadAllAsync` 只返回水位以内的行。并发写入时返回集合比升级前略小（追加已提交而水位推进语句尚未执行的窗口），读者须支持按游标续读，不得假定一次读取拿到全部。Dapper/PalORM 的启用条件是调用方执行 `docs/sql/migration-2026-12-13-event-log-watermark.md` 的建表 DDL；EF Core 栈的水位表由模型定义，新库经 `EnsureCreated` 或迁移自动建表，已部署的库需生成迁移或手工执行同一 DDL。未建表时读写行为与升级前一致，并累加 `paldd.eventlog.watermark_skipped` 指标。
+- **`ReadAllAsync` 返回集合收窄到提交水位以内（Dapper/PalORM/EF Core 栈）**：升级后请注意——事件日志的 `global_position` 按取号顺序分配、按提交顺序可见，并发写入时读者可能在位置 6 已可见而位置 5 仍在途时读到 6 并把续读游标推到 6，随后提交的位置 5 永久漏读。Dapper、PalORM 与 EF Core 栈现在每次追加成功后把提交水位推进到本批最大位置，`ReadAllAsync` 只返回水位以内的行。并发写入时返回集合比升级前略小（追加已提交而水位推进语句尚未执行的窗口），读者须支持按游标续读，不得假定一次读取拿到全部。Dapper/PalORM 的启用条件是调用方执行 `docs/sql/migration-2026-12-13-event-log-watermark.md` 的建表 DDL；EF Core 栈的水位表由模型定义，新库经 `EnsureCreated` 或迁移自动建表，已部署的库需生成迁移或手工执行同一 DDL。非关系型 EF 提供方（InMemory 等）无提交水位概念，直接跳过水位推进与读取并计入同一指标；未建表时读写行为与升级前一致，并累加 `paldd.eventlog.watermark_skipped` 指标。
 
 - **EF 上下文禁止搭配跨栈立即写 Outbox store**：升级后请注意——EF `DbContext` 与 `IImmediateWriteOutboxStore`（Dapper/PalORM 栈）的组合在 `SavingChanges` 时抛出 `InvalidOperationException`：该组合把 outbox 行写在独立事务里，业务 `SaveChanges` 失败会留下 outbox 残留（事件已可投递而业务状态未确认）。正确形态是业务上下文本身实现 `IPalOutboxStore`（跟踪添加与业务写同一事务）；DI 路径此前已有装配校验，本次补齐手动装配（显式 store 构造拦截器）的同一守卫。
 
@@ -46,6 +46,8 @@
 - **ChildSagaStep 解析委托接管**：子 Saga 状态解析改由 `ChildSagaStep` 持有的强类型委托完成，移除 `Saga` 侧的 `MakeGenericMethod` 反射路径（零反射约束对齐）。〔内部〕
 
 - **MemoryPack 非泛型路径改用编译期委托注册表**：`MemoryPackMessageCodecRegistry` 在目录注册时捕获 `Serialize<T>` / `Deserialize<T>` 泛型委托（公开 `MemoryPackMessageCodecs` 记录），非泛型入口不再走运行时 Type→Formatter 查找；未注册的描述符在任何序列化入口显式失败（`InvalidOperationException`），不静默回退到运行时类型路径。公共 API 快照同提交新增该记录类型与相关重载。
+- **新增 PalDDD.Aot 路线 A 元包**：`PalDDD.Aot` 聚合 AOT 核心包集（Core/CQRS/DI/Messaging/Serialization/Compression/Transactions/Hosting/EventLog/Idempotency/Projections/PalORM/Dapper 核心），排除 EF Core 五包、Kafka/RabbitMQ 与全量 Extension。成员与排除项以 `docs/aot-matrix.json` 为单一事实源，`scripts/aot-matrix.cs` 阻断元包引用不支持 AOT 的包；`samples/PalDDD.AotMetapackageSample` 由 CI aot-verify 发布并实跑。消费方按方言另加 `PalDDD.PalORM.*` 或 `PalDDD.Dapper.*` 适配包。
+
 - **Saga 事件路径租约执行（ADR-041）**：新增 `ISagaSingleLeaseStore<TState>` 能力接口与 `Saga<TState>.ExecuteLeasedAsync`——事件驱动路径按 sagaId 定向获取「执行所有权」（租约 + 版本 fencing）：租约不可用抛 `SagaLeaseUnavailableException`（可重试，零步骤执行），保存时版本落后抛 `SagaFenceLostException`（不可重试，需重新加载）。`ProcessEventAsync` 保留并标注「调用方保证串行」。本轮落地四栈（InMemory / Dapper / PalORM / EF Core，含 7 项锁定测试），未实现能力的自定义存储显式抛 `NotSupportedException`，不静默降级为无租约执行。〔内部〕
 
 - **PalORM 投影续租走独立会话**：`PalOrmProjectionCheckpointStore` 及其三方言子类新增可选构造参数 `IDataSessionFactory<TProvider>`——续租在独立会话上执行，与 handler 的业务写不共享连接/环境事务（修前并发命令冲突使续租失败、租约到期被抢）。三方言 `AddPalOrm*` 在启用会话池（`useSessionPool: true`）时自动注入工厂；未启用时回落共享会话的旧行为。一参构造保留（二进制兼容）。〔内部〕

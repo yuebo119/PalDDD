@@ -7,6 +7,10 @@
 > Native AOT 下的完整链路（连接/SSL/类型映射）无 CI 保障，生产 AOT 部署请以 Sqlite 验证链为参照
 > 并对方言做本地 publish+run 冒烟。
 
+> **路线 A 元包（T3-09/T3-10）**：`PalDDD.Aot` 聚合 AOT 核心包集，成员与排除项以
+> `docs/aot-matrix.json` 为单一事实源；`scripts/aot-matrix.cs` 在元包引用不支持 AOT 的包时阻断；
+> `samples/PalDDD.AotMetapackageSample` 由 CI aot-verify 发布并实跑。
+
 Pal.DDD 的默认设计是 AOT-first。`Directory.Build.props` 对全仓库启用：
 
 ```xml

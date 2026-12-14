@@ -1,0 +1,22 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <RootNamespace>PalDDD.AotMetapackageSample</RootNamespace>
+    <GenerateDocumentationFile>false</GenerateDocumentationFile>
+    <IsPackable>false</IsPackable>
+    <!-- 与 AotSample 同口径：CI/本地显式 -p:PublishAot=true；样本自身保持 IsPackable=false。 -->
+    <PublishAot>false</PublishAot>
+    <InvariantGlobalization>true</InvariantGlobalization>
+    <!-- Hosting.AspNetCore 经元包传递 FrameworkReference，其库级 IL3058 属引用面噪声；
+         真实兼容性由 PublishAot + 实跑断言证明。 -->
+    <NoWarn>$(NoWarn);IL3058</NoWarn>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- T3-09 验收形态：只引用 PalDDD.Aot 元包，证明路线 A 聚合依赖可在 PublishAot 下还原、裁剪、运行。
+         路由 A 消费方的存储方言包按需另加（PalDDD.PalORM.Sqlite / PalDDD.Dapper.Sqlite 等）。 -->
+    <ProjectReference Include="..\..\src\PalDDD.Aot\PalDDD.Aot.csproj" />
+  </ItemGroup>
+
+</Project>

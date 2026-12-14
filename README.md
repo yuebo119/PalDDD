@@ -15,11 +15,11 @@
 
 ---
 
-Pal.DDD 将 Entity 的 equality 语义、领域事件的零分配收集、Outbox 的租约锁并发与死信恢复、Saga 的补偿编排与超时检测，标准化为 35 个独立 NuGet 包（另依赖 PalORM 引擎 5 个第三方包，见[包清单](#包清单)）。不做 `IRepository<T>`、不定义 `IIntegrationEvent`、不实施装配扫描：业务代码保持纯 C#，框架只提供基础设施。
+Pal.DDD 将 Entity 的 equality 语义、领域事件的零分配收集、Outbox 的租约锁并发与死信恢复、Saga 的补偿编排与超时检测，标准化为 36 个独立 NuGet 包（另依赖 PalORM 引擎 5 个第三方包，见[包清单](#包清单)）。不做 `IRepository<T>`、不定义 `IIntegrationEvent`、不实施装配扫描：业务代码保持纯 C#，框架只提供基础设施。
 
 | NuGet 包 | 编译期诊断 | 持久化栈 | 实测用例 |
 |:---:|:---:|:---:|:---:|
-| **35** 个 | **38** 条 | **3** 套 | **1707** 项¹ |
+| **36** 个 | **38** 条 | **3** 套 | **1707** 项¹ |
 
 ¹ 16 个测试项目，2026-10-19 本机全量实测：1631 通过 + 76 跳过——Docker 依赖项（PalORM 多方言 + Integration）由 CI Testcontainers 执行；PalORM.Tests 与 Messaging.Integration.Tests 需 Docker。
 
@@ -449,7 +449,7 @@ dotnet run --configuration Release --project bench/PalDDD.Benchmarks/PalDDD.Benc
 
 ## 包清单
 
-PalDDD 自有 35 个包 + PalORM 引擎 5 个第三方包（`PalORM.Core` · `PalORM.SourceGen` · `PalORM.PostgreSql` · `PalORM.MySql` · `PalORM.Sqlite`，独立版本线）。逐包发布清单与版本见[发布包范围](docs/release.md)；当前版本以 [NuGet](https://www.nuget.org/packages/PalDDD.Base) 徽章与 [CHANGELOG](CHANGELOG.md) 为准。
+PalDDD 自有 36 个包 + PalORM 引擎 5 个第三方包（`PalORM.Core` · `PalORM.SourceGen` · `PalORM.PostgreSql` · `PalORM.MySql` · `PalORM.Sqlite`，独立版本线）。逐包发布清单与版本见[发布包范围](docs/release.md)；当前版本以 [NuGet](https://www.nuget.org/packages/PalDDD.Base) 徽章与 [CHANGELOG](CHANGELOG.md) 为准。
 
 | 层 | 包 |
 |----|----|
@@ -462,12 +462,12 @@ PalDDD 自有 35 个包 + PalORM 引擎 5 个第三方包（`PalORM.Core` · `Pa
 | Infra-Serialization | PalDDD.Projections.EventLog |
 | Infra-Messaging | PalDDD.Messaging.Kafka · PalDDD.Messaging.RabbitMQ |
 | Hosting | PalDDD.DependencyInjection · PalDDD.Hosting.AspNetCore |
-| 元包 | PalDDD.Base（L1）· PalDDD.Extension（L2） |
+| 元包 | PalDDD.Base（L1）· PalDDD.Extension（L2）· PalDDD.Aot（路线 A） |
 
 ## 项目结构
 
 ```
-src/                         37 源项目 · Clean Architecture（Folder 与 PalDDD.slnx 一致）
+src/                         38 源项目 · Clean Architecture（Folder 与 PalDDD.slnx 一致）
 ├── Domain/                  Core · SourceGen · Analyzers · Analyzers.CodeFixes
 ├── App-Abstractions/        Serialization · Messaging · Compression · Compression.Native
 ├── App-Core/                CQRS · EventLog · Idempotency · Projections · Transactions
@@ -516,7 +516,7 @@ flowchart TB
 | 文档 | 说明 |
 |------|------|
 | [架构说明](docs/architecture.md) | 分层、依赖方向、项目职责 |
-| [功能特性全景](docs/features.md) | 37 个项目的全量功能特性清单（源自源码分析，逐条带类型锚点） |
+| [功能特性全景](docs/features.md) | 38 个项目的全量功能特性清单（源自源码分析，逐条带类型锚点） |
 | [使用指南](docs/usage.md) | 各组件完整代码示例 |
 | [教程](docs/tutorial.md) | 从零构建 DDD 应用 |
 | [幂等设计说明](docs/idempotency-rationale.md) | 为什么这样设计：幂等执行的取舍与边界 |

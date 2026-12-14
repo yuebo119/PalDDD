@@ -156,7 +156,12 @@ public sealed class EventLogStatementCountTests
 
         private void Record(DbCommand command)
         {
+            // T2-01 提交水位的 UPSERT 语句同样含 MAX（SQLite 分支），但它是水位推进的
+            // 独立路径，与「版本预查 MAX」是不同关注点——本测试锁定的是 A4 的预查跳过，
+            // 故排除水位语句，保持 NoStream=0 / Exact=1 的判别口径。
             var text = command.CommandText;
+            if (text.Contains("event_log_watermark", StringComparison.OrdinalIgnoreCase))
+                return;
             if (text.Contains("MAX(", StringComparison.OrdinalIgnoreCase))
             {
                 Interlocked.Increment(ref _maxAggregate);

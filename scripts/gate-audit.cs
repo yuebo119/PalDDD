@@ -78,7 +78,7 @@ var wiredNames = CollectWiredNames(root);
 string[] probedGates = ["secret-scan", "encoding-gate", "dapper-param-guard", "gate-lite", "verify-conventions", "ci-coverage",
     "gate", "tech-debt", "doc-consistency", "test-gate", "verify-ai", "config-policy", "license-policy", "count-audit",
     "quality-baseline", "review-freshness", "xml-guard", "vuln-scan", "test-change-guard", "new-skip-guard", "perf-registry-check",
-    "changelog-check", "declaration-guard", "sql-comment-guard", "release-notes"];
+    "changelog-check", "declaration-guard", "sql-comment-guard", "release-notes", "aot-matrix"];
 
 // 门禁覆盖形态声明（T-34，2026-09-22）：每个**已探针**门禁必须在此声明它覆盖哪些形态。
 // 为什么是机械要求而非文档建议：V25 的实证——一个已接线、能红、报错精确到行的门禁，
@@ -118,6 +118,7 @@ var gateForms = new Dictionary<string, string>(StringComparer.Ordinal)
     ["declaration-guard"] = "src/**.cs 决策声明注释净删除（P定案/勘正/取舍/联动约束/登记延后/暂不优化/禁止删除，位于 // 行注释或块注释续行）且暂存集无决策文档（docs/decisions/*.md、docs/review/decision-*.md）；隔离探针钉「净删除必红」与「纯新增放行」两极；豁免 ALLOW_DECLARATION_REMOVAL=1；**不覆盖**：ADR 编号引用（属人工层 grep 职责，机械层收窄理由见脚本头注）、raw string 内的声明字样、字符串字面量内字样、docs/test 内文字增删、整文件删除的「有意命中」不单列探针（与净删除同路径）",
     ["sql-comment-guard"] = "src/**.cs 字符串字面量（普通/逐字/插值/多行 raw）内 `--` 后跟空白，或同字面量含 SQL 关键字（SELECT/INSERT/UPDATE/DELETE/WHERE/FROM/JOIN/VALUES/INTO/SET/LIMIT/ORDER BY/GROUP BY）；隔离探针钉「SQL 字面量内嵌 -- 必红」与「干净 SQL 放行」两极；`a--b` 形态记 WARN 不阻断；**不覆盖**：跨表达式常量折叠（`sql + \"-- x\"`）、.sql 资源文件与 docs 示例、其他数据库注释分隔符（`#`）",
     ["release-notes"] = "从 CHANGELOG 顶部版本段派生 Release body（头条 ≤80 字 / 每条短标题 / 体量 ≤1400）；隔离探针钉「缺头条或无短标题必红」与「头条+短标题齐全放行」两极（--check，unreleased 段）；**不覆盖**：包清单实际产物推导（夹具无 release-packages，回退锚点包链接——由 release.yml 真跑承担）、标题格式/日期/tag 对账（属 changelog-check C1-C10）",
+    ["aot-matrix"] = "docs/aot-matrix.json ↔ src csproj 分类完备性（漏归类/死条目/重复条目）、declaration 与实际 IsAotCompatible 对账、元包 ProjectReference 集 == aggregate=true 集、元包引用非 aggregate（尤其 unsupported）即红——隔离探针钉「注入 Kafka 引用必红」与「干净夹具放行」两极；**不覆盖**：真实 PublishAot 编译与运行（由 CI aot-verify 的 PalDDD.AotMetapackageSample 承担）",
     ["perf-registry-check"] = "bench/bench-registry.json ↔ --list flat 的类/方法/case/profile/预算/重复跑类/过滤器方法对账（--from-flat 隔离探针）；**不覆盖**：真实 bench 工程构建与 Program.cs 接线（由 eps-perf-check 与 CI 构建承担）",
 };
 
@@ -1039,7 +1040,61 @@ var probes = new List<Probe>
                 "# PalDDD 变更日志\n\n## [Unreleased]\n\n本版一句话概述。\n\n### 变更要点\n\n- **短标题**：细节内容\n");
             return ["CHANGELOG.md"];
         }),
+    // ── aot-matrix 隔离探针（2026-12-14 T3-10 增）：两极。T3-10 验收「注入不支持包
+    //    引用即红」的直接机械证据；负向夹具在元包注入 Kafka 引用，正向夹具同构但不注入。
+    new(
+        Name: "aot-matrix 拒绝元包注入不支持 AOT 的包引用",
+        Gate: "aot-matrix",
+        ExpectExit: 1,
+        MustContainInStdout: "PalDDD.Messaging.Kafka",
+        Setup: dir => SetupAotMatrixFixture(dir, injectUnsupportedReference: true)),
+    new(
+        Name: "aot-matrix 放行矩阵与元包一致的干净夹具（负向对照）",
+        Gate: "aot-matrix",
+        ExpectExit: 0,
+        MustContainInStdout: "PASS aot-matrix",
+        Setup: dir => SetupAotMatrixFixture(dir, injectUnsupportedReference: false)),
 };
+
+// aot-matrix 探针夹具：最小矩阵 + 三个项目（元包 / 支持包 / 不支持包）。
+// 负向形态：元包额外引用 Kafka，gate 必须报「非 aggregate」并点名 Kafka。
+static string[] SetupAotMatrixFixture(string dir, bool injectUnsupportedReference)
+{
+    var files = new List<string>();
+
+    void Put(string relativePath, string content)
+    {
+        var path = Path.Combine(dir, relativePath);
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        File.WriteAllText(path, content);
+        files.Add(relativePath);
+    }
+
+    Put("docs/aot-matrix.json",
+        """
+        {
+          "schemaVersion": 1,
+          "metapackage": "src/PalDDD.Aot/PalDDD.Aot.csproj",
+          "packages": [
+            {"project":"PalDDD.Aot","status":"metapackage","declaration":"inherit","routeA":true,"aggregate":false,"reason":"probe"},
+            {"project":"PalDDD.Core","status":"supported","declaration":"inherit","routeA":true,"aggregate":true,"reason":"probe"},
+            {"project":"PalDDD.Messaging.Kafka","status":"unsupported","declaration":"false","routeA":false,"aggregate":false,"reason":"probe"}
+          ]
+        }
+        """);
+    Put("src/PalDDD.Core/PalDDD.Core.csproj", "<Project Sdk=\"Microsoft.NET.Sdk\"></Project>\n");
+    Put("src/PalDDD.Messaging.Kafka/PalDDD.Messaging.Kafka.csproj",
+        "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><IsAotCompatible>false</IsAotCompatible></PropertyGroup></Project>\n");
+    var unsupportedReference = injectUnsupportedReference
+        ? "    <ProjectReference Include=\"..\\PalDDD.Messaging.Kafka\\PalDDD.Messaging.Kafka.csproj\" />\n"
+        : string.Empty;
+    Put("src/PalDDD.Aot/PalDDD.Aot.csproj",
+        "<Project Sdk=\"Microsoft.NET.Sdk\">\n  <ItemGroup>\n"
+        + "    <ProjectReference Include=\"..\\PalDDD.Core\\PalDDD.Core.csproj\" />\n"
+        + unsupportedReference
+        + "  </ItemGroup>\n</Project>\n");
+    return [.. files];
+}
 
 // perf-registry-check 探针夹具：最小注册表 + 平坦清单。负向夹具删掉核心车道并把
 // strict 车道的 classes 清空，使类 A 不在任何车道（full 也随之漏跑 A）。

@@ -349,6 +349,21 @@ jobs:
       - name: Run AOT-published binary (AotSample)
         run: ./samples/PalDDD.AotSample/bin/Release/net11.0/linux-x64/publish/PalDDD.AotSample
 
+      # T3-09/T3-10：路线 A 元包。先跑矩阵门禁（元包依赖集 == 矩阵 aggregate 集、
+      # 不支持包引用即红），再发布只引用 PalDDD.Aot 的样本——元包聚合依赖图在
+      # Native AOT 下可还原、可裁剪、可运行。
+      - name: aot-matrix gate
+        run: dotnet run scripts/aot-matrix.cs
+
+      - name: Restore (AotMetapackageSample)
+        run: dotnet restore samples/PalDDD.AotMetapackageSample/PalDDD.AotMetapackageSample.csproj
+
+      - name: PublishAot verify (AotMetapackageSample)
+        run: dotnet publish samples/PalDDD.AotMetapackageSample/PalDDD.AotMetapackageSample.csproj -c Release -r linux-x64 -p:PublishAot=true --verbosity normal
+
+      - name: Run AOT-published binary (AotMetapackageSample)
+        run: ./samples/PalDDD.AotMetapackageSample/bin/Release/net11.0/linux-x64/publish/PalDDD.AotMetapackageSample
+
       - name: PublishAot verify (CompressionNativeAotProbe)
         run: dotnet publish samples/PalDDD.CompressionNativeAotProbe/PalDDD.CompressionNativeAotProbe.csproj -c Release -r linux-x64 -p:PublishAot=true --verbosity normal
 
