@@ -42,6 +42,7 @@ public sealed class JsonLinesEventWriter
         ArgumentNullException.ThrowIfNull(message);
         ArgumentNullException.ThrowIfNull(typeInfo);
 
+        using var poolScope = new PoolScope();
         var bufferWriter = GetOrCreateBufferWriter();
         var writer = GetOrCreateWriter(bufferWriter);
 
@@ -67,6 +68,27 @@ public sealed class JsonLinesEventWriter
 
     [ThreadStatic]
     private static System.Text.Json.Utf8JsonWriter? _tlsWriter;
+
+    [ThreadStatic]
+    private static int _poolDepth;
+
+    /// <summary>T3-18：线程内池重入守卫（同 JsonMessageSerializer.PoolScope）。</summary>
+#pragma warning disable S1144, S2325, S3010, S2696, CA1822 // using 作用域守卫：Dispose 由编译器生成的 finally 调用，静态字段按线程语义刻意共享
+    private readonly ref struct PoolScope
+    {
+        public PoolScope()
+        {
+            if (++_poolDepth > 1)
+            {
+                _poolDepth--;
+                throw new InvalidOperationException(
+                    "JsonLinesEventStream 的线程本地序列化池不可重入：自定义 JsonConverter.Write 内"
+                    + "不得同线程回调 SerializeLine（会清空外层缓冲并产出截断 JSON）。");
+            }
+        }
+
+        public void Dispose() => _poolDepth--;
+    }
     [ThreadStatic]
     private static System.Buffers.ArrayBufferWriter<byte>? _tlsBuffer;
 
@@ -206,3 +228,5 @@ public sealed class JsonLinesEventReader
 //（DeserializeAll 同样不访问实例状态），豁免意图不变，但各自显式声明，
 // 避免未来在该区域新增成员时被沉默放过
 #pragma warning restore CA1822
+
+#pragma warning restore S1144, S2325, S3010, S2696, CA1822

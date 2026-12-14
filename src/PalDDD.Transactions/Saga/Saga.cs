@@ -868,23 +868,18 @@ public abstract class Saga<TState> where TState : SagaState, new()
         // 失效拒绝路径状态零污染。时序评估：ResumeDispatch 闭包捕获的是 current 实例引用、
         // 延迟到人工决策（ResumeAsync）时才调用，届时状态已改；RecordExecutedStep 为纯
         // 内存写（注册后执行不抛）；OnStatusChanged 仍在注册后发射——对外语义不变。
-        // 注册到 DefaultSagaManager（如果可用）
-        // P3 声明（十七轮）：SagaManager 为 null 或非 DefaultSagaManager 时本块整体跳过——
-        // 下方把状态置为 AwaitingHumanDecision，但中断条目无处注册，人工决策无人消费，
-        // saga 永久滞留中断态（详见 SagaManager 属性 XML doc 的后果声明）
-        if (SagaManager is DefaultSagaManager defaultManager)
-        {
-            // P2 修复（八轮）：注册时捕获恢复派发闭包——ResumeAsync 到达决策时以决策为
-            // 事件重新进入 ProcessEventAsync 管线。此前仅暂存决策且无人消费（恢复链路断裂）
-            // P3 修复（二十一轮）：不再传 step.DecisionType——RegisterInterrupted 已删除该
-            // 参数（下游字段只写不读的死状态，详见其注释）
-            // v34 P3：不再传 step.InterruptReason——reason 参数同理只写不读（中断原因仍由
-            // SagaState.InterruptReason 承载，条目无需副本），见 RegisterInterrupted 注释
-            defaultManager.RegisterInterrupted(
-                current.SagaId,
-                async (decision, dispatchCt) =>
-                    await ProcessEventAsync(current, decision, dispatchCt).ConfigureAwait(false));
-        }
+        // 注册到 ISagaManager（T3-16 接口化）
+        // P3 声明（十七轮）：SagaManager 为 null 时本块跳过——下方把状态置为
+        // AwaitingHumanDecision，但中断条目无处注册，人工决策无人消费，saga 永久滞留
+        // 中断态（详见 SagaManager 属性 XML doc 的后果声明）。非 null 但未实现
+        // RegisterInterrupted 的 manager 由接口 DIM 在本次调用显式抛 NotSupportedException
+        //（修前以 is DefaultSagaManager 特判，外部实现被静默排除且注册点不可达）。
+        // P2 修复（八轮）：闭包捕获恢复派发——ResumeAsync 到达决策时以决策为事件重新
+        // 进入 ProcessEventAsync 管线（此前仅暂存决策且无人消费）。
+        SagaManager?.RegisterInterrupted(
+            current.SagaId,
+            async (decision, dispatchCt) =>
+                await ProcessEventAsync(current, decision, dispatchCt).ConfigureAwait(false));
 
         // 挂起 Saga：设置 AwaitingHumanDecision 状态
         var oldStatus = current.Status;

@@ -45,6 +45,31 @@ public sealed class JsonMessageSerializer : IMessageSerializer
     [ThreadStatic]
     private static ArrayBufferWriter<byte>? _tlsBufferWriter;
 
+    [ThreadStatic]
+    private static int _poolDepth;
+
+    /// <summary>
+    /// T3-18：线程内池重入守卫。类头与各处 P3 声明已记录「自定义 JsonConverter.Write
+    /// 内同线程回调 Serialize 会清空外层缓冲并产出截断 JSON」，但此前只有注释没有防线。
+    /// 深度 &gt; 1 立即显式失败，把静默数据损坏变成可定位异常（成本：一次 int 自增）。
+    /// </summary>
+#pragma warning disable S1144, S2325, S3010, S2696, CA1822 // using 作用域守卫：Dispose 由编译器生成的 finally 调用，静态字段按线程语义刻意共享
+    private readonly ref struct PoolScope
+    {
+        public PoolScope()
+        {
+            if (++_poolDepth > 1)
+            {
+                _poolDepth--;
+                throw new InvalidOperationException(
+                    "JsonMessageSerializer 的线程本地序列化池不可重入：自定义 JsonConverter.Write 内"
+                    + "不得同线程回调 Serialize / SerializeToUtf8Bytes（会清空外层缓冲并产出截断 JSON）。");
+            }
+        }
+
+        public void Dispose() => _poolDepth--;
+    }
+
     /// <summary>
     /// TLS 缓冲驻留上限（R9/P2-1，2026-10-14 性能实施轮）——历史峰值超过本值（256KB）的
     /// 缓冲在下次入口被弃槽重建（256B 起步），把「按历史峰值无限驻留」收敛为有界驻留
@@ -165,6 +190,7 @@ public sealed class JsonMessageSerializer : IMessageSerializer
         // 与泛型同款池化路径，输出字节一致。
         // v27 P3：本路径与 SerializePooled 共用同一 ThreadStatic 池——同样非重入安全
         // （converter 内回调同线程 Serialize 会清空外层缓冲，详见类头重入限制声明）。
+        using var poolScope = new PoolScope();
         var bufferWriter = _tlsBufferWriter;
         if (bufferWriter is null || bufferWriter.Capacity > MaxResidentBufferBytes) // R9/P2-1：超阈值弃槽重建
         {
@@ -313,6 +339,7 @@ public sealed class JsonMessageSerializer : IMessageSerializer
         TMessage message,
         System.Text.Json.Serialization.Metadata.JsonTypeInfo<TMessage> typeInfo)
     {
+        using var poolScope = new PoolScope();
         var bufferWriter = _tlsBufferWriter;
         if (bufferWriter is null || bufferWriter.Capacity > MaxResidentBufferBytes) // R9/P2-1：超阈值弃槽重建（同非泛型路径）
         {
@@ -341,3 +368,5 @@ public sealed class JsonMessageSerializer : IMessageSerializer
         return bufferWriter.WrittenSpan.ToArray();
     }
 }
+
+#pragma warning restore S1144, S2325, S3010, S2696, CA1822

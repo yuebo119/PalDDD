@@ -98,7 +98,8 @@ public sealed class RabbitMqBroker : MessageBrokerBase, IAsyncDisposable, IMessa
         IPalLogger<RabbitMqBroker> logger,
         IMessageSerializer serializer,
         IMessageCatalog messageCatalog,
-        ushort prefetchCount = 10)
+        ushort prefetchCount = 10,
+        bool publisherConfirmsAssumed = false)
         : base(serializer, messageCatalog)
     {
         ArgumentNullException.ThrowIfNull(connection);
@@ -109,9 +110,13 @@ public sealed class RabbitMqBroker : MessageBrokerBase, IAsyncDisposable, IMessa
         _connection = connection;
         _logger = logger;
         _prefetchCount = prefetchCount;
-        // 发布 channel 的 publisher confirms 保证同一 channel 内的帧序；并发发布
-        // 由 channel 内部确认跟踪串行化，Outbox 窗口可安全启用。
-        SupportsConcurrentPublish = true;
+        // T3-17：能力声明保守化——IChannel 不暴露 publisher confirms 启用状态
+        //（PublisherConfirmationsEnabled 是 CreateChannelOptions 的字段，不是 IChannel 的
+        // 属性，XML 原文确认无公开探测成员）。外部注入 channel 无法证明 mandatory 生效，
+        // 未配 confirms 时路由失败被静默丢弃而 Outbox 标记 Processed。只有本类
+        // CreateAsync 工厂显式启用 confirms + tracking，才声明支持并发发布；直连构造
+        // 默认 false（Outbox 不升窗，损失吞吐换正确性）。
+        SupportsConcurrentPublish = publisherConfirmsAssumed;
 
         // L5（perf-opt-sweep，2026-09-20）：发布超时指引——框架不包装 PublishAsync 超时
         //（透传调用方 ct）；半坏 broker 下的等待时长由注入的 IConnection/ChannelOptions
@@ -186,7 +191,7 @@ public sealed class RabbitMqBroker : MessageBrokerBase, IAsyncDisposable, IMessa
         var channel = await connection.CreateChannelAsync(options, ct).ConfigureAwait(false);
         try
         {
-            return new RabbitMqBroker(connection, channel, logger, serializer, messageCatalog, prefetchCount);
+            return new RabbitMqBroker(connection, channel, logger, serializer, messageCatalog, prefetchCount, publisherConfirmsAssumed: true);
         }
         catch
         {

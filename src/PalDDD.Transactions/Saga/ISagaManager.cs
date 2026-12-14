@@ -85,4 +85,22 @@ public interface ISagaManager
     /// </remarks>
     ValueTask<IAsyncDisposable> AcquireInvalidationFenceAsync(PalUlid sagaId, CancellationToken ct)
         => new(NullInvalidationFence.Instance);
+
+    /// <summary>
+    /// 登记中断 Saga 的恢复条目——<see cref="Saga{TState}"/> 执行 InterruptStep 后调用，
+    /// 人工决策到达时经该条目重新进入该 Saga 的事件处理管线。
+    /// </summary>
+    /// <remarks>
+    /// DIM 默认抛 <see cref="NotSupportedException"/>：中断恢复需要进程内条目或等价的
+    /// 持久化机制；无此能力的 manager 必须在首次中断时显式失败，而不是吞掉注册让
+    /// Saga 永久停在 <c>AwaitingHumanDecision</c>（修前 <c>Saga</c> 以
+    /// <c>is DefaultSagaManager</c> 特判，外部实现完全不参与，注册点不可达）。
+    /// <see cref="DefaultSagaManager"/> 覆写为进程内条目注册。
+    /// </remarks>
+    void RegisterInterrupted(
+        PalUlid sagaId,
+        Func<object, CancellationToken, ValueTask<SagaState>> resumeDispatch)
+        => throw new NotSupportedException(
+            $"Saga manager '{GetType().FullName}' does not implement interruption resume registration; "
+            + "implement ISagaManager.RegisterInterrupted or avoid InterruptStep in this host.");
 }

@@ -253,7 +253,7 @@ public sealed class DefaultSagaManager : ISagaManager
     // v34 P3：再删 reason 参数——InterruptedSagaEntry.Reason 同样只写不读（死状态，
     // 与 Decision/DecisionType 残留同款）；中断原因仍由 SagaState.InterruptReason 承载，
     // 条目无需副本。
-    internal void RegisterInterrupted(
+    public void RegisterInterrupted(
         PalUlid sagaId,
         Func<object, CancellationToken, ValueTask<SagaState>> resumeDispatch)
     {
