@@ -204,14 +204,14 @@
 
 第 3、4 项共用 `StreamBudget` 与同一批文件。原"StreamRun 三处小修"（终态释放 `_budgetTimer`、`Cancel` 判据改 `owner is not null && !Equals`、`Dispose` 先置终态）随这两项同批完成，不单列。
 
-### 3.1 可选 2 项（有条件才做）
+### 3.1 可选 2 项（本轮已关闭或保持条件）
 
-| 项 | 为什么降为可选 |
-|---|---|
-| Outbox 窗口兜底超时 | 触发需要 broker 永久挂起。在 at-least-once 契约下，后果是重复投递与吞吐停摆，不是数据丢失；租约到期会重投。改法（窗口已满且最老任务超过 `LeaseDuration/2` 时 `WaitAsync`）本身 10 行，但没有真实挂起事故时不值得引入超时语义 |
-| EF 拦截器单次检测 | `ChangeTracker.Entries<T>()` 在自动检测开启时确实会再跑一次全量检测，但收益随跟踪实体数变化。先测检测次数与 `SaveChanges` 耗时，下降 <5% 按项目纪律不做 |
+| 项 | 本轮结论 | 依据 |
+|---|---|---|
+| Outbox 窗口兜底超时 | **关闭** | 实现需要把最老在途发布任务替换为 faulted Task 再走失败分支，改动 `HandleOutcomeAsync` 语义；而 `OutboxOptions.PublishTimeout` 已是 opt-in 选项，生产部署直接设置即可覆盖同一故障。默认兜底会把正常慢发布误判失败，风险大于收益。建议：生产环境设置 `PublishTimeout`（小于 `LeaseDuration` 的三分之一） |
+| EF 拦截器单次检测 | **保持条件** | `ChangeTracker.Entries<T>()` 在自动检测开启时会确实再跑一次全量检测，但收益随跟踪实体数变化。需先测检测次数与 `SaveChanges` 耗时，下降 <5% 按项目纪律不做；本会话未建该基线 |
 
----
+**收尾结论**：代码工作到此为止。可选项的风险收益比与「没有基线不合并」纪律都不支持继续改；剩余 12 项延后项各带复活条件。
 
 ## 4. 仅文档 3 项
 
