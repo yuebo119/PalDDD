@@ -35,7 +35,7 @@
 - Saga 补偿终态：超时车道同时写 `Status` 与 `CurrentState`，重试耗尽车道只写 `Status`。
 - MySQL 租约：三栈都有 ADR-025 的版本探测，但形态不同。Dapper/EF 是单语句（JOIN 派生表加 `SKIP LOCKED`，或 `RETURNING`）；PalORM 是 UPDATE 加按 `(locked_by, locked_until)` 回读两步，同一 owner 同一 tick 会混入上一批。回退路径（<8.0.18/MariaDB）三栈都是无锁 last-writer-wins。
 - Outbox 批量标记失败后的回滚：PalORM 的回滚语句不恢复 `next_attempt_at`（标记时置 NULL），SQL 的 `NULL <= now` 恒假，行被永久钉死；其余栈回填完整。
-- MySQL 的单语句假设：Inbox 首插与 EventLog 大块回落都用多语句 `INSERT ...; SELECT LAST_INSERT_ID()`，MySqlConnector 3.0 下首结果集为 null，新消息静默不投递。Outbox 侧已用字符串键绕开，另两处没跟。
+- MySQL 的单语句假设：Inbox 首插与 EventLog 大块回落都用多语句 `INSERT ...; SELECT LAST_INSERT_ID()`，MySqlConnector 3.0 下首结果集为 null，新消息静默不投递。Outbox 侧已用字符串键绕开，另两处没跟。（**勘正 2026-12-14**：Inbox 首插已被 CI 真库实测证伪，见 P1-25 勘正段；仅 EventLog 大块回落仍待探针。）
 - Outbox 租约排序：PG 的 Outbox 三条 SQL 缺 `NULLS FIRST`，同文件 Saga SQL 有；SQLite/MySQL 天然 NULL 最前。
 
 这些不是"慢"，是"同一份业务代码换个 store 行为就变"。
@@ -429,6 +429,8 @@ WHERE status = @pending AND next_attempt_at <= @now
 **修复**：回滚语句补 `next_attempt_at = @now`（或标记时保留原值到临时列）；补一条"部分命中后下一轮仍能取到"的锁定测试。
 
 #### P1-25 MySQL 的 Inbox 首插走多语句，首结果集为 null 时新消息静默不投递
+
+> **勘正（2026-12-14，v2 轮）**：本条**已证伪**。CI 最近 5 次 build-and-test 均为 `16/16 passed，failed=0，skipped=0`，Testcontainers 真实启动 MySQL，`PalOrmInboxMultiDialectTests.Inbox_MySql_TryStartProcessing_FirstAttempt` 断言返回非 null 且通过。`OutboxMessageRow.cs:35-39` 记录的是 PalORM **生成代码**的多语句形态，手写 `Session.ScalarAsync` 不受影响。裁决见 `review-2026-12-14-full-reanalysis-v2.md` §0。
 
 **位置**：`src/PalDDD.PalORM/Stores/PalOrmInboxStore.cs:115-117,163-166`；旁证 `src/PalDDD.PalORM/Models/OutboxMessageRow.cs:37-39`（本仓今日 CI 实证 MySqlConnector 3.0 对该形态首结果集返回 null）。
 
