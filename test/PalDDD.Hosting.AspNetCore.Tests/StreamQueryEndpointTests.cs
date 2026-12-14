@@ -676,6 +676,34 @@ public sealed partial class StreamQueryEndpointTests
         public override long UnflushedBytes => _written;
     }
 
+    /// <summary>
+    /// T3-21：心跳路径下 handler 无视取消令牌时，请求必须在 CancelGrace 内结束。
+    /// 修前取消分支 `await moveNext` 无宽限——不响应 ct 的 handler 让请求与连接永久挂起。
+    /// </summary>
+    [Test]
+    public async Task MapStreamQuery_KeepAlive_HandlerIgnoresCancellation_EndsWithinGrace()
+    {
+        var provider = BuildProvider(new StuckAfterFirstHandler());
+        var endpoints = new StreamTestEndpointRouteBuilder(provider);
+        endpoints.MapStreamQuery<TokenStreamQuery, TokenChunk>(
+            "/tokens", ctx => new TokenStreamQuery("hi"), StreamTestJsonContext.Default.TokenChunk,
+            keepAliveInterval: TimeSpan.FromMilliseconds(10));
+
+        var context = CreateContext(provider);
+        using var cts = new CancellationTokenSource();
+        context.RequestAborted = cts.Token;
+
+        var request = GetRequestDelegate(endpoints)(context);
+        await Task.Delay(100); // 首项写出并进入挂起竞速
+        cts.Cancel();
+
+        // 修前永久挂起：这里会超时抛 TimeoutException（测试红）；修后在 CancelGrace（5s）内完成。
+        await request.WaitAsync(TimeSpan.FromSeconds(20));
+        await Assert.That(request.IsCompletedSuccessfully).IsTrue()
+            .Because("修前该 await 无宽限，无视令牌的 handler 让请求永久挂起");
+        await Assert.That(ReadBody(context)).Contains("first");
+    }
+
     // 源生成 JsonContext——仓库全局 JsonSerializerIsReflectionEnabledByDefault=false
     [JsonSerializable(typeof(TokenChunk))]
     [JsonSerializable(typeof(TokenStreamQuery))]
@@ -795,4 +823,35 @@ internal sealed class RecordingPalLogger<T> : IPalLogger<T>
     public void Error(Exception ex, string message) => Entries.Add((LogLevel.Error, message, ex));
 
     public bool IsEnabled(LogLevel level) => Enabled;
+}
+
+/// <summary>产出首项后永久挂起且无视取消令牌（模拟不响应 ct 的第三方流）。Dispose 立即完成。</summary>
+internal sealed class StuckAfterFirstHandler : IStreamQueryHandler<TokenStreamQuery, TokenChunk>
+{
+    private static readonly TaskCompletionSource<bool> Never = new();
+
+    public IAsyncEnumerable<TokenChunk> HandleAsync(TokenStreamQuery query, CancellationToken ct)
+        => new Enumerable();
+
+    private sealed class Enumerable : IAsyncEnumerable<TokenChunk>, IAsyncEnumerator<TokenChunk>
+    {
+        private bool _first = true;
+
+        public TokenChunk Current { get; } = new(0, "first");
+
+        public IAsyncEnumerator<TokenChunk> GetAsyncEnumerator(CancellationToken cancellationToken = default)
+            => this;
+
+        public ValueTask<bool> MoveNextAsync()
+        {
+            if (_first)
+            {
+                _first = false;
+                return new ValueTask<bool>(true);
+            }
+            return new ValueTask<bool>(Never.Task);
+        }
+
+        public ValueTask DisposeAsync() => default;
+    }
 }

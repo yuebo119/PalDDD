@@ -45,6 +45,7 @@
 | 2.8 PalORM UTC | 已完成 | PalORM 全量 |
 | 2.9 PG NULLS FIRST | 已完成 | 公共 API 快照更新（两个 const 值） |
 | 2.10 AOT 门禁 | 已完成 | DI 201/201 |
+| 值得 5 SSE 取消宽限 | 已完成：心跳路径挂起项与 Dispose 加 5 秒宽限；无心跳路径不加（破坏零开销契约，改为文档声明 handler 必须响应 ct） | `MapStreamQuery_KeepAlive_HandlerIgnoresCancellation_EndsWithinGrace`（变异红，20s 超时） |
 | 值得 1 Rabbit 聚合 | 已完成：消费通道未显式配置时固定并发 1，聚合判据读生效值 | Messaging.Tests 66/66 + Integration 580 |
 | 值得 2 Kafka 结算 | 已完成：确认命令失败置异常而非 TrySetResult | 同上（真 broker 语义由 CI Testcontainers 覆盖） |
 | 值得 6 租约回读 | **撤销** | `LeasePending_SameTickTwoBatches_SecondReadbackIncludesFirstBatch` 锁定既有契约（第二次回读含第一批），加 Take 会使该测试红。该项需行为变更决策，本轮不做 |

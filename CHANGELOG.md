@@ -52,6 +52,8 @@
 - **ChildSagaStep 解析委托接管**：子 Saga 状态解析改由 `ChildSagaStep` 持有的强类型委托完成，移除 `Saga` 侧的 `MakeGenericMethod` 反射路径（零反射约束对齐）。〔内部〕
 
 - **MemoryPack 非泛型路径改用编译期委托注册表**：`MemoryPackMessageCodecRegistry` 在目录注册时捕获 `Serialize<T>` / `Deserialize<T>` 泛型委托（公开 `MemoryPackMessageCodecs` 记录），非泛型入口不再走运行时 Type→Formatter 查找；未注册的描述符在任何序列化入口显式失败（`InvalidOperationException`），不静默回退到运行时类型路径。公共 API 快照同提交新增该记录类型与相关重载。
+- **心跳 SSE 在取消后给挂起项 5 秒宽限**：客户端断开后，心跳路径（`keepAliveInterval` 非空）此前无限等待挂起的 `MoveNextAsync`——不响应取消令牌的 handler（长阻塞同步调用、无视令牌的第三方流）会让请求与连接永久挂起。现在等待受 `CancelGrace`（5 秒）约束，超时后观察任务异常并结束响应；迭代器 `DisposeAsync` 同样受限。无心跳路径不加该约束（每项竞速会破坏其零额外开销契约），该路径要求 handler 响应 `CancellationToken`。
+
 - **Rabbit 消费通道并发显式固定为 1（未显式配置时）**：修前 `consumerDispatchConcurrency` 为 null 让通道继承 `ConnectionFactory.ConsumerDispatchConcurrency`，宿主把 factory 设为 8 时实际并发为 8，而 `multiple:true` 聚合判据读 `RabbitMqBroker` 自身属性（null）并返回 true——一次聚合会确认仍在并发 handler 中执行、尚未得出结论的消息。现在未显式配置时通道显式传 1（实际并发可确定、聚合安全）；需要并发的调用方设 `ConsumerDispatchConcurrency` 属性（>1 时聚合自动关闭）。factory 级同名字段不再被本类继承。
 
 - **序列化线程本地池加机械重入防线**：`JsonMessageSerializer` 与 `JsonLinesEventStream` 的 ThreadStatic Writer/Buffer 池此前只有注释声明「不可重入」——自定义 `JsonConverter.Write` 内同线程回调 `Serialize` 会清空外层缓冲并产出截断 JSON（无异常、无日志）。现在入口用 `ref struct` 作用域守卫做线程内深度计数，嵌套调用立即抛 `InvalidOperationException`（消息含「不可重入」），把静默数据损坏变成可定位失败；正常连续序列化不受影响。

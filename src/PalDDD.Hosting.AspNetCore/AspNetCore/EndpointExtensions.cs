@@ -321,6 +321,17 @@ public static class EndpointExtensions
         ArgumentOutOfRangeException.ThrowIfGreaterThan(interval, TimeSpan.FromMilliseconds(uint.MaxValue - 1));
     }
 
+    /// <summary>T3-21：请求取消后等待挂起 MoveNext 的宽限（超过即放弃等待并结束响应）。</summary>
+    private static readonly TimeSpan CancelGrace = TimeSpan.FromSeconds(5);
+
+    /// <summary>T3-21：放弃挂起任务后观察其异常，避免 UnobservedTaskException（任务可能在宽限后才失败）。</summary>
+    private static void ObserveFault(Task task)
+        => _ = task.ContinueWith(
+            static t => _ = t.Exception,
+            CancellationToken.None,
+            TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously,
+            TaskScheduler.Default);
+
     /// <summary>
     /// 流式端点共享核心（ADR-030 端点流程）：验证前置 → handler 解析 → SSE 头 → 枚举写帧。
     /// </summary>
@@ -474,8 +485,20 @@ public static class EndpointExtensions
                             {
                                 // 取消优先于心跳：等挂起项落地——正常路径下它随 ct 取消抛
                                 // OCE（迭代器 finally 由状态机执行），统一走下方 catch 的
-                                // 静默收尾；await 而非丢弃挂起任务，避免未观测任务异常
-                                await moveNext.ConfigureAwait(false);
+                                // 静默收尾；await 而非丢弃挂起任务，避免未观测任务异常。
+                                // T3-21：给挂起项有限宽限。原实现无限 await——handler 不响应
+                                // 取消（长阻塞同步调用 / 无视令牌的第三方流）时请求与连接永久
+                                // 挂起。超时后观察任务异常并结束响应；handler 可能仍在后台运行，
+                                // 与 TimeoutBehavior 同族的已知边界，按「请求生命周期优先」处置。
+                                try
+                                {
+                                    await moveNext.WaitAsync(CancelGrace, CancellationToken.None).ConfigureAwait(false);
+                                }
+                                catch (TimeoutException)
+                                {
+                                    ObserveFault(moveNext);
+                                    break;
+                                }
                                 continue;
                             }
                             // 心跳到点：写注释帧（规范内客户端忽略），挂起项留待下轮竞速；
@@ -507,7 +530,20 @@ public static class EndpointExtensions
                 }
                 finally
                 {
-                    await enumerator.DisposeAsync().ConfigureAwait(false);
+                    // T3-21：取消后的 Dispose 同样可能被无视令牌的迭代器挂起；给有限宽限。
+                    var dispose = enumerator.DisposeAsync();
+                    if (!dispose.IsCompletedSuccessfully)
+                    {
+                        var disposeTask = dispose.AsTask();
+                        try
+                        {
+                            await disposeTask.WaitAsync(CancelGrace, CancellationToken.None).ConfigureAwait(false);
+                        }
+                        catch (TimeoutException)
+                        {
+                            ObserveFault(disposeTask);
+                        }
+                    }
                 }
             }
             else
@@ -529,6 +565,11 @@ public static class EndpointExtensions
                         {
                             // 即将等待下一项：先把已写帧刷出，客户端立刻可见。
                             await bodyWriter.FlushAsync(ct).ConfigureAwait(false);
+                            // T3-21 声明：本路径不加取消宽限——挂起项与取消竞速需要每项一次
+                            // WhenAny（分配），会破坏「无心跳路径零额外开销」契约。无心跳路径
+                            // 要求 handler 响应 CancellationToken（ct 契约），不响应属违约；
+                            // 需要框架侧兜底时启用 keepAliveInterval（心跳路径有 delay 竞速，
+                            // 取消可感知并在 CancelGrace 内强制结束）。
                             if (!await moveNext.ConfigureAwait(false))
                                 break;
                         }
@@ -543,7 +584,20 @@ public static class EndpointExtensions
                 }
                 finally
                 {
-                    await enumerator.DisposeAsync().ConfigureAwait(false);
+                    // T3-21：取消后的 Dispose 同样可能被无视令牌的迭代器挂起；给有限宽限。
+                    var dispose = enumerator.DisposeAsync();
+                    if (!dispose.IsCompletedSuccessfully)
+                    {
+                        var disposeTask = dispose.AsTask();
+                        try
+                        {
+                            await disposeTask.WaitAsync(CancelGrace, CancellationToken.None).ConfigureAwait(false);
+                        }
+                        catch (TimeoutException)
+                        {
+                            ObserveFault(disposeTask);
+                        }
+                    }
                 }
             }
 
