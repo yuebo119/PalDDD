@@ -174,6 +174,8 @@ public sealed class MessageConsumeContextTests
         await Assert.That(MessageConsumeContext.HeaderNames.TraceState).IsEqualTo("tracestate");
         await Assert.That(MessageConsumeContext.HeaderNames.CorrelationId).IsEqualTo("x-correlation-id");
         await Assert.That(MessageConsumeContext.HeaderNames.CausationId).IsEqualTo("x-causation-id");
+        await Assert.That(MessageConsumeContext.HeaderNames.SchemaVersion).IsEqualTo("x-schema-version");
+        await Assert.That(MessageConsumeContext.HeaderNames.ContentType).IsEqualTo("x-content-type");
     }
 
     // ═══════════════════════════════════════════════════════════════

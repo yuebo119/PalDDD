@@ -107,6 +107,31 @@ public interface ISagaSingleLeaseStore<TState> : ISagaStateStore<TState> where T
     /// 返回 false = 租约已被他人持有/换代（含 fence lost 后释放），调用方无需处理。
     /// </summary>
     ValueTask<bool> ReleaseLeaseAsync(string owner, PalUlid sagaId, CancellationToken ct = default);
+
+    /// <summary>
+    /// 按租约代号释放：除 owner 守卫外还要求持久化版本等于 <paramref name="expectedVersion"/>，
+    /// 防止同 owner 重入换代后旧任务释放新租约。默认实现回退到无代号的 owner 守卫（兼容自定义存储）。
+    /// </summary>
+    ValueTask<bool> ReleaseLeaseAsync(
+        string owner,
+        PalUlid sagaId,
+        int expectedVersion,
+        CancellationToken ct = default)
+        => ReleaseLeaseAsync(owner, sagaId, ct);
+}
+
+/// <summary>
+/// 单笔租约保存合并能力（2026-12-15 评审 D3）：把业务快照保存与释放本 owner 租约合并为
+/// 一条条件 UPDATE。条件为 <c>saga_id = id AND version = 预期版本 AND leased_by = owner</c>；
+/// 成功返回 1 并把内存 <see cref="SagaState.Version"/> 推进一次（与
+/// <see cref="ISagaStateStore{TState}.SaveChangesAsync"/> 相同的内存契约），持久化版本合计
+/// +2（保存 +1、释放 +1，与分步 Save+Release 一致）。0 行表示版本冲突或租约已被换代——
+/// 调用方不得再按 owner 释放，直接视为 fence lost。
+/// </summary>
+public interface ISagaSaveAndReleaseLeaseStore<TState> : ISagaSingleLeaseStore<TState> where TState : SagaState
+{
+    /// <summary>以版本与 owner 双守卫保存状态并释放租约（单条命令）。</summary>
+    ValueTask<int> SaveChangesAndReleaseLeaseAsync(TState state, string owner, CancellationToken ct = default);
 }
 
 /// <summary>

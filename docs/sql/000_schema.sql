@@ -140,4 +140,25 @@ CREATE TABLE projection_checkpoint_epochs (
     PRIMARY KEY (projection_name, source_name)
 );
 
+-- D1/D2（2026-12-16 评审）：持久化连续完成游标（按投影+源主键读取，无历史扫描）+ 未完成区间表
+CREATE TABLE projection_checkpoint_cursors (
+    projection_name   TEXT    NOT NULL,
+    source_name       TEXT    NOT NULL,
+    generation        BIGINT  NOT NULL DEFAULT 0,
+    next_position     BIGINT,
+    min_incomplete    BIGINT,
+    incomplete_count  BIGINT  NOT NULL DEFAULT 0,
+    fallback          INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (projection_name, source_name)
+);
+
+CREATE TABLE projection_checkpoint_incomplete_ranges (
+    projection_name   TEXT    NOT NULL,
+    source_name       TEXT    NOT NULL,
+    generation        BIGINT  NOT NULL DEFAULT 0,
+    start_position    BIGINT  NOT NULL,
+    end_position      BIGINT  NOT NULL,
+    PRIMARY KEY (projection_name, source_name, generation, start_position)
+);
+
 -- ── SQL Server 用户：请使用 EF Core 适配器 + DbContext.OnModelCreating ──

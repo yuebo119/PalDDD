@@ -345,7 +345,7 @@ internal sealed class CapturingLogger<T> : IPalLogger<T>
     public bool IsEnabled(LogLevel level) => true;
 }
 
-public sealed class BrokerIntegrationTests
+public sealed partial class BrokerIntegrationTests
 {
     [ClassDataSource<BrokerFixture>(Shared = SharedType.PerTestSession)]
     public required BrokerFixture Fixture { get; init; }

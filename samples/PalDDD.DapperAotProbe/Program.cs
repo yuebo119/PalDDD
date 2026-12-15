@@ -12,7 +12,7 @@
 // 外部库凭据解析顺序：PALDDD_TEST_PG / PALDDD_TEST_MYSQL 环境变量 →
 //   appsettings.test.local.json → appsettings.test.json（密码不打印——P0 #1）。
 // DDL 来源：仓库 docs/sql/{dialect}/000_schema.sql（单一事实源，探针不内嵌副本）。
-// 外部库安全约定：只创建六张固定名表，探针结束 DROP IF EXISTS 自清理（测试库约定）。
+// 外部库安全约定：只创建固定名表，探针结束 DROP IF EXISTS 自清理（测试库约定）。
 
 using System.Data;
 using System.Data.Common;
@@ -78,7 +78,7 @@ Console.WriteLine($"连接建立（DDL: {Path.GetFileName(Path.GetDirectoryName(
 // ═══ 建表（外部库先 DROP 自清理再建，保证幂等）═══
 if (external)
 {
-    foreach (var t in new[] { "outbox_messages", "inbox_messages", "saga_states", "events", "idempotency_records", "projection_checkpoints" })
+    foreach (var t in new[] { "outbox_messages", "inbox_messages", "saga_states", "events", "idempotency_records", "projection_checkpoints", "projection_checkpoint_epochs", "projection_checkpoint_cursors", "projection_checkpoint_incomplete_ranges" })
         await conn.ExecuteAsync($"DROP TABLE IF EXISTS {t}").ConfigureAwait(false);
 }
 await conn.ExecuteAsync(ddl).ConfigureAwait(false);
@@ -103,7 +103,7 @@ else
 // ═══ 外部库清理 ═══
 if (external)
 {
-    foreach (var t in new[] { "outbox_messages", "inbox_messages", "saga_states", "events", "idempotency_records", "projection_checkpoints" })
+    foreach (var t in new[] { "outbox_messages", "inbox_messages", "saga_states", "events", "idempotency_records", "projection_checkpoints", "projection_checkpoint_epochs", "projection_checkpoint_cursors", "projection_checkpoint_incomplete_ranges" })
         await conn.ExecuteAsync($"DROP TABLE IF EXISTS {t}").ConfigureAwait(false);
     Console.WriteLine("外部库表已清理");
 }
@@ -279,6 +279,30 @@ static async Task ProbeSagaAsync(DbConnection conn, DapperDbType dbType, Action<
     state.CurrentState = "ProbeCompleted";
     state.CompletedAt = TimeProvider.System.GetUtcNow();
     await store.SaveChangesAsync(state, CancellationToken.None).ConfigureAwait(false);
+
+    // D3（2026-12-16）：单笔租约合并路径（TryLease RETURNING / 短事务回读 + 保存并释放合并）。
+    var leasedState = new ProbeSagaState
+    {
+        SagaId = PalUlid.New(),
+        CurrentState = "ProbeLeaseStart",
+        Status = SagaStatus.Active,
+        CreatedAt = TimeProvider.System.GetUtcNow(),
+        CustomerId = "probe-lease",
+    };
+    await store.SaveChangesAsync(leasedState, CancellationToken.None).ConfigureAwait(false);
+    var leased = await store.TryLeaseAsync(
+        leasedState.SagaId, "probe-owner", TimeSpan.FromMinutes(2),
+        TimeProvider.System.GetUtcNow(), CancellationToken.None).ConfigureAwait(false);
+    check("saga single lease grant", leased is not null && leased.LeasedBy == "probe-owner");
+    leased!.Status = SagaStatus.Completed;
+    leased.CurrentState = "ProbeLeaseMerged";
+    var merged = await store.SaveChangesAndReleaseLeaseAsync(leased, "probe-owner", CancellationToken.None).ConfigureAwait(false);
+    var mergedStored = await store.GetByIdAsync(leasedState.SagaId, CancellationToken.None).ConfigureAwait(false);
+    check("saga merged save+release", merged == 1
+        && mergedStored is not null
+        && mergedStored.LeasedBy is null
+        && mergedStored.CurrentState == "ProbeLeaseMerged"
+        && mergedStored.Version == leasedState.Version + 3);
 }
 
 // ═══ ⑤b Saga 批释放：3 参/4 参显式 @idN 列表（PG 42601 回归守卫）═══
@@ -348,6 +372,24 @@ static async Task ProbeCheckpointAsync(DbConnection conn, DapperDbType dbType, A
     await store.MarkCompletedAsync(checkpoint!, now.AddSeconds(1), CancellationToken.None).ConfigureAwait(false);
     var loaded = await store.GetAsync(projection, "probe-source", "p-1", CancellationToken.None).ConfigureAwait(false);
     check("checkpoint completed round-trip", loaded?.Status == PalDDD.Projections.ProjectionCheckpointStatus.Completed);
+
+    // D1/D2（2026-12-16）：数值位置游标与未完成区间——真库验证跨表条件更新/读取 SQL。
+    var cursorProjection = $"probe-cursor-{PalUlid.New().ToString()[..8]}";
+    var zero = await store.TryStartAsync(cursorProjection, "probe-source", "0",
+        now, TimeSpan.FromMinutes(2), CancellationToken.None).ConfigureAwait(false);
+    await store.MarkCompletedAsync(zero!, now.AddSeconds(1), CancellationToken.None).ConfigureAwait(false);
+    var resume1 = await store.GetResumePositionAsync(cursorProjection, "probe-source", CancellationToken.None).ConfigureAwait(false);
+    check("checkpoint cursor advances after completion", resume1 == "1");
+
+    var one = await store.TryStartAsync(cursorProjection, "probe-source", "1",
+        now.AddSeconds(2), TimeSpan.FromMinutes(2), CancellationToken.None).ConfigureAwait(false);
+    await store.MarkFailedAsync(one!, "probe-failed", now.AddSeconds(3), CancellationToken.None).ConfigureAwait(false);
+    var resumeHole = await store.GetResumePositionAsync(cursorProjection, "probe-source", CancellationToken.None).ConfigureAwait(false);
+    check("checkpoint cursor keeps failed hole", resumeHole == "1");
+
+    await store.ResetAsync(cursorProjection, "probe-source", CancellationToken.None).ConfigureAwait(false);
+    var resumeAfterReset = await store.GetResumePositionAsync(cursorProjection, "probe-source", CancellationToken.None).ConfigureAwait(false);
+    check("checkpoint cursor cleared after reset", resumeAfterReset is null);
 }
 
 // ═══ ⑥ Inbox:去重语义全链(枚举/状态写路径)═══

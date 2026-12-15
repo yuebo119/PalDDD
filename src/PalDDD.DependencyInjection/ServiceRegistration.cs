@@ -32,15 +32,21 @@ public static class ServiceRegistration
         // 的可选 logger 构造从参数空构造切换到 PalLogger<T>，裸 ServiceCollection 解析失败。
         EnsureLoggerFacade(services);
         services.TryAddSingleton<CQRS.Dispatcher>();
-        // P1（2026-11-26 性能轮）：分发器改工厂构造 + 惰性处理器源。修前按实现类型注册，
-        // 容器解析分发器时会立刻构造「全部已注册 IEventHandler」及其 Scoped 依赖图——
-        // 任何解析了分发器的 scope 都付这笔成本（处理器越多越贵，且依赖数据库会话的
-        // 处理器会顺带借出连接）。LazyEventHandlers 把 GetServices<IEventHandler>() 推迟到
-        // 首次派发，未派发的 scope 零构造。
-        services.TryAddScoped<Message.IDomainEventDispatcher>(static sp => new Message.IterativeDomainEventDispatcher(
-            new LazyEventHandlers(sp),
-            sp.GetService<Message.DomainEventDispatcherOptions>(),
-            sp.GetService<Core.Logging.IPalLogger<Message.IterativeDomainEventDispatcher>>()));
+        // 2026-12-15 评审 D4：启动期闭合工厂索引。显式 AddPalEventHandler 注册的闭合工厂
+        // 在启动期按显式事件类型分组冻结；派发时只向当前作用域解析命中处理器，不再构造
+        // 无关处理器。手工非泛型 IEventHandler 注册走原惰性聚合兼容路径（保留既有语义）。
+        services.TryAddSingleton<Message.DomainEventHandlerFactoryRegistry>();
+        var manualEventHandlerProbe = new ManualEventHandlerRegistrationProbe(services);
+        services.TryAddScoped<Message.IDomainEventDispatcher>(sp => manualEventHandlerProbe.HasManualRegistrations
+            ? new Message.IterativeDomainEventDispatcher(
+                new LazyEventHandlers(sp),
+                sp.GetService<Message.DomainEventDispatcherOptions>(),
+                sp.GetService<Core.Logging.IPalLogger<Message.IterativeDomainEventDispatcher>>())
+            : new Message.IterativeDomainEventDispatcher(
+                sp.GetRequiredService<Message.DomainEventHandlerFactoryRegistry>(),
+                sp,
+                sp.GetService<Message.DomainEventDispatcherOptions>(),
+                sp.GetService<Core.Logging.IPalLogger<Message.IterativeDomainEventDispatcher>>()));
         services.TryAddSingleton<Message.IMessageBroker, Message.NullMessageBroker>();
         services.TryAddSingleton<Message.DomainEventDispatcherOptions>();
 
@@ -586,8 +592,52 @@ public static class ServiceRegistration
         // TEvent 作为 EventType 并把调用转换为闭合泛型调用，精确匹配语义保持不变（未显式
         // 订阅的派生类型不广播）。
         services.TryAddEnumerable(ServiceDescriptor.Scoped<Message.IEventHandler, ExplicitEventHandlerAdapter<TEvent, THandler>>());
+        // D4（2026-12-15 评审）：启动期闭合工厂（单例元数据，不持有处理器实例）——
+        // 派发器按显式 TEvent 精确索引，只在当前作用域解析命中的 Scoped 处理器。
+        services.TryAddEnumerable(ServiceDescriptor.Singleton<
+            Message.IDomainEventHandlerFactory, ClosedDomainEventHandlerFactory<TEvent, THandler>>());
         return services;
     }
+}
+
+/// <summary>
+/// D4（2026-12-15 评审）：闭合领域事件工厂——单例元数据按显式 <typeparamref name="TEvent"/>
+/// 索引，调用时在当前作用域解析命中的 <typeparamref name="THandler"/> 并做闭合泛型调用。
+/// 不持有处理器实例，Scoped 处理器生命周期与直接解析一致（AOT 安全，零反射）。
+/// </summary>
+internal sealed class ClosedDomainEventHandlerFactory<TEvent,
+    [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicConstructors)]
+THandler> : Message.IDomainEventHandlerFactory
+    where TEvent : Core.DomainEvent
+    where THandler : class, Message.IEventHandler<TEvent>
+{
+    public Type EventType => typeof(TEvent);
+
+    public ValueTask HandleAsync(IServiceProvider services, Core.DomainEvent @event, CancellationToken ct)
+    {
+        var handler = (THandler?)services.GetService(typeof(THandler))
+            ?? throw new InvalidOperationException(
+                $"Domain event handler '{typeof(THandler).FullName}' for '{typeof(TEvent).Name}' could not be resolved from the current scope.");
+        return handler.HandleAsync((TEvent)@event, ct);
+    }
+}
+
+/// <summary>
+/// D4 兼容探针：判断用户是否手工注册了非泛型 <see cref="Message.IEventHandler"/>（框架显式注册
+/// 的适配器除外）。手工注册存在时派发器走原聚合路径以保持全部既有语义；否则走闭合工厂索引。
+/// </summary>
+internal sealed class ManualEventHandlerRegistrationProbe(IServiceCollection services)
+{
+    private readonly Lazy<bool> _hasManualRegistrations = new(
+        () => services.Any(IsManualEventHandlerDescriptor),
+        LazyThreadSafetyMode.ExecutionAndPublication);
+
+    public bool HasManualRegistrations => _hasManualRegistrations.Value;
+
+    private static bool IsManualEventHandlerDescriptor(ServiceDescriptor descriptor)
+        => descriptor.ServiceType == typeof(Message.IEventHandler)
+           && !(descriptor.ImplementationType is { IsGenericType: true } implementationType
+                && implementationType.GetGenericTypeDefinition() == typeof(ExplicitEventHandlerAdapter<,>));
 }
 
 /// <summary>
@@ -667,12 +717,18 @@ internal sealed class HandlerRegistrar : IHostedService
     private readonly CQRS.Dispatcher _dispatcher;
     private readonly HandlerCollector _collector;
 
-    public HandlerRegistrar(CQRS.Dispatcher dispatcher, HandlerCollector collector)
+    public HandlerRegistrar(
+        CQRS.Dispatcher dispatcher,
+        HandlerCollector collector,
+        Message.DomainEventHandlerFactoryRegistry eventHandlerRegistry)
     {
         ArgumentNullException.ThrowIfNull(dispatcher); // v26 P3（ITM-284 对齐）：全仓构造守卫
         ArgumentNullException.ThrowIfNull(collector);
+        ArgumentNullException.ThrowIfNull(eventHandlerRegistry);
         _dispatcher = dispatcher;
         _collector = collector;
+        // 启动期强制构造闭合工厂索引（索引本身为元数据，不解析任何 Scoped 处理器）。
+        _ = eventHandlerRegistry;
     }
 
     public Task StartAsync(CancellationToken cancellationToken)

@@ -358,7 +358,9 @@ public abstract class Saga<TState> where TState : SagaState, new()
             .ConfigureAwait(false)
             ?? throw new SagaLeaseUnavailableException(state.SagaId, owner);
 
+        var leaseVersion = leased.Version;
         var release = false;
+        var releaseExpectedVersion = leaseVersion;
         try
         {
             var result = await ProcessEventAsync(leased, @event, ct).ConfigureAwait(false);
@@ -377,11 +379,22 @@ public abstract class Saga<TState> where TState : SagaState, new()
             // R08（2026-12-15 评审）：业务已完成后的保存不再受调用方取消令牌影响——步骤已
             // 产生副作用，必须确定提交结果（取消不能把已完成业务的结果丢弃）。步骤执行前
             // 或执行中的外部取消仍由 ProcessEventAsync 内的 OCE 路径上抛（不保存、不释放）。
+            if (store is ISagaSaveAndReleaseLeaseStore<TState> combinedStore)
+            {
+                // D3（2026-12-15 评审）：保存与释放按版本+owner 双守卫合并为单条命令。
+                var combined = await combinedStore
+                    .SaveChangesAndReleaseLeaseAsync(result, owner, CancellationToken.None)
+                    .ConfigureAwait(false);
+                if (combined == 0)
+                    throw new SagaFenceLostException(result.SagaId, owner);
+                return result;
+            }
             var saved = await store.SaveChangesAsync(result, CancellationToken.None).ConfigureAwait(false);
-            // 保存已发生（含 0 行）：释放；0 行时 owner 守卫自然拒绝（租约已换代）。
+            // 保存已发生（含 0 行）：释放；按持久化版本守卫，0 行时自然拒绝且不会释放同 owner 新租约。
             release = true;
             if (saved == 0)
                 throw new SagaFenceLostException(result.SagaId, owner);
+            releaseExpectedVersion = result.Version;
             return result;
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
@@ -394,7 +407,9 @@ public abstract class Saga<TState> where TState : SagaState, new()
             {
                 try
                 {
-                    await store.SaveChangesAsync(leased, CancellationToken.None).ConfigureAwait(false);
+                    var terminalSaved = await store.SaveChangesAsync(leased, CancellationToken.None).ConfigureAwait(false);
+                    if (terminalSaved > 0)
+                        releaseExpectedVersion = leased.Version;
                 }
                 catch (Exception saveEx) when (saveEx is not OutOfMemoryException)
                 {
@@ -402,7 +417,7 @@ public abstract class Saga<TState> where TState : SagaState, new()
                     PalMetrics.SagaCompensationFailed.Add(1);
                 }
             }
-            // 终态已尽力落库；无论保存结果如何都释放租约，避免占锁到过期。
+            // 终态已尽力落库；无论保存结果如何都按租约版本释放，避免占锁到过期且不释放新租约。
             release = true;
             throw;
         }
@@ -410,7 +425,7 @@ public abstract class Saga<TState> where TState : SagaState, new()
         {
             if (release)
             {
-                await leaseStore.ReleaseLeaseAsync(owner, state.SagaId, CancellationToken.None)
+                await leaseStore.ReleaseLeaseAsync(owner, state.SagaId, releaseExpectedVersion, CancellationToken.None)
                     .ConfigureAwait(false);
             }
         }

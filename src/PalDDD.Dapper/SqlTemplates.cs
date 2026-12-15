@@ -476,10 +476,38 @@ public static class SqlTemplates
         "UPDATE saga_states SET leased_by=@owner, leased_until=@until, version=version+1 "
         + "WHERE saga_id=@id AND (leased_until IS NULL OR leased_until <= @now OR leased_by=@owner)";
 
+    /// <summary>
+    /// D3（2026-12-15 评审）：PG 单笔租约 UPDATE ... RETURNING * —— 授予与取回合并为一条命令，
+    /// 返回行即本语句更新的行（不存在他人回读混入窗口）。
+    /// </summary>
+    public const string SagaLeaseByIdPGReturning = SagaLeaseById + " RETURNING *";
+
+    /// <summary>D3：SQLite 单笔租约 RETURNING * 变体（方言分离对齐 SagaLeaseActiveSqliteReturning）。</summary>
+    public const string SagaLeaseByIdSqliteReturning = SagaLeaseById + " RETURNING *";
+
     /// <summary>ADR-041（T1-02）：按 SagaId 释放本 owner 的租约（owner 守卫，换代 +1 并清租约列）。</summary>
     public const string SagaReleaseLeaseById =
         "UPDATE saga_states SET leased_by=NULL, leased_until=NULL, version=version+1 "
         + "WHERE saga_id=@id AND leased_by=@owner";
+
+    /// <summary>
+    /// D3：按租约代号释放——version 守卫防同 owner 重入换代后旧任务释放新租约。
+    /// </summary>
+    public const string SagaReleaseLeaseByIdVersioned =
+        "UPDATE saga_states SET leased_by=NULL, leased_until=NULL, version=version+1 "
+        + "WHERE saga_id=@id AND leased_by=@owner AND version=@v";
+
+    /// <summary>
+    /// D3（2026-12-15 评审）：保存业务快照与释放本 owner 租约合并为单条条件 UPDATE——
+    /// version=@v 与 leased_by=@owner 双守卫，持久化版本合计 +2（保存 +1、释放 +1，
+    /// 与分步 SaveChanges + ReleaseLease 的总效果一致）。
+    /// </summary>
+    public const string SagaUpdateAndReleaseLease =
+        "UPDATE saga_states SET current_state=@cs,status=@st,completed_at=@ca,version=version+2,error=@err,error_at=@ea,saga_data=@data,next_check_at=@nextCheckAt,leased_by=NULL,leased_until=NULL WHERE saga_id=@id AND version=@v AND leased_by=@owner";
+
+    /// <summary>D3：PG 保存并释放合并更新 — saga_data 同 SagaUpdatePG 的 jsonb CAST。</summary>
+    public const string SagaUpdateAndReleaseLeasePG =
+        "UPDATE saga_states SET current_state=@cs,status=@st,completed_at=@ca,version=version+2,error=@err,error_at=@ea,saga_data=CAST(@data AS jsonb),next_check_at=@nextCheckAt,leased_by=NULL,leased_until=NULL WHERE saga_id=@id AND version=@v AND leased_by=@owner";
 
     /// <summary>
     /// 更新 Saga 状态（乐观并发控制）。<br/>

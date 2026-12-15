@@ -12,6 +12,7 @@
   <ItemGroup>
     <ProjectReference Include="..\PalDDD.Messaging\PalDDD.Messaging.csproj" />
     <ProjectReference Include="..\PalDDD.Serialization\PalDDD.Serialization.csproj" />
+    <ProjectReference Include="..\PalDDD.Serialization.Evolution\PalDDD.Serialization.Evolution.csproj" />
   </ItemGroup>
 
   <ItemGroup>

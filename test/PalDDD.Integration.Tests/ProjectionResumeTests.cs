@@ -506,7 +506,15 @@ public sealed class ProjectionResumeSqliteTests
         "PRIMARY KEY (projection_name, source_name, position));" +
         "CREATE TABLE projection_checkpoint_epochs (" +
         "projection_name TEXT NOT NULL, source_name TEXT NOT NULL, generation INTEGER NOT NULL DEFAULT 0, " +
-        "PRIMARY KEY (projection_name, source_name))";
+        "PRIMARY KEY (projection_name, source_name));" +
+        "CREATE TABLE projection_checkpoint_cursors (" +
+        "projection_name TEXT NOT NULL, source_name TEXT NOT NULL, generation INTEGER NOT NULL DEFAULT 0, " +
+        "next_position INTEGER, min_incomplete INTEGER, incomplete_count INTEGER NOT NULL DEFAULT 0, " +
+        "fallback INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (projection_name, source_name));" +
+        "CREATE TABLE projection_checkpoint_incomplete_ranges (" +
+        "projection_name TEXT NOT NULL, source_name TEXT NOT NULL, generation INTEGER NOT NULL DEFAULT 0, " +
+        "start_position INTEGER NOT NULL, end_position INTEGER NOT NULL, " +
+        "PRIMARY KEY (projection_name, source_name, generation, start_position))";
 
     private SqliteConnection _conn = null!;
     private static bool s_previousUnderscoreSetting;
@@ -762,6 +770,12 @@ public sealed class ProjectionResumeSqliteTests
             // 独立路径，不属于「新位路径是否预查 ProjectionCheckpoints」的计数口径——排除之
             //（对齐 EventLogStatementCountTests 排除水位语句先例）。
             if (text.Contains("ProjectionCheckpointEpochs", StringComparison.OrdinalIgnoreCase))
+                return;
+            // D1/D2（2026-12-16）：游标表读写与游标初始化扫描属于续读优化路径的独立口径，
+            // 不属于「新位路径是否预查 ProjectionCheckpoints」的计数（见上条先例）。
+            if (text.Contains("ProjectionCheckpointCursors", StringComparison.OrdinalIgnoreCase)
+                || text.Contains("ProjectionCheckpointIncompleteRanges", StringComparison.OrdinalIgnoreCase)
+                || text.Contains("PalDDD:CursorSync", StringComparison.Ordinal))
                 return;
             if (text.Contains("SELECT", StringComparison.OrdinalIgnoreCase))
                 Interlocked.Increment(ref _select);

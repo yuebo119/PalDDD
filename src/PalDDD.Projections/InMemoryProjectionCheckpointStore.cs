@@ -14,6 +14,22 @@ public sealed class InMemoryProjectionCheckpointStore : IProjectionCheckpointSto
     // R10（2026-12-15 评审）：每个 (投影, 源) 的持久代号——Reset 递增；旧代租约对象
     // 的完成/失败/续租请求被 IsCurrentLeaseHolder 的代号比较拒绝。
     private readonly Dictionary<GenerationKey, long> _generations = [];
+    // D1/D2（2026-12-16 评审）：连续完成游标与未完成区间——GetResumePosition 只读游标，
+    // 不随检查点历史行数增长扫描；非数值位置置 Fallback 保留旧聚合路径。
+    private readonly Dictionary<GenerationKey, CursorState> _cursors = [];
+    private readonly Dictionary<IncompleteKey, byte> _incomplete = [];
+
+    private sealed class CursorState
+    {
+        public long Generation { get; init; }
+        public long? NextPosition { get; set; }
+        public long? MinIncomplete { get; set; }
+        public long IncompleteCount { get; set; }
+        public bool Fallback { get; set; }
+    }
+
+    private readonly record struct IncompleteKey(
+        string ProjectionName, string SourceName, long Generation, long Position);
 
     private long CurrentGeneration(string projectionName, string sourceName)
         => _generations.TryGetValue(new GenerationKey(projectionName, sourceName), out var generation) ? generation : 0;
@@ -103,6 +119,7 @@ public sealed class InMemoryProjectionCheckpointStore : IProjectionCheckpointSto
                     generation);
                 successor.MarkProcessing(startedAt, processingTimeout);
                 _checkpoints[key] = successor;
+                UpdateCursorAfterStartLocked(projectionName, sourceName, position, generation);
                 return ValueTask.FromResult(new ProjectionStartResult(ProjectionStartOutcome.Started, successor));
             }
 
@@ -117,6 +134,7 @@ public sealed class InMemoryProjectionCheckpointStore : IProjectionCheckpointSto
             };
             checkpoint.MarkProcessing(startedAt, processingTimeout); // 设置 LeaseUntil + Revision
             _checkpoints.Add(key, checkpoint);
+            UpdateCursorAfterStartLocked(projectionName, sourceName, position, generation);
             return ValueTask.FromResult(new ProjectionStartResult(ProjectionStartOutcome.Started, checkpoint));
         }
     }
@@ -161,6 +179,8 @@ public sealed class InMemoryProjectionCheckpointStore : IProjectionCheckpointSto
                 return ValueTask.CompletedTask;
 
             checkpoint.MarkCompleted(completedAt);
+            UpdateCursorAfterCompletedLocked(
+                checkpoint.ProjectionName, checkpoint.SourceName, checkpoint.Position, checkpoint.Generation);
         }
 
         return ValueTask.CompletedTask;
@@ -184,6 +204,8 @@ public sealed class InMemoryProjectionCheckpointStore : IProjectionCheckpointSto
                 return ValueTask.CompletedTask;
 
             checkpoint.MarkFailed(failureReason, failedAt);
+            UpdateCursorAfterFailedLocked(
+                checkpoint.ProjectionName, checkpoint.SourceName, checkpoint.Position, checkpoint.Generation);
         }
 
         return ValueTask.CompletedTask;
@@ -227,10 +249,142 @@ public sealed class InMemoryProjectionCheckpointStore : IProjectionCheckpointSto
             // R10：重置即新一代——旧代遗留的租约对象不能再确认新代工作。
             var generationKey = new GenerationKey(projectionName, sourceName);
             _generations[generationKey] = CurrentGeneration(projectionName, sourceName) + 1;
+
+            // D2：重置同时清空游标与未完成区间（新代从空状态重新开始）。
+            _cursors.Remove(generationKey);
+            RemoveIncompleteLocked(projectionName, sourceName);
         }
 
         return ValueTask.CompletedTask;
     }
+
+    // ── D1/D2 游标维护（全部在 _lock 内调用） ──
+
+    private (CursorState Cursor, bool Initialized) EnsureCursorLocked(
+        string projectionName, string sourceName, long generation)
+    {
+        var key = new GenerationKey(projectionName, sourceName);
+        if (_cursors.TryGetValue(key, out var existing) && existing.Generation == generation)
+            return (existing, false);
+
+        RemoveIncompleteLocked(projectionName, sourceName);
+        var cursor = new CursorState { Generation = generation };
+        _cursors[key] = cursor;
+        foreach (var (checkpointKey, checkpoint) in _checkpoints)
+        {
+            if (checkpointKey.ProjectionName != projectionName || checkpointKey.SourceName != sourceName)
+                continue;
+            if (!long.TryParse(checkpointKey.Position, System.Globalization.NumberStyles.Integer,
+                    System.Globalization.CultureInfo.InvariantCulture, out var position))
+            {
+                cursor.Fallback = true;
+                cursor.NextPosition = null;
+                cursor.MinIncomplete = null;
+                cursor.IncompleteCount = 0;
+                RemoveIncompleteLocked(projectionName, sourceName);
+                return (cursor, true);
+            }
+            if (checkpoint.Status == ProjectionCheckpointStatus.Completed)
+            {
+                var next = position + 1;
+                cursor.NextPosition = cursor.NextPosition is { } current && current >= next ? current : next;
+            }
+            else
+            {
+                AddIncompletePointLocked(cursor, projectionName, sourceName, generation, position);
+            }
+        }
+        return (cursor, true);
+    }
+
+    private void UpdateCursorAfterStartLocked(
+        string projectionName, string sourceName, string position, long generation)
+    {
+        var (cursor, initialized) = EnsureCursorLocked(projectionName, sourceName, generation);
+        if (initialized || cursor.Fallback)
+            return;
+        if (!TryParsePosition(position, out var numeric))
+        {
+            cursor.Fallback = true;
+            return;
+        }
+        AddIncompletePointLocked(cursor, projectionName, sourceName, generation, numeric);
+    }
+
+    private void UpdateCursorAfterCompletedLocked(
+        string projectionName, string sourceName, string position, long generation)
+    {
+        var (cursor, initialized) = EnsureCursorLocked(projectionName, sourceName, generation);
+        if (initialized || cursor.Fallback)
+            return;
+        if (!TryParsePosition(position, out var numeric))
+        {
+            cursor.Fallback = true;
+            return;
+        }
+        var incompleteKey = new IncompleteKey(projectionName, sourceName, generation, numeric);
+        if (_incomplete.Remove(incompleteKey))
+        {
+            cursor.IncompleteCount = Math.Max(0, cursor.IncompleteCount - 1);
+            if (cursor.MinIncomplete == numeric)
+                cursor.MinIncomplete = FindMinIncompleteLocked(projectionName, sourceName, generation);
+        }
+        var next = numeric + 1;
+        cursor.NextPosition = cursor.NextPosition is { } current && current >= next ? current : next;
+    }
+
+    private void UpdateCursorAfterFailedLocked(
+        string projectionName, string sourceName, string position, long generation)
+    {
+        var (cursor, initialized) = EnsureCursorLocked(projectionName, sourceName, generation);
+        if (initialized || cursor.Fallback)
+            return;
+        if (!TryParsePosition(position, out var numeric))
+        {
+            cursor.Fallback = true;
+            return;
+        }
+        AddIncompletePointLocked(cursor, projectionName, sourceName, generation, numeric);
+    }
+
+    private void AddIncompletePointLocked(
+        CursorState cursor, string projectionName, string sourceName, long generation, long position)
+    {
+        if (!_incomplete.TryAdd(new IncompleteKey(projectionName, sourceName, generation, position), 0))
+            return;
+        cursor.IncompleteCount++;
+        cursor.MinIncomplete = cursor.MinIncomplete is { } current && current <= position ? current : position;
+    }
+
+    private long? FindMinIncompleteLocked(string projectionName, string sourceName, long generation)
+    {
+        long? min = null;
+        foreach (var key in _incomplete.Keys)
+        {
+            if (key.ProjectionName == projectionName
+                && key.SourceName == sourceName
+                && key.Generation == generation
+                && (min is null || key.Position < min))
+                min = key.Position;
+        }
+        return min;
+    }
+
+    private void RemoveIncompleteLocked(string projectionName, string sourceName)
+    {
+        List<IncompleteKey> keys = [];
+        foreach (var key in _incomplete.Keys)
+        {
+            if (key.ProjectionName == projectionName && key.SourceName == sourceName)
+                keys.Add(key);
+        }
+        foreach (var key in keys)
+            _incomplete.Remove(key);
+    }
+
+    private static bool TryParsePosition(string position, out long value)
+        => long.TryParse(position, System.Globalization.NumberStyles.Integer,
+            System.Globalization.CultureInfo.InvariantCulture, out value);
 
     /// <summary>增量回放续读位置（R6/P0-3，ADR-028）——语义见
     /// <see cref="IResumableProjectionCheckpointStore"/>（最小未完成位置 / 最大完成位置 +1 / null 三态；
@@ -244,17 +398,26 @@ public sealed class InMemoryProjectionCheckpointStore : IProjectionCheckpointSto
         ArgumentException.ThrowIfNullOrWhiteSpace(projectionName);
         ArgumentException.ThrowIfNullOrWhiteSpace(sourceName);
 
-        long? firstIncomplete = null;
-        long? maxAny = null;
         lock (_lock)
         {
+            // D2：优先只读持久游标（无底行扫描）；回退标记/无游标时保留旧聚合路径。
+            if (_cursors.TryGetValue(new GenerationKey(projectionName, sourceName), out var cursor)
+                && !cursor.Fallback)
+            {
+                var fast = cursor.MinIncomplete ?? cursor.NextPosition;
+                return ValueTask.FromResult(fast is { } fastValue
+                    ? fastValue.ToString(System.Globalization.CultureInfo.InvariantCulture)
+                    : null);
+            }
+
+            long? firstIncomplete = null;
+            long? maxAny = null;
             foreach (var key in _checkpoints.Keys)
             {
                 if (key.ProjectionName != projectionName || key.SourceName != sourceName)
                     continue;
                 // 数值契约：管线内 Position 恒为数值串；非数值（手工构造/异源）→ 回退全量
-                if (!long.TryParse(key.Position, System.Globalization.NumberStyles.Integer,
-                        System.Globalization.CultureInfo.InvariantCulture, out var position))
+                if (!TryParsePosition(key.Position, out var position))
                     return ValueTask.FromResult<string?>(null);
 
                 maxAny = maxAny is null || position > maxAny ? position : maxAny;
@@ -262,13 +425,13 @@ public sealed class InMemoryProjectionCheckpointStore : IProjectionCheckpointSto
                     && (firstIncomplete is null || position < firstIncomplete))
                     firstIncomplete = position;
             }
-        }
 
-        // 三态：首个未完成洞位 / 全完成时 max+1 / 无行 null
-        var resume = firstIncomplete ?? (maxAny is { } max ? max + 1 : (long?)null);
-        return ValueTask.FromResult(resume is { } value
-            ? value.ToString(System.Globalization.CultureInfo.InvariantCulture)
-            : null);
+            // 三态：首个未完成洞位 / 全完成时 max+1 / 无行 null
+            var resume = firstIncomplete ?? (maxAny is { } max ? max + 1 : (long?)null);
+            return ValueTask.FromResult(resume is { } value
+                ? value.ToString(System.Globalization.CultureInfo.InvariantCulture)
+                : null);
+        }
     }
 
     private static void ValidateKeyParts(string projectionName, string sourceName, string position)

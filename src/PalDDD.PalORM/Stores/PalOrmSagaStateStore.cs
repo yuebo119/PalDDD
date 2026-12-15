@@ -36,7 +36,7 @@ namespace PalDDD.PalORM.Stores;
 /// 未挂 cmd.Transaction 的命令抛 InvalidOperationException（MySqlConnector 严格校验）。
 /// </para>
 /// </summary>
-public class PalOrmSagaStateStore<TProvider, TState> : ISagaStateStore<TState>, ISagaLeaseBatchStore<TState>, ISagaScanCursorStore<TState>, IDueTimeSagaStore<TState>, ISagaBatchStateStore<TState>, ISagaSingleLeaseStore<TState>
+public class PalOrmSagaStateStore<TProvider, TState> : ISagaStateStore<TState>, ISagaLeaseBatchStore<TState>, ISagaScanCursorStore<TState>, IDueTimeSagaStore<TState>, ISagaBatchStateStore<TState>, ISagaSingleLeaseStore<TState>, ISagaSaveAndReleaseLeaseStore<TState>
     where TProvider : IDbProvider
     where TState : SagaState, new()
 {
@@ -217,7 +217,8 @@ public class PalOrmSagaStateStore<TProvider, TState> : ISagaStateStore<TState>, 
 
     /// <summary>
     /// ADR-041（T1-02）：单 Saga 定向租约。raw command + AddParam（时间参数经 ADR-027
-    /// 三方言编码纪律）；影响行数为授予信号，0 行（不存在/他人持有）返回 null。
+    /// 三方言编码纪律）；D3（2026-12-15 评审）PG/SQLite 用 UPDATE ... RETURNING *
+    /// 合并授予与取回，MySQL 无 RETURNING 时在短事务内完成更新与回读。
     /// </summary>
     public async ValueTask<TState?> TryLeaseAsync(
         PalUlid sagaId,
@@ -227,22 +228,76 @@ public class PalOrmSagaStateStore<TProvider, TState> : ISagaStateStore<TState>, 
         CancellationToken ct = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(owner);
-        await using var cmd = CreateRawCommand();
-        cmd.CommandText = "UPDATE saga_states SET leased_by = @p0, leased_until = @p1, version = version + 1 "
-            + "WHERE saga_id = @p2 AND (leased_until IS NULL OR leased_until <= @p3 OR leased_by = @p0)";
-        AddParam(cmd, "@p0", owner);
-        AddParam(cmd, "@p1", now + leaseDuration);
-        AddParam(cmd, "@p2", sagaId.ToString(null, System.Globalization.CultureInfo.InvariantCulture));
-        AddParam(cmd, "@p3", now);
-        var affected = await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
-        if (affected == 0)
-            return null;
-        // 跨组件条件（2026-12-15 评审）：回读必须核对仍归本 owner 持有（UPDATE 与回读
-        // 之间租约可能到期被他人接管）。
-        var leased = await GetByIdAsync(sagaId, ct).ConfigureAwait(false);
-        return leased is not null && string.Equals(leased.LeasedBy, owner, StringComparison.Ordinal)
-            ? leased
-            : null;
+        var idText = sagaId.ToString(null, System.Globalization.CultureInfo.InvariantCulture);
+        var until = now + leaseDuration;
+
+        if (TProvider.SupportsReturningClause)
+        {
+            await using var cmd = CreateRawCommand();
+            cmd.CommandText = "UPDATE saga_states SET leased_by = @p0, leased_until = @p1, version = version + 1 "
+                + "WHERE saga_id = @p2 AND (leased_until IS NULL OR leased_until <= @p3 OR leased_by = @p0) "
+                + "RETURNING saga_id, current_state, status, created_at, completed_at, error, error_at, version, saga_data, leased_by, leased_until, next_check_at";
+            AddParam(cmd, "@p0", owner);
+            AddParam(cmd, "@p1", until);
+            AddParam(cmd, "@p2", idText);
+            AddParam(cmd, "@p3", now);
+            var rows = await ReadSagasAsync(cmd, ct).ConfigureAwait(false);
+            if (rows.Count == 0)
+                return null;
+            var leasedRow = rows[0];
+            return string.Equals(leasedRow.LeasedBy, owner, StringComparison.Ordinal) ? leasedRow : null;
+        }
+
+        var ambient = PalOrmAmbientTransaction.TryGet(Session);
+        DbTransaction? ownTx = null;
+        if (ambient is null)
+        {
+            ownTx = await Session.BeginTransactionAsync(ct: ct).ConfigureAwait(false);
+            PalOrmAmbientTransaction.Set(Session, ownTx);
+        }
+
+        try
+        {
+            await using (var updateCmd = CreateRawCommand())
+            {
+                updateCmd.CommandText = "UPDATE saga_states SET leased_by = @p0, leased_until = @p1, version = version + 1 "
+                    + "WHERE saga_id = @p2 AND (leased_until IS NULL OR leased_until <= @p3 OR leased_by = @p0)";
+                AddParam(updateCmd, "@p0", owner);
+                AddParam(updateCmd, "@p1", until);
+                AddParam(updateCmd, "@p2", idText);
+                AddParam(updateCmd, "@p3", now);
+                var affected = await updateCmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+                if (affected == 0)
+                {
+                    if (ownTx is not null)
+                        await ownTx.CommitAsync(ct).ConfigureAwait(false);
+                    return null;
+                }
+            }
+
+            // 短事务内回读：UPDATE 行锁未释放前读到的就是本语句更新后的版本；提交后锁释放，
+            // 业务处理在事务外执行，不把业务包进长事务。
+            await using var readCmd = CreateRawCommand();
+            readCmd.CommandText = "SELECT saga_id, current_state, status, created_at, completed_at, error, error_at, version, saga_data, leased_by, leased_until, next_check_at FROM saga_states WHERE saga_id = @p0";
+            AddParam(readCmd, "@p0", idText);
+            var rows = await ReadSagasAsync(readCmd, ct).ConfigureAwait(false);
+            if (ownTx is not null)
+                await ownTx.CommitAsync(ct).ConfigureAwait(false);
+            if (rows.Count == 0)
+                return null;
+            var leased = rows[0];
+            return string.Equals(leased.LeasedBy, owner, StringComparison.Ordinal) ? leased : null;
+        }
+        finally
+        {
+            if (ownTx is not null)
+            {
+                try { await ownTx.DisposeAsync().ConfigureAwait(false); }
+                catch (Exception ex) when (ex is InvalidOperationException or DbException) { /* 事务已失效/已释放 */ }
+                Session.UseTransaction(null);
+                PalOrmAmbientTransaction.Set(Session, null);
+            }
+        }
     }
 
     /// <summary>ADR-041（T1-02）：释放本 owner 持有的租约（owner 守卫，换代 +1 并清租约列）。</summary>
@@ -255,6 +310,52 @@ public class PalOrmSagaStateStore<TProvider, TState> : ISagaStateStore<TState>, 
         AddParam(cmd, "@p0", sagaId.ToString(null, System.Globalization.CultureInfo.InvariantCulture));
         AddParam(cmd, "@p1", owner);
         return await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false) > 0;
+    }
+
+    /// <summary>D3：按租约代号释放——同 owner 重入换代后旧任务不得释放新租约。</summary>
+    public async ValueTask<bool> ReleaseLeaseAsync(
+        string owner,
+        PalUlid sagaId,
+        int expectedVersion,
+        CancellationToken ct = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(owner);
+        await using var cmd = CreateRawCommand();
+        cmd.CommandText = "UPDATE saga_states SET leased_by = NULL, leased_until = NULL, version = version + 1 "
+            + "WHERE saga_id = @p0 AND leased_by = @p1 AND version = @p2";
+        AddParam(cmd, "@p0", sagaId.ToString(null, System.Globalization.CultureInfo.InvariantCulture));
+        AddParam(cmd, "@p1", owner);
+        AddParam(cmd, "@p2", expectedVersion);
+        return await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false) > 0;
+    }
+
+    /// <summary>D3：以版本与 owner 双守卫保存状态并释放租约（单条 UPDATE）。</summary>
+    public async ValueTask<int> SaveChangesAndReleaseLeaseAsync(
+        TState state,
+        string owner,
+        CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(state);
+        ArgumentException.ThrowIfNullOrWhiteSpace(owner);
+        if (_jsonTypeInfo is null)
+            throw new InvalidOperationException(
+                $"PalOrmSagaStateStore<TProvider,TState> requires JsonTypeInfo<TState> to persist saga_data. "
+                + "Register with AddPalSagaStore<TState>(jsonTypeInfo) or pass it to the constructor (ITM-228).");
+        var truncatedError = FailureReason.Truncate(state.Error, 2040);
+        var jsonData = JsonSerializer.Serialize(state, _jsonTypeInfo);
+        var expectedVersion = state.Version;
+        var idText = state.SagaId.ToString(null, System.Globalization.CultureInfo.InvariantCulture);
+        var affected = await Session.ExecuteAsync(
+            RequiresJsonbCast
+                ? (FormattableString)$"UPDATE saga_states SET current_state = {state.CurrentState}, status = {(int)state.Status}, completed_at = {state.CompletedAt}, version = version + 2, error = {truncatedError}, error_at = {state.ErrorAt}, saga_data = CAST({jsonData} AS jsonb), next_check_at = {state.NextCheckAt}, leased_by = NULL, leased_until = NULL WHERE saga_id = {idText} AND version = {expectedVersion} AND leased_by = {owner}"
+                : (FormattableString)$"UPDATE saga_states SET current_state = {state.CurrentState}, status = {(int)state.Status}, completed_at = {state.CompletedAt}, version = version + 2, error = {truncatedError}, error_at = {state.ErrorAt}, saga_data = {jsonData}, next_check_at = {state.NextCheckAt}, leased_by = NULL, leased_until = NULL WHERE saga_id = {idText} AND version = {expectedVersion} AND leased_by = {owner}",
+            ct).ConfigureAwait(false);
+        if (affected > 0)
+        {
+            state.Version++;
+            state.Error = truncatedError;
+        }
+        return affected;
     }
 
     /// <inheritdoc />

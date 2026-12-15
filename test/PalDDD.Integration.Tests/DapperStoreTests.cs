@@ -207,6 +207,26 @@ public sealed class DapperStoreTests
                 generation      INTEGER NOT NULL DEFAULT 0,
                 PRIMARY KEY (projection_name, source_name)
             );
+
+            CREATE TABLE projection_checkpoint_cursors (
+                projection_name TEXT NOT NULL,
+                source_name     TEXT NOT NULL,
+                generation      INTEGER NOT NULL DEFAULT 0,
+                next_position   INTEGER,
+                min_incomplete  INTEGER,
+                incomplete_count INTEGER NOT NULL DEFAULT 0,
+                fallback        INTEGER NOT NULL DEFAULT 0,
+                PRIMARY KEY (projection_name, source_name)
+            );
+
+            CREATE TABLE projection_checkpoint_incomplete_ranges (
+                projection_name TEXT NOT NULL,
+                source_name     TEXT NOT NULL,
+                generation      INTEGER NOT NULL DEFAULT 0,
+                start_position  INTEGER NOT NULL,
+                end_position    INTEGER NOT NULL,
+                PRIMARY KEY (projection_name, source_name, generation, start_position)
+            );
             """;
         await cmd.ExecuteNonQueryAsync();
     }

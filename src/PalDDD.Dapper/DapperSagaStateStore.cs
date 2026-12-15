@@ -36,7 +36,7 @@ using PalDDD.Transactions;
 using static PalDDD.Dapper.DapperSqlErrorClassifier;
 namespace PalDDD.Dapper;
 
-public sealed class DapperSagaStateStore<TState> : ISagaStateStore<TState>, ISagaLeaseBatchStore<TState>, ISagaScanCursorStore<TState>, IDueTimeSagaStore<TState>, ISagaBatchStateStore<TState>, ISagaSingleLeaseStore<TState>
+public sealed class DapperSagaStateStore<TState> : ISagaStateStore<TState>, ISagaLeaseBatchStore<TState>, ISagaScanCursorStore<TState>, IDueTimeSagaStore<TState>, ISagaBatchStateStore<TState>, ISagaSingleLeaseStore<TState>, ISagaSaveAndReleaseLeaseStore<TState>
     where TState : SagaState, new()
 {
     private readonly DbConnection _connection;
@@ -193,8 +193,9 @@ public sealed class DapperSagaStateStore<TState> : ISagaStateStore<TState>, ISag
     }
 
     /// <summary>
-    /// ADR-041（T1-02）：单 Saga 定向租约。行不存在或他人持有返回 null；UPDATE 换代 +1
-    /// 后回读（两步；lease 成功后本 owner 持有，回读即租约后状态）。
+    /// ADR-041（T1-02）：单 Saga 定向租约。行不存在或他人持有返回 null；D3（2026-12-15 评审）
+    /// PG/SQLite 用单条 UPDATE ... RETURNING * 合并授予与取回，MySQL 无 RETURNING 时在短事务
+    /// 内完成更新与回读（行锁覆盖两步窗口，业务处理不在事务内）。
     /// </summary>
     public async ValueTask<TState?> TryLeaseAsync(
         PalUlid sagaId,
@@ -205,24 +206,65 @@ public sealed class DapperSagaStateStore<TState> : ISagaStateStore<TState>, ISag
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(owner);
         var conn = await EnsureOpenAsync(ct).ConfigureAwait(false);
-        var affected = await conn.ExecuteAsync(
-            SqlTemplates.SagaLeaseById,
-            new
+        var parameters = new
+        {
+            owner,
+            until = ToTimeParam(now.Add(leaseDuration)),
+            now = ToTimeParam(now),
+            id = DapperAotInitializer.ToSqliteParameter(sagaId),
+        };
+
+        if (_dbType is DapperDbType.PostgreSql or DapperDbType.Sqlite)
+        {
+            var rows = await conn.QueryAsync<SagaStateRow>(
+                _dbType == DapperDbType.PostgreSql
+                    ? SqlTemplates.SagaLeaseByIdPGReturning
+                    : SqlTemplates.SagaLeaseByIdSqliteReturning,
+                parameters,
+                Tx).ConfigureAwait(false);
+            var row = rows.FirstOrDefault();
+            if (row is null)
+                return null;
+            var leased = Materialize(row);
+            // 返回行即本语句更新行；owner 校验防御驱动/代理行为差异。
+            return string.Equals(leased.LeasedBy, owner, StringComparison.Ordinal) ? leased : null;
+        }
+
+        DbTransaction? ownTx = null;
+        var tx = Tx;
+        if (tx is null)
+        {
+            ownTx = await conn.BeginTransactionAsync(ct).ConfigureAwait(false);
+            tx = ownTx;
+        }
+
+        try
+        {
+            var affected = await conn.ExecuteAsync(SqlTemplates.SagaLeaseById, parameters, tx).ConfigureAwait(false);
+            if (affected == 0)
             {
-                owner,
-                until = ToTimeParam(now.Add(leaseDuration)),
-                now = ToTimeParam(now),
-                id = DapperAotInitializer.ToSqliteParameter(sagaId),
-            },
-            Tx).ConfigureAwait(false);
-        if (affected == 0)
-            return null;
-        // 跨组件条件（2026-12-15 评审）：UPDATE 与回读之间租约可能到期被他人接管——必须
-        // 核对回读结果仍归本 owner 持有，否则原持有者会拿继任者的版本执行业务。
-        var leased = await GetByIdAsync(sagaId, ct).ConfigureAwait(false);
-        return leased is not null && string.Equals(leased.LeasedBy, owner, StringComparison.Ordinal)
-            ? leased
-            : null;
+                if (ownTx is not null)
+                    await ownTx.CommitAsync(ct).ConfigureAwait(false);
+                return null;
+            }
+            // 短事务内回读：UPDATE 行锁未释放前读到的就是本语句更新后的版本，避免
+            // 「UPDATE → 停顿 → 他人接管 → 回读继任者状态」窗口；提交后锁释放，业务在事务外执行。
+            var row = await conn.QueryFirstOrDefaultAsync<SagaStateRow>(
+                SqlTemplates.SagaById,
+                new { id = DapperAotInitializer.ToSqliteParameter(sagaId) },
+                tx).ConfigureAwait(false);
+            if (ownTx is not null)
+                await ownTx.CommitAsync(ct).ConfigureAwait(false);
+            if (row is null)
+                return null;
+            var leased = Materialize(row);
+            return string.Equals(leased.LeasedBy, owner, StringComparison.Ordinal) ? leased : null;
+        }
+        finally
+        {
+            if (ownTx is not null)
+                await ownTx.DisposeAsync().ConfigureAwait(false);
+        }
     }
 
     /// <summary>ADR-041（T1-02）：释放本 owner 持有的租约（owner 守卫，换代 +1 并清租约列）。</summary>
@@ -235,6 +277,59 @@ public sealed class DapperSagaStateStore<TState> : ISagaStateStore<TState>, ISag
             new { owner, id = DapperAotInitializer.ToSqliteParameter(sagaId) },
             Tx).ConfigureAwait(false);
         return affected > 0;
+    }
+
+    /// <summary>D3：按租约代号释放——同 owner 重入换代后旧任务不得释放新租约。</summary>
+    public async ValueTask<bool> ReleaseLeaseAsync(
+        string owner,
+        PalUlid sagaId,
+        int expectedVersion,
+        CancellationToken ct = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(owner);
+        var conn = await EnsureOpenAsync(ct).ConfigureAwait(false);
+        var affected = await conn.ExecuteAsync(
+            SqlTemplates.SagaReleaseLeaseByIdVersioned,
+            new { owner, id = DapperAotInitializer.ToSqliteParameter(sagaId), v = expectedVersion },
+            Tx).ConfigureAwait(false);
+        return affected > 0;
+    }
+
+    /// <summary>D3：以版本与 owner 双守卫保存状态并释放租约（单条 UPDATE）。</summary>
+    public async ValueTask<int> SaveChangesAndReleaseLeaseAsync(
+        TState state,
+        string owner,
+        CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(state);
+        ArgumentException.ThrowIfNullOrWhiteSpace(owner);
+        var truncatedError = FailureReason.Truncate(state.Error, 2040);
+        var sagaData = SerializeState(state);
+        var conn = await EnsureOpenAsync(ct).ConfigureAwait(false);
+        var rows = await conn.ExecuteAsync(
+            _dbType == DapperDbType.PostgreSql
+                ? SqlTemplates.SagaUpdateAndReleaseLeasePG
+                : SqlTemplates.SagaUpdateAndReleaseLease,
+            new
+            {
+                cs = state.CurrentState,
+                st = (int)state.Status,
+                ca = state.CompletedAt.HasValue ? ToTimeParam(state.CompletedAt.Value) : null,
+                err = truncatedError,
+                ea = state.ErrorAt.HasValue ? ToTimeParam(state.ErrorAt.Value) : null,
+                data = sagaData,
+                nextCheckAt = state.NextCheckAt.HasValue ? ToTimeParam(state.NextCheckAt.Value) : null,
+                id = DapperAotInitializer.ToSqliteParameter(state.SagaId),
+                v = state.Version,
+                owner
+            },
+            Tx).ConfigureAwait(false);
+        if (rows > 0)
+        {
+            state.Version++;
+            state.Error = truncatedError;
+        }
+        return rows;
     }
 
     /// <summary>UPSERT 持久化 — 存在则更新，不存在则插入</summary>

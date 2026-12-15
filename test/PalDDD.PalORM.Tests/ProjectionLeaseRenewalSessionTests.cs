@@ -22,6 +22,12 @@ public sealed class ProjectionLeaseRenewalSessionTests
     private const string EpochDdl =
         "CREATE TABLE projection_checkpoint_epochs (projection_name TEXT NOT NULL, source_name TEXT NOT NULL, generation INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (projection_name, source_name))";
 
+    private const string CursorDdl =
+        "CREATE TABLE projection_checkpoint_cursors (projection_name TEXT NOT NULL, source_name TEXT NOT NULL, generation INTEGER NOT NULL DEFAULT 0, next_position INTEGER, min_incomplete INTEGER, incomplete_count INTEGER NOT NULL DEFAULT 0, fallback INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (projection_name, source_name))";
+
+    private const string IncompleteDdl =
+        "CREATE TABLE projection_checkpoint_incomplete_ranges (projection_name TEXT NOT NULL, source_name TEXT NOT NULL, generation INTEGER NOT NULL DEFAULT 0, start_position INTEGER NOT NULL, end_position INTEGER NOT NULL, PRIMARY KEY (projection_name, source_name, generation, start_position))";
+
     /// <summary>注入会话工厂：续租必须经 RentAsync 的独立会话执行。</summary>
     [Test]
     public async Task RenewLease_WithFactory_UsesIndependentSession()
@@ -29,7 +35,7 @@ public sealed class ProjectionLeaseRenewalSessionTests
         var options = DbOptions.Development("Data Source=file:pal108a?mode=memory&cache=shared");
         await using var session = await DataSession<SqliteProvider>.CreateAsync(options, CancellationToken.None);
         await EnsureOpenAsync(session);
-        await MultiDialectFixture.ApplySchemaAsync(session, [Ddl, EpochDdl], CancellationToken.None);
+        await MultiDialectFixture.ApplySchemaAsync(session, [Ddl, EpochDdl, CursorDdl, IncompleteDdl], CancellationToken.None);
 
         var factory = new CountingFactory(options);
         var store = new SqliteProjectionCheckpointStore(session, factory);
@@ -53,7 +59,7 @@ public sealed class ProjectionLeaseRenewalSessionTests
         var options = DbOptions.Development("Data Source=file:pal108b?mode=memory&cache=shared");
         await using var session = await DataSession<SqliteProvider>.CreateAsync(options, CancellationToken.None);
         await EnsureOpenAsync(session);
-        await MultiDialectFixture.ApplySchemaAsync(session, [Ddl, EpochDdl], CancellationToken.None);
+        await MultiDialectFixture.ApplySchemaAsync(session, [Ddl, EpochDdl, CursorDdl, IncompleteDdl], CancellationToken.None);
 
         var factory = new CountingFactory(options);
         var store = new SqliteProjectionCheckpointStore(session);

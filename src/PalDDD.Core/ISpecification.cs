@@ -190,6 +190,13 @@ internal static class SpecificationExpressionBuilder<T>
         if (root is not AndSpecification<T> and not OrSpecification<T> and not NotSpecification<T>)
             return Leaf(root, rootParameter);
 
+        if (root is AndSpecification<T> simpleAnd && IsLeaf(simpleAnd.Left) && IsLeaf(simpleAnd.Right))
+            return Expression.AndAlso(Leaf(simpleAnd.Left, rootParameter), Leaf(simpleAnd.Right, rootParameter));
+        if (root is OrSpecification<T> simpleOr && IsLeaf(simpleOr.Left) && IsLeaf(simpleOr.Right))
+            return Expression.OrElse(Leaf(simpleOr.Left, rootParameter), Leaf(simpleOr.Right, rootParameter));
+        if (root is NotSpecification<T> simpleNot && IsLeaf(simpleNot.Inner))
+            return Expression.Not(Leaf(simpleNot.Inner, rootParameter));
+
         var results = new Stack<Expression>();
         var pending = new Stack<(ISpecification<T> Spec, bool Expand)>();
         pending.Push((root, true));
@@ -254,6 +261,9 @@ internal static class SpecificationExpressionBuilder<T>
             ? expression.Body
             : new ParameterReplacer(oldParameter, rootParameter).Visit(expression.Body);
     }
+
+    private static bool IsLeaf(ISpecification<T> spec)
+        => spec is not AndSpecification<T> and not OrSpecification<T> and not NotSpecification<T>;
 }
 
 /// <summary>

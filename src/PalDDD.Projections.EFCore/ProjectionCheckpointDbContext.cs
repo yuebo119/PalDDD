@@ -21,6 +21,12 @@ public abstract class ProjectionCheckpointDbContext(DbContextOptions options) : 
     /// <summary>R10（2026-12-15 评审）：投影与源的持久代号表（Reset 递增；旧代租约请求不得确认新代工作）。</summary>
     public DbSet<ProjectionCheckpointEpoch> ProjectionCheckpointEpochs => Set<ProjectionCheckpointEpoch>();
 
+    /// <summary>D1/D2（2026-12-16 评审）：投影与源的持久化连续完成游标表。</summary>
+    public DbSet<ProjectionCheckpointCursor> ProjectionCheckpointCursors => Set<ProjectionCheckpointCursor>();
+
+    /// <summary>D1/D2（2026-12-16 评审）：未完成区间表（与游标分离，热路径只读游标）。</summary>
+    public DbSet<ProjectionCheckpointIncompleteRange> ProjectionCheckpointIncompleteRanges => Set<ProjectionCheckpointIncompleteRange>();
+
     // A5（S1 轮，2026-10-15）：固定形状单行查询编译化——EF Core 每次执行都把表达式树
     // 重新翻译成 SQL（无自动计划缓存；EF.CompileAsyncQuery 的官方存在理由即消除重复
     // 编译开销）。两个查询是投影路径每消息的固定形状热点（读路径 AsNoTracking、
@@ -134,7 +140,10 @@ public abstract class ProjectionCheckpointDbContext(DbContextOptions options) : 
             var created = await TryCreateCheckpointAsync(
                 projectionName, sourceName, position, startedAt, processingTimeout, generation, ct).ConfigureAwait(false);
             if (created is not null)
+            {
+                await UpdateCursorAfterStartAsync(projectionName, sourceName, position, generation, ct).ConfigureAwait(false);
                 return created;
+            }
         }
 
         // A5（S1 轮）：跟踪查询走按模型缓存的编译委托（僵尸回收分支的 MarkProcessing
@@ -148,7 +157,12 @@ public abstract class ProjectionCheckpointDbContext(DbContextOptions options) : 
                             && x.Position == position)))(this, projectionName, sourceName, position, ct).ConfigureAwait(false);
 
         if (checkpoint is null)
-            return await TryCreateCheckpointAsync(projectionName, sourceName, position, startedAt, processingTimeout, generation, ct).ConfigureAwait(false);
+        {
+            var created = await TryCreateCheckpointAsync(projectionName, sourceName, position, startedAt, processingTimeout, generation, ct).ConfigureAwait(false);
+            if (created is not null)
+                await UpdateCursorAfterStartAsync(projectionName, sourceName, position, generation, ct).ConfigureAwait(false);
+            return created;
+        }
 
         // 已完成的位置永远不会重新处理。
         if (checkpoint.Status == ProjectionCheckpointStatus.Completed)
@@ -175,6 +189,7 @@ public abstract class ProjectionCheckpointDbContext(DbContextOptions options) : 
             // 三十八轮 P3 修复：保存成功后立即 Detach——租约已落库，后续 Mark* 走
             // AttachIfDetached 重挂，ChangeTracker 不残留本条目（无界增长）
             Entry(checkpoint).State = EntityState.Detached;
+            await UpdateCursorAfterStartAsync(projectionName, sourceName, position, generation, ct).ConfigureAwait(false);
             return checkpoint;
         }
         catch (DbUpdateConcurrencyException)
@@ -226,6 +241,9 @@ public abstract class ProjectionCheckpointDbContext(DbContextOptions options) : 
             // 三十八轮 P3 修复：保存成功后 Detach（与 TryStartAsync 无界增长修复同轮）——
             // 状态已落库，ChangeTracker 不残留本条目
             Entry(checkpoint).State = EntityState.Detached;
+            await UpdateCursorAfterCompletedAsync(
+                checkpoint.ProjectionName, checkpoint.SourceName, checkpoint.Position,
+                checkpoint.Generation, ct).ConfigureAwait(false);
         }
         catch (DbUpdateConcurrencyException)
         {
@@ -282,6 +300,9 @@ public abstract class ProjectionCheckpointDbContext(DbContextOptions options) : 
             await SaveChangesAsync(ct).ConfigureAwait(false);
             // 三十八轮 P3 修复：保存成功后 Detach（与 MarkCompletedAsync 同型，无界增长）
             Entry(checkpoint).State = EntityState.Detached;
+            await UpdateCursorAfterFailedAsync(
+                checkpoint.ProjectionName, checkpoint.SourceName, checkpoint.Position,
+                checkpoint.Generation, ct).ConfigureAwait(false);
         }
         catch (DbUpdateConcurrencyException)
         {
@@ -331,6 +352,7 @@ public abstract class ProjectionCheckpointDbContext(DbContextOptions options) : 
             {
                 // 关系型 provider：单条 SQL DELETE，零内存加载、零变更跟踪。
                 await matching.ExecuteDeleteAsync(ct).ConfigureAwait(false);
+                await DeleteCursorRowsRelationalAsync(projectionName, sourceName, ct).ConfigureAwait(false);
                 await BumpGenerationRelationalAsync(projectionName, sourceName, ct).ConfigureAwait(false);
                 if (ownTx is not null)
                     await ownTx.CommitAsync(ct).ConfigureAwait(false);
@@ -405,7 +427,7 @@ public abstract class ProjectionCheckpointDbContext(DbContextOptions options) : 
                 "INSERT INTO \"ProjectionCheckpointEpochs\" (\"ProjectionName\", \"SourceName\", \"Generation\") VALUES ({0}, {1}, 1) "
                 + "ON CONFLICT (\"ProjectionName\", \"SourceName\") DO UPDATE SET \"Generation\" = \"Generation\" + 1",
         };
-        await Database.ExecuteSqlRawAsync(sql, [projectionName, sourceName], ct).ConfigureAwait(false);
+        await ExecuteCursorSqlAsync(sql, [projectionName, sourceName], ct).ConfigureAwait(false);
     }
 
     /// <summary>增量回放续读位置（R6/P0-3，ADR-028）——语义详见
@@ -421,6 +443,25 @@ public abstract class ProjectionCheckpointDbContext(DbContextOptions options) : 
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(projectionName);
         ArgumentException.ThrowIfNullOrWhiteSpace(sourceName);
+
+        // D2：优先只按主键读取持久游标（1 行，不随检查点历史增长）；游标缺失、非数值
+        // 回退标记或非关系型 provider 时保留旧聚合路径。
+        if (CursorPersistenceEnabled)
+        {
+            var cursor = await ProjectionCheckpointCursors
+                .AsNoTracking()
+                .Where(x => x.ProjectionName == projectionName && x.SourceName == sourceName)
+                .Select(x => new { x.MinIncomplete, x.NextPosition, x.Fallback })
+                .SingleOrDefaultAsync(ct)
+                .ConfigureAwait(false);
+            if (cursor is not null && !cursor.Fallback)
+            {
+                var fast = cursor.MinIncomplete ?? cursor.NextPosition;
+                return fast is { } fastValue
+                    ? fastValue.ToString(System.Globalization.CultureInfo.InvariantCulture)
+                    : null;
+            }
+        }
 
         // R11 F4：MySQL 的 CAST 对 "99abc" 截断为 99（不抛错），服务端聚合会把脏位置
         // 当数值并返回 max+1，续读跳过中间事件。MySQL 直接走下方客户端聚合（逐行解析，
@@ -520,7 +561,357 @@ public abstract class ProjectionCheckpointDbContext(DbContextOptions options) : 
             e.Property(x => x.ProjectionName).HasMaxLength(256);
             e.Property(x => x.SourceName).HasMaxLength(256);
         });
+
+        modelBuilder.Entity<ProjectionCheckpointCursor>(e =>
+        {
+            e.HasKey(x => new { x.ProjectionName, x.SourceName });
+            e.Property(x => x.ProjectionName).HasMaxLength(256);
+            e.Property(x => x.SourceName).HasMaxLength(256);
+            // 列类型统一为整数（与 Dapper/PalORM 手写 SQL 的 0/1 参数跨栈一致）
+            e.Property(x => x.Fallback).HasConversion<int>();
+        });
+
+        modelBuilder.Entity<ProjectionCheckpointIncompleteRange>(e =>
+        {
+            e.HasKey(x => new { x.ProjectionName, x.SourceName, x.Generation, x.StartPosition });
+            e.Property(x => x.ProjectionName).HasMaxLength(256);
+            e.Property(x => x.SourceName).HasMaxLength(256);
+        });
     }
+
+    // ─────────────────────────────────────────────────────────────
+    // D1/D2 持久化连续完成游标：按 (投影, 源) 主键读游标；未完成区间单独存表
+    // ─────────────────────────────────────────────────────────────
+
+    private enum CursorWriteKind
+    {
+        Start,
+        Completed,
+        Failed
+    }
+
+    private bool CursorPersistenceEnabled
+    {
+        get
+        {
+            if (!Database.IsRelational())
+                return false;
+            var provider = Database.ProviderName;
+            return provider is not null
+                && (provider.Contains("Sqlite", StringComparison.OrdinalIgnoreCase)
+                    || provider.Contains("Npgsql", StringComparison.OrdinalIgnoreCase)
+                    || provider.Contains("MySql", StringComparison.OrdinalIgnoreCase));
+        }
+    }
+
+    private bool IsMySqlProviderForCursor
+        => Database.ProviderName?.Contains("MySql", StringComparison.OrdinalIgnoreCase) == true;
+
+    private string EfIdent(string identifier)
+        => IsMySqlProviderForCursor ? $"`{identifier}`" : $"\"{identifier}\"";
+
+    private async Task<int> ExecuteCursorSqlAsync(string sql, object?[] args, CancellationToken ct)
+        => await Database.ExecuteSqlRawAsync(sql, args, ct).ConfigureAwait(false);
+
+    private async ValueTask UpdateCursorAfterStartAsync(
+        string projectionName, string sourceName, string position, long generation, CancellationToken ct)
+        => await UpdateCursorCoreAsync(
+            CursorWriteKind.Start, projectionName, sourceName, position, generation, ct).ConfigureAwait(false);
+
+    private async ValueTask UpdateCursorAfterCompletedAsync(
+        string projectionName, string sourceName, string position, long generation, CancellationToken ct)
+        => await UpdateCursorCoreAsync(
+            CursorWriteKind.Completed, projectionName, sourceName, position, generation, ct).ConfigureAwait(false);
+
+    private async ValueTask UpdateCursorAfterFailedAsync(
+        string projectionName, string sourceName, string position, long generation, CancellationToken ct)
+        => await UpdateCursorCoreAsync(
+            CursorWriteKind.Failed, projectionName, sourceName, position, generation, ct).ConfigureAwait(false);
+
+    private async ValueTask UpdateCursorCoreAsync(
+        CursorWriteKind kind,
+        string projectionName,
+        string sourceName,
+        string position,
+        long generation,
+        CancellationToken ct)
+    {
+        if (!CursorPersistenceEnabled)
+            return;
+
+        var ownTx = Database.CurrentTransaction is null
+            ? await Database.BeginTransactionAsync(ct).ConfigureAwait(false)
+            : null;
+        try
+        {
+            var (cursor, initialized) = await EnsureCursorAsync(
+                projectionName, sourceName, generation, ct).ConfigureAwait(false);
+            if (cursor is null)
+            {
+                if (ownTx is not null)
+                    await ownTx.CommitAsync(ct).ConfigureAwait(false);
+                return;
+            }
+            if (initialized)
+            {
+                if (ownTx is not null)
+                    await ownTx.CommitAsync(ct).ConfigureAwait(false);
+                return;
+            }
+            if (cursor.Fallback)
+            {
+                if (ownTx is not null)
+                    await ownTx.CommitAsync(ct).ConfigureAwait(false);
+                return;
+            }
+
+            if (!TryParsePosition(position, out var value))
+            {
+                await SetCursorFallbackAsync(projectionName, sourceName, generation, ct).ConfigureAwait(false);
+            }
+            else if (kind == CursorWriteKind.Completed)
+            {
+                await CompleteIncompleteAsync(
+                    projectionName, sourceName, generation, value, cursor, ct).ConfigureAwait(false);
+            }
+            else
+            {
+                await AddIncompleteAsync(
+                    projectionName, sourceName, generation, value, cursor, ct).ConfigureAwait(false);
+            }
+
+            if (ownTx is not null)
+                await ownTx.CommitAsync(ct).ConfigureAwait(false);
+        }
+        finally
+        {
+            if (ownTx is not null)
+                await ownTx.DisposeAsync().ConfigureAwait(false);
+        }
+    }
+
+    private async ValueTask<(ProjectionCheckpointCursor? Cursor, bool Initialized)> EnsureCursorAsync(
+        string projectionName, string sourceName, long generation, CancellationToken ct)
+    {
+        var cursor = await ProjectionCheckpointCursors
+            .AsNoTracking()
+            .SingleOrDefaultAsync(
+                x => x.ProjectionName == projectionName && x.SourceName == sourceName, ct)
+            .ConfigureAwait(false);
+        if (cursor is not null && cursor.Generation == generation)
+            return (cursor, false);
+
+        await DeleteCursorRowsRelationalAsync(projectionName, sourceName, ct).ConfigureAwait(false);
+
+        var rows = await ProjectionCheckpoints
+            .AsNoTracking()
+            .TagWith("PalDDD:CursorSync")
+            .Where(x => x.ProjectionName == projectionName && x.SourceName == sourceName)
+            .Select(x => new { x.Position, x.Status })
+            .ToListAsync(ct)
+            .ConfigureAwait(false);
+
+        var fallback = false;
+        long? minIncomplete = null;
+        long? maxCompleted = null;
+        var incomplete = new List<long>();
+        foreach (var row in rows)
+        {
+            if (!TryParsePosition(row.Position, out var position))
+            {
+                fallback = true;
+                break;
+            }
+            if (row.Status == ProjectionCheckpointStatus.Completed)
+            {
+                if (maxCompleted is null || position > maxCompleted)
+                    maxCompleted = position;
+            }
+            else
+            {
+                incomplete.Add(position);
+                if (minIncomplete is null || position < minIncomplete)
+                    minIncomplete = position;
+            }
+        }
+
+        long? nextPosition = maxCompleted is { } max ? max + 1 : null;
+        var created = new ProjectionCheckpointCursor
+        {
+            ProjectionName = projectionName,
+            SourceName = sourceName,
+            Generation = generation,
+            NextPosition = fallback ? null : nextPosition,
+            MinIncomplete = fallback ? null : minIncomplete,
+            IncompleteCount = fallback ? 0 : incomplete.Count,
+            Fallback = fallback
+        };
+        await InsertCursorRowAsync(created, ct).ConfigureAwait(false);
+        if (!fallback)
+        {
+            foreach (var position in incomplete)
+                await InsertIncompleteRangeAsync(projectionName, sourceName, generation, position, ct).ConfigureAwait(false);
+        }
+        return (created, true);
+    }
+
+    private async ValueTask DeleteCursorRowsRelationalAsync(
+        string projectionName, string sourceName, CancellationToken ct)
+    {
+        if (!CursorPersistenceEnabled)
+            return;
+        var incompleteTable = EfIdent("ProjectionCheckpointIncompleteRanges");
+        var cursorTable = EfIdent("ProjectionCheckpointCursors");
+#pragma warning disable S2077 // 表/列名为内部常量经 EfIdent 引号化，值侧参数化
+        await ExecuteCursorSqlAsync(
+            $"DELETE FROM {incompleteTable} WHERE {EfIdent("ProjectionName")} = {{0}} AND {EfIdent("SourceName")} = {{1}}",
+            [projectionName, sourceName], ct).ConfigureAwait(false);
+        await ExecuteCursorSqlAsync(
+            $"DELETE FROM {cursorTable} WHERE {EfIdent("ProjectionName")} = {{0}} AND {EfIdent("SourceName")} = {{1}}",
+            [projectionName, sourceName], ct).ConfigureAwait(false);
+#pragma warning restore S2077
+    }
+
+    private async ValueTask InsertCursorRowAsync(ProjectionCheckpointCursor cursor, CancellationToken ct)
+    {
+        var table = EfIdent("ProjectionCheckpointCursors");
+        var columns = $"({EfIdent("ProjectionName")}, {EfIdent("SourceName")}, {EfIdent("Generation")}, {EfIdent("NextPosition")}, {EfIdent("MinIncomplete")}, {EfIdent("IncompleteCount")}, {EfIdent("Fallback")})";
+        var args = new List<object>();
+        string Placeholder(object value)
+        {
+            args.Add(value);
+            return "{" + (args.Count - 1).ToString(System.Globalization.CultureInfo.InvariantCulture) + "}";
+        }
+        var projectionSql = Placeholder(cursor.ProjectionName);
+        var sourceSql = Placeholder(cursor.SourceName);
+        var generationSql = Placeholder(cursor.Generation);
+        var nextSql = cursor.NextPosition.HasValue
+            ? Placeholder(cursor.NextPosition.Value)
+            : "NULL";
+        var minSql = cursor.MinIncomplete.HasValue
+            ? Placeholder(cursor.MinIncomplete.Value)
+            : "NULL";
+        var countSql = Placeholder(cursor.IncompleteCount);
+        var fallbackSql = Placeholder(cursor.Fallback ? 1 : 0);
+        var sql = $"INSERT INTO {table} {columns} VALUES ({projectionSql}, {sourceSql}, {generationSql}, {nextSql}, {minSql}, {countSql}, {fallbackSql})";
+        await ExecuteCursorSqlAsync(sql, [.. args], ct).ConfigureAwait(false);
+    }
+
+    private async ValueTask InsertIncompleteRangeAsync(
+        string projectionName, string sourceName, long generation, long position, CancellationToken ct)
+    {
+        var table = EfIdent("ProjectionCheckpointIncompleteRanges");
+        var columns = $"({EfIdent("ProjectionName")}, {EfIdent("SourceName")}, {EfIdent("Generation")}, {EfIdent("StartPosition")}, {EfIdent("EndPosition")})";
+#pragma warning disable S2077 // 表/列名为内部常量经 EfIdent 引号化，值侧参数化
+        await ExecuteCursorSqlAsync(
+            $"INSERT INTO {table} {columns} VALUES ({{0}}, {{1}}, {{2}}, {{3}}, {{3}})",
+            [projectionName, sourceName, generation, position], ct).ConfigureAwait(false);
+#pragma warning restore S2077
+    }
+
+    private async ValueTask AddIncompleteAsync(
+        string projectionName,
+        string sourceName,
+        long generation,
+        long position,
+        ProjectionCheckpointCursor cursor,
+        CancellationToken ct)
+    {
+        var exists = await ProjectionCheckpointIncompleteRanges
+            .AsNoTracking()
+            .AnyAsync(x => x.ProjectionName == projectionName
+                && x.SourceName == sourceName
+                && x.Generation == generation
+                && x.StartPosition == position, ct)
+            .ConfigureAwait(false);
+        if (exists)
+            return;
+        await InsertIncompleteRangeAsync(projectionName, sourceName, generation, position, ct).ConfigureAwait(false);
+        var count = cursor.IncompleteCount + 1;
+        var min = cursor.MinIncomplete is { } current && current <= position ? current : position;
+        await UpdateCursorCountMinAsync(projectionName, sourceName, generation, count, min, ct).ConfigureAwait(false);
+    }
+
+    private async ValueTask CompleteIncompleteAsync(
+        string projectionName,
+        string sourceName,
+        long generation,
+        long position,
+        ProjectionCheckpointCursor cursor,
+        CancellationToken ct)
+    {
+        var table = EfIdent("ProjectionCheckpointIncompleteRanges");
+        int deleted;
+#pragma warning disable S2077 // 表/列名为内部常量经 EfIdent 引号化，值侧参数化
+        deleted = await ExecuteCursorSqlAsync(
+            $"DELETE FROM {table} WHERE {EfIdent("ProjectionName")} = {{0}} AND {EfIdent("SourceName")} = {{1}} AND {EfIdent("Generation")} = {{2}} AND {EfIdent("StartPosition")} = {{3}}",
+            [projectionName, sourceName, generation, position], ct).ConfigureAwait(false);
+#pragma warning restore S2077
+
+        var count = cursor.IncompleteCount;
+        var min = cursor.MinIncomplete;
+        if (deleted > 0)
+        {
+            count = Math.Max(0, count - 1);
+            if (min == position)
+            {
+                min = count == 0
+                    ? null
+                    : await ProjectionCheckpointIncompleteRanges
+                        .AsNoTracking()
+                        .Where(x => x.ProjectionName == projectionName
+                            && x.SourceName == sourceName
+                            && x.Generation == generation)
+                        .MinAsync(x => (long?)x.StartPosition, ct)
+                        .ConfigureAwait(false);
+            }
+        }
+        var next = position + 1;
+        var nextPosition = cursor.NextPosition is { } current && current >= next ? current : next;
+        var cursorTable = EfIdent("ProjectionCheckpointCursors");
+        if (min.HasValue)
+        {
+#pragma warning disable S2077 // 表/列名为内部常量经 EfIdent 引号化，值侧参数化
+            var sql = $"UPDATE {cursorTable} SET {EfIdent("NextPosition")} = {{3}}, {EfIdent("MinIncomplete")} = {{4}}, {EfIdent("IncompleteCount")} = {{5}} WHERE {EfIdent("ProjectionName")} = {{0}} AND {EfIdent("SourceName")} = {{1}} AND {EfIdent("Generation")} = {{2}}";
+#pragma warning restore S2077
+            await ExecuteCursorSqlAsync(
+                sql, [projectionName, sourceName, generation, nextPosition, min.Value, count], ct).ConfigureAwait(false);
+        }
+        else
+        {
+#pragma warning disable S2077 // 表/列名为内部常量经 EfIdent 引号化，值侧参数化
+            var sql = $"UPDATE {cursorTable} SET {EfIdent("NextPosition")} = {{3}}, {EfIdent("MinIncomplete")} = NULL, {EfIdent("IncompleteCount")} = {{4}} WHERE {EfIdent("ProjectionName")} = {{0}} AND {EfIdent("SourceName")} = {{1}} AND {EfIdent("Generation")} = {{2}}";
+#pragma warning restore S2077
+            await ExecuteCursorSqlAsync(
+                sql, [projectionName, sourceName, generation, nextPosition, count], ct).ConfigureAwait(false);
+        }
+    }
+
+    private async ValueTask UpdateCursorCountMinAsync(
+        string projectionName, string sourceName, long generation, long count, long min, CancellationToken ct)
+    {
+        var table = EfIdent("ProjectionCheckpointCursors");
+#pragma warning disable S2077 // 表/列名为内部常量经 EfIdent 引号化，值侧参数化
+        await ExecuteCursorSqlAsync(
+            $"UPDATE {table} SET {EfIdent("IncompleteCount")} = {{3}}, {EfIdent("MinIncomplete")} = {{4}} WHERE {EfIdent("ProjectionName")} = {{0}} AND {EfIdent("SourceName")} = {{1}} AND {EfIdent("Generation")} = {{2}}",
+            [projectionName, sourceName, generation, count, min], ct).ConfigureAwait(false);
+#pragma warning restore S2077
+    }
+
+    private async ValueTask SetCursorFallbackAsync(
+        string projectionName, string sourceName, long generation, CancellationToken ct)
+    {
+        var table = EfIdent("ProjectionCheckpointCursors");
+#pragma warning disable S2077 // 表/列名为内部常量经 EfIdent 引号化，值侧参数化
+        await ExecuteCursorSqlAsync(
+            $"UPDATE {table} SET {EfIdent("Fallback")} = {{3}} WHERE {EfIdent("ProjectionName")} = {{0}} AND {EfIdent("SourceName")} = {{1}} AND {EfIdent("Generation")} = {{2}}",
+            [projectionName, sourceName, generation, 1], ct).ConfigureAwait(false);
+#pragma warning restore S2077
+    }
+
+    private static bool TryParsePosition(string position, out long value)
+        => long.TryParse(position, System.Globalization.NumberStyles.Integer,
+            System.Globalization.CultureInfo.InvariantCulture, out value);
 
     /// <summary>R10：读取 (投影, 源) 当前代号；无行时 0。</summary>
     private async ValueTask<long> ReadGenerationAsync(

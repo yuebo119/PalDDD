@@ -46,7 +46,7 @@ public sealed class KafkaPublishAllocationTests
     }
 
     [Test]
-    public async Task PublishAsync_PublishesMessage_WithKeyValueAndNullHeaders()
+    public async Task PublishAsync_PublishesMessage_WithKeyValueAndEvolutionHeaders()
     {
         var (broker, producer, descriptor) = CreateBroker();
         var message = new KafkaPublishProbeMessage("hello-kafka");
@@ -60,8 +60,11 @@ public sealed class KafkaPublishAllocationTests
         // AssertionStrengthGateTests 棘轮口径）
         await Assert.That(producer.Captured!.Key).IsEqualTo(messageId.ToString());
         await Assert.That(Encoding.UTF8.GetString(producer.Captured!.Value)).Contains("hello-kafka");
-        // 空追踪上下文 → 无头（B-5 按需构造契约，非空字典）
-        await Assert.That(producer.Captured!.Headers).IsNull();
+        // 2026-12-16 跨组件条件：对象发布恒写版本头与格式头（空追踪上下文不再是 null 头）。
+        var headerMap = producer.Captured!.Headers!
+            .ToDictionary(h => h.Key, h => Encoding.UTF8.GetString(h.GetValueBytes()));
+        await Assert.That(headerMap[MessageConsumeContext.HeaderNames.SchemaVersion]).IsEqualTo("1");
+        await Assert.That(headerMap[MessageConsumeContext.HeaderNames.ContentType]).IsEqualTo(descriptor.ContentType);
     }
 
     [Test]
@@ -97,7 +100,10 @@ public sealed class KafkaPublishAllocationTests
         // 故在此写明构成与来源。
         // 旧码（:149 value.ToArray 第二次全载荷拷贝）≈ 2.48KB/迭代，在本预算下仍红——
         // 锁定的回归敏感点即发布路径冗余全载荷拷贝的重引入。
-        await Assert.That(alloc).IsLessThanOrEqualTo(1800L * iterations);
+        // 2026-12-16 重标定：跨组件消息演进条件要求对象发布统一携带 x-schema-version 与
+        // x-content-type 头，每条消息新增 Headers 对象 + 2 个 Header 项 + UTF-8 字节值约
+        // 235B/迭代（实测 ~2035B/迭代）；预算 1800→2250，仍低于旧码双拷贝的 ~2.48KB/迭代。
+        await Assert.That(alloc).IsLessThanOrEqualTo(2250L * iterations);
     }
 
     // Confluent IProducer<string, byte[]> 假件——仅发布路径单测需要的 ProduceAsync

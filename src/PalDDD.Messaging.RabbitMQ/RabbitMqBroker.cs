@@ -1,6 +1,7 @@
 using PalDDD.Core.Diagnostics;
 using PalDDD.Core.Logging;
 using PalDDD.Serialization;
+using PalDDD.Serialization.Evolution;
 using Microsoft.Extensions.Logging;
 using RabbitMQ.Client;
 using RabbitMQ.Client.Events;
@@ -63,6 +64,7 @@ public sealed class RabbitMqBroker : MessageBrokerBase, IAsyncDisposable, IMessa
     private readonly IChannel _channel;
     private readonly IConnection _connection;
     private readonly IPalLogger<RabbitMqBroker> _logger;
+    private readonly MessageEvolutionPipeline? _evolution;
     // P2 修复（八轮评审）：exchange 声明任务缓存——声明幂等但避免每发布一次 AMQP 往返；
     // 任务化后并发发布者 await 同一声明，消除"声明飞行中直接 publish → 404 关 channel"竞态。
     private readonly System.Collections.Concurrent.ConcurrentDictionary<string, Task> _exchangeDeclarations = new();
@@ -99,7 +101,8 @@ public sealed class RabbitMqBroker : MessageBrokerBase, IAsyncDisposable, IMessa
         IMessageSerializer serializer,
         IMessageCatalog messageCatalog,
         ushort prefetchCount = 10,
-        bool publisherConfirmsAssumed = false)
+        bool publisherConfirmsAssumed = false,
+        MessageEvolutionPipeline? evolution = null)
         : base(serializer, messageCatalog)
     {
         ArgumentNullException.ThrowIfNull(connection);
@@ -109,6 +112,7 @@ public sealed class RabbitMqBroker : MessageBrokerBase, IAsyncDisposable, IMessa
         _channel = channel;
         _connection = connection;
         _logger = logger;
+        _evolution = evolution;
         _prefetchCount = prefetchCount;
         // T3-17：能力声明保守化——IChannel 不暴露 publisher confirms 启用状态
         //（PublisherConfirmationsEnabled 是 CreateChannelOptions 的字段，不是 IChannel 的
@@ -176,6 +180,7 @@ public sealed class RabbitMqBroker : MessageBrokerBase, IAsyncDisposable, IMessa
         IMessageSerializer serializer,
         IMessageCatalog messageCatalog,
         ushort prefetchCount = 10,
+        MessageEvolutionPipeline? evolution = null,
         CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(connection);
@@ -191,7 +196,9 @@ public sealed class RabbitMqBroker : MessageBrokerBase, IAsyncDisposable, IMessa
         var channel = await connection.CreateChannelAsync(options, ct).ConfigureAwait(false);
         try
         {
-            return new RabbitMqBroker(connection, channel, logger, serializer, messageCatalog, prefetchCount, publisherConfirmsAssumed: true);
+            return new RabbitMqBroker(
+                connection, channel, logger, serializer, messageCatalog, prefetchCount,
+                publisherConfirmsAssumed: true, evolution: evolution);
         }
         catch
         {
@@ -413,7 +420,7 @@ public sealed class RabbitMqBroker : MessageBrokerBase, IAsyncDisposable, IMessa
             ContentType = descriptor.ContentType,
             Type = descriptor.Name,
             Persistent = true,
-            Headers = CreateHeaders(context)
+            Headers = CreateHeaders(context, descriptor)
         };
 
     // EPSL 地毯审计 2026-10-11 B-5：同 KafkaBroker——默认发布路径（Empty 上下文）此前
@@ -421,15 +428,31 @@ public sealed class RabbitMqBroker : MessageBrokerBase, IAsyncDisposable, IMessa
     // BasicProperties.Headers 为 null 时客户端不写头字段（wire 语义等价）——按需构造。
     // 消费侧对位：FromHeaders(null 头, correlation 兜底) 走空头快路径。
     internal static Dictionary<string, object?>? CreateHeaders(MessagePublishContext context)
+        => CreateHeaders(context, null);
+
+    /// <summary>
+    /// 发布侧头构造：追踪头 + 消息架构版本头/格式头（2026-12-15 评审，对象与 raw 发布共用）。
+    /// </summary>
+    internal static Dictionary<string, object?>? CreateHeaders(MessagePublishContext context, MessageDescriptor? descriptor)
     {
         // P2 修复（八轮评审）：键名与消费端 MessageConsumeContext.FromHeaders 共用常量，锁读写两侧一致
         Dictionary<string, object?>? headers = null;
         AddHeader(ref headers, MessageConsumeContext.HeaderNames.TraceParent, context.TraceParent);
         AddHeader(ref headers, MessageConsumeContext.HeaderNames.TraceState, context.TraceState);
         AddHeader(ref headers, MessageConsumeContext.HeaderNames.CausationId, context.CausationId?.ToString(null, System.Globalization.CultureInfo.InvariantCulture));
+        AddEvolutionHeaders(ref headers, descriptor);
         // ADR-039 / 审计 A3：调用方自定义头；框架头优先（已知键名冲突静默跳过）
         AddExtraHeaders(ref headers, context.ExtraHeaders);
         return headers;
+    }
+
+    private static void AddEvolutionHeaders(ref Dictionary<string, object?>? headers, MessageDescriptor? descriptor)
+    {
+        if (descriptor is null)
+            return;
+        AddHeader(ref headers, MessageConsumeContext.HeaderNames.SchemaVersion,
+            descriptor.SchemaVersion.ToString(System.Globalization.CultureInfo.InvariantCulture));
+        AddHeader(ref headers, MessageConsumeContext.HeaderNames.ContentType, descriptor.ContentType);
     }
 
     /// <summary>ADR-039：追加 <see cref="MessagePublishContext.ExtraHeaders"/>（null/空零分配）。</summary>
@@ -529,6 +552,94 @@ public sealed class RabbitMqBroker : MessageBrokerBase, IAsyncDisposable, IMessa
             ct);
 
     /// <summary>
+    private TMessage? DeserializeConsumedMessage<TMessage>(
+        ReadOnlySpan<byte> payload,
+        IDictionary<string, object?>? headers,
+        MessageDescriptor targetDescriptor)
+    {
+        var versionText = ReadRabbitHeader(headers, MessageConsumeContext.HeaderNames.SchemaVersion);
+        if (string.IsNullOrWhiteSpace(versionText))
+            return Serializer.Deserialize<TMessage>(payload, targetDescriptor);
+
+        if (!int.TryParse(
+                versionText,
+                System.Globalization.NumberStyles.None,
+                System.Globalization.CultureInfo.InvariantCulture,
+                out var sourceVersion)
+            || sourceVersion < 1)
+        {
+            throw new MessageEvolutionException(
+                $"Invalid {MessageConsumeContext.HeaderNames.SchemaVersion} header '{versionText}' "
+                + $"for message '{targetDescriptor.Name}'.");
+        }
+
+        var contentType = ReadRabbitHeader(headers, MessageConsumeContext.HeaderNames.ContentType);
+        if (sourceVersion == targetDescriptor.SchemaVersion)
+        {
+            ValidateContentType(contentType, targetDescriptor);
+            return Serializer.Deserialize<TMessage>(payload, targetDescriptor);
+        }
+
+        if (sourceVersion > targetDescriptor.SchemaVersion)
+        {
+            throw new MessageEvolutionException(
+                $"Message '{targetDescriptor.Name}' version {sourceVersion} is newer than "
+                + $"subscribed version {targetDescriptor.SchemaVersion}; downgrade is not supported.");
+        }
+
+        var sourceDescriptor = MessageCatalog.Find(targetDescriptor.Name, sourceVersion)
+            ?? throw new MessageEvolutionException(
+                $"Source descriptor not found for message '{targetDescriptor.Name}' version {sourceVersion}.");
+        ValidateContentType(contentType, sourceDescriptor);
+
+        if (_evolution is null)
+        {
+            throw new MessageEvolutionException(
+                $"Message '{targetDescriptor.Name}' version {sourceVersion} requires a "
+                + $"MessageEvolutionPipeline to upgrade to version {targetDescriptor.SchemaVersion}.");
+        }
+
+        var evolved = _evolution.Upgrade(payload, sourceDescriptor, targetDescriptor, Serializer);
+        if (evolved is null)
+            return default;
+        if (evolved is TMessage typed)
+            return typed;
+        throw new MessageEvolutionException(
+            $"Message evolution produced '{evolved.GetType().FullName}' instead of '{typeof(TMessage).FullName}' "
+            + $"for message '{targetDescriptor.Name}' version {targetDescriptor.SchemaVersion}.");
+    }
+
+    private static string? ReadRabbitHeader(IDictionary<string, object?>? headers, string name)
+    {
+        if (headers is null || headers.Count == 0)
+            return null;
+        foreach (var (key, value) in headers)
+        {
+            if (!string.Equals(key, name, StringComparison.OrdinalIgnoreCase))
+                continue;
+            return value switch
+            {
+                byte[] bytes => bytes.Length == 0 ? null : Encoding.UTF8.GetString(bytes),
+                ReadOnlyMemory<byte> memory => memory.IsEmpty ? null : Encoding.UTF8.GetString(memory.Span),
+                string text => text,
+                _ => null
+            };
+        }
+        return null;
+    }
+
+    private static void ValidateContentType(string? actual, MessageDescriptor descriptor)
+    {
+        if (string.IsNullOrWhiteSpace(actual))
+            return;
+        if (!string.Equals(actual, descriptor.ContentType, StringComparison.OrdinalIgnoreCase))
+        {
+            throw new MessageEvolutionException(
+                $"Message content type mismatch: expected '{descriptor.ContentType}', got '{actual}' "
+                + $"for message '{descriptor.Name}' version {descriptor.SchemaVersion}.");
+        }
+    }
+
     /// 批量订阅的 prefetch：取配置值与批宽的较大者，上限 <see cref="ushort.MaxValue"/>。
     /// </summary>
     /// <remarks>
@@ -682,8 +793,8 @@ public sealed class RabbitMqBroker : MessageBrokerBase, IAsyncDisposable, IMessa
             var enqueueConfirmed = false;
             try
             {
-                // 2026-10-19 性能实施轮：泛型反序列化，免运行时 Type 查找与值类型装箱。
-                TMessage? message = Serializer.Deserialize<TMessage>(ea.Body.Span, descriptor);
+                // 2026-12-15 评审：读版本头选源描述符并显式执行消息演进链；无版本头保持旧语义。
+                TMessage? message = DeserializeConsumedMessage<TMessage>(ea.Body.Span, ea.BasicProperties.Headers, descriptor);
                 if (message is not null)
                 {
                     // P2 修复（八轮评审）：消费端还原追踪头——写侧 CreateHeaders 的镜像，

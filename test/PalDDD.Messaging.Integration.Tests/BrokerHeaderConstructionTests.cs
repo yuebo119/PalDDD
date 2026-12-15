@@ -1,4 +1,5 @@
 using System.Text;
+using PalDDD.Serialization;
 using PalUlid = ByteAether.Ulid.Ulid;
 
 namespace PalDDD.Messaging.Integration.Tests;
@@ -105,5 +106,37 @@ public sealed class BrokerHeaderConstructionTests
     {
         await Assert.That(PalDDD.Messaging.Kafka.KafkaBroker.CreateHeaders(MessagePublishContext.Empty)).IsNull();
         await Assert.That(PalDDD.Messaging.RabbitMQ.RabbitMqBroker.CreateHeaders(MessagePublishContext.Empty)).IsNull();
+    }
+
+    /// <summary>
+    /// 2026-12-15 评审：对象发布与 raw 发布共用版本头/格式头，业务头不能覆盖这两个保留键。
+    /// </summary>
+    [Test]
+    public async Task EvolutionHeaders_BothBrokers_EmitSchemaVersionAndContentType()
+    {
+        var descriptor = MessageDescriptor.Create(
+            TestJsonContext.Default.TestMessage, "evolution-header-message", schemaVersion: 7);
+        var context = new MessagePublishContext(null, null, null, null)
+        {
+            ExtraHeaders = new Dictionary<string, string?>(StringComparer.Ordinal)
+            {
+                [MessageConsumeContext.HeaderNames.SchemaVersion] = "99",
+                [MessageConsumeContext.HeaderNames.ContentType] = "text/plain"
+            }
+        };
+
+        await Assert.That(MessageConsumeContext.HeaderNames.IsKnown(MessageConsumeContext.HeaderNames.SchemaVersion)).IsTrue();
+        await Assert.That(MessageConsumeContext.HeaderNames.IsKnown(MessageConsumeContext.HeaderNames.ContentType)).IsTrue();
+
+        var kafka = PalDDD.Messaging.Kafka.KafkaBroker.CreateHeaders(context, descriptor);
+        await Assert.That(kafka).IsNotEmpty();
+        var kafkaMap = kafka!.ToDictionary(h => h.Key, h => Encoding.UTF8.GetString(h.GetValueBytes()));
+        await Assert.That(kafkaMap[MessageConsumeContext.HeaderNames.SchemaVersion]).IsEqualTo("7");
+        await Assert.That(kafkaMap[MessageConsumeContext.HeaderNames.ContentType]).IsEqualTo(descriptor.ContentType);
+
+        var rabbit = PalDDD.Messaging.RabbitMQ.RabbitMqBroker.CreateHeaders(context, descriptor);
+        await Assert.That(rabbit).IsNotEmpty();
+        await Assert.That(Encoding.UTF8.GetString((byte[])rabbit![MessageConsumeContext.HeaderNames.SchemaVersion]!)).IsEqualTo("7");
+        await Assert.That(Encoding.UTF8.GetString((byte[])rabbit[MessageConsumeContext.HeaderNames.ContentType]!)).IsEqualTo(descriptor.ContentType);
     }
 }

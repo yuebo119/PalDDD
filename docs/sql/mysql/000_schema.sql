@@ -125,3 +125,24 @@ CREATE TABLE projection_checkpoint_epochs (
     generation        BIGINT NOT NULL DEFAULT 0,
     PRIMARY KEY (projection_name, source_name)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+-- D1/D2（2026-12-16 评审）：持久化连续完成游标（按投影+源主键读取，无历史扫描）+ 未完成区间表
+CREATE TABLE projection_checkpoint_cursors (
+    projection_name   VARCHAR(255) NOT NULL,
+    source_name       VARCHAR(255) NOT NULL,
+    generation        BIGINT NOT NULL DEFAULT 0,
+    next_position     BIGINT NULL,
+    min_incomplete    BIGINT NULL,
+    incomplete_count  BIGINT NOT NULL DEFAULT 0,
+    fallback          INT NOT NULL DEFAULT 0,
+    PRIMARY KEY (projection_name, source_name)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE projection_checkpoint_incomplete_ranges (
+    projection_name   VARCHAR(255) NOT NULL,
+    source_name       VARCHAR(255) NOT NULL,
+    generation        BIGINT NOT NULL DEFAULT 0,
+    start_position    BIGINT NOT NULL,
+    end_position      BIGINT NOT NULL,
+    PRIMARY KEY (projection_name, source_name, generation, start_position)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;

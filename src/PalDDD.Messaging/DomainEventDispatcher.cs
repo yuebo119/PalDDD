@@ -36,10 +36,41 @@ public sealed class DomainEventDispatcherOptions
 /// 链式事件（handler 产生新事件）应由外层应用层负责——典型模式是 aggregate.Apply → 收集事件 → SaveChanges → 调用 DispatchAsync。
 /// 这样保证事务边界清晰，避免 dispatcher 内部无限递归。</para>
 /// </remarks>
+internal interface IDomainEventHandlerFactory
+{
+    /// <summary>显式注册的事件类型（精确匹配键，不随处理器实现的泛型参数漂移）。</summary>
+    Type EventType { get; }
+
+    /// <summary>在当前作用域解析命中的处理器并调用。</summary>
+    ValueTask HandleAsync(IServiceProvider services, Core.DomainEvent @event, CancellationToken ct);
+}
+
+/// <summary>
+/// 2026-12-15 评审 D4：启动期闭合工厂索引——按显式事件类型分组，工厂本身为单例元数据，
+/// 不持有处理器实例（Scoped 处理器只在当前作用域命中时解析）。
+/// </summary>
+internal sealed class DomainEventHandlerFactoryRegistry
+{
+    private readonly FrozenDictionary<Type, ImmutableArray<IDomainEventHandlerFactory>> _factories;
+
+    public DomainEventHandlerFactoryRegistry(IEnumerable<IDomainEventHandlerFactory> factories)
+    {
+        ArgumentNullException.ThrowIfNull(factories);
+        _factories = factories
+            .GroupBy(static f => f.EventType)
+            .ToFrozenDictionary(static g => g.Key, static g => g.ToImmutableArray());
+    }
+
+    public bool TryGetFactories(Type eventType, out ImmutableArray<IDomainEventHandlerFactory> factories)
+        => _factories.TryGetValue(eventType, out factories);
+}
+
 internal sealed class IterativeDomainEventDispatcher : IDomainEventDispatcher
 {
     private FrozenDictionary<Type, ImmutableArray<IEventHandler>>? _handlers;
-    private readonly IEnumerable<IEventHandler> _handlersSource;
+    private readonly IEnumerable<IEventHandler>? _handlersSource;
+    private readonly DomainEventHandlerFactoryRegistry? _factoryRegistry;
+    private readonly IServiceProvider? _scopeServices;
     private readonly Lock _handlersLock = new();
     private readonly DomainEventDispatcherOptions _options;
     private readonly IPalLogger<IterativeDomainEventDispatcher>? _logger;
@@ -61,6 +92,27 @@ internal sealed class IterativeDomainEventDispatcher : IDomainEventDispatcher
         _logger = logger;
     }
 
+    /// <summary>
+    /// 闭合工厂构造（DI 路径）——启动期按事件类型索引工厂，派发时只向当前作用域解析命中者，
+    /// 不枚举或构造无关处理器。
+    /// </summary>
+    public IterativeDomainEventDispatcher(
+        DomainEventHandlerFactoryRegistry factoryRegistry,
+        IServiceProvider scopeServices,
+        DomainEventDispatcherOptions? options = null,
+        IPalLogger<IterativeDomainEventDispatcher>? logger = null)
+    {
+        ArgumentNullException.ThrowIfNull(factoryRegistry);
+        ArgumentNullException.ThrowIfNull(scopeServices);
+
+        _factoryRegistry = factoryRegistry;
+        _scopeServices = scopeServices;
+        _options = options ?? new DomainEventDispatcherOptions();
+        if (_options.MaxIterations <= 0)
+            throw new ArgumentOutOfRangeException(nameof(options), "DomainEventDispatcherOptions.MaxIterations must be greater than zero.");
+        _logger = logger;
+    }
+
     /// <summary>处理器映射（首次派发时构建一次；scope 内后续派发复用）。</summary>
     private FrozenDictionary<Type, ImmutableArray<IEventHandler>> GetHandlers()
     {
@@ -74,7 +126,7 @@ internal sealed class IterativeDomainEventDispatcher : IDomainEventDispatcher
             if (handlers is not null)
                 return handlers;
 
-            handlers = _handlersSource
+            handlers = _handlersSource!
                 .GroupBy(h => h.EventType)
                 .ToFrozenDictionary(g => g.Key, g => g.ToImmutableArray());
             Volatile.Write(ref _handlers, handlers);
@@ -145,7 +197,19 @@ internal sealed class IterativeDomainEventDispatcher : IDomainEventDispatcher
 
         try
         {
-            if (GetHandlers().TryGetValue(@event.GetType(), out var handlers))
+            var eventType = @event.GetType();
+            if (_factoryRegistry is not null)
+            {
+                if (_factoryRegistry.TryGetFactories(eventType, out var factories))
+                {
+                    foreach (var factory in factories)
+                    {
+                        await factory.HandleAsync(_scopeServices!, @event, ct).ConfigureAwait(false);
+                        PalMetrics.EventHandlersHandled.Add(1);
+                    }
+                }
+            }
+            else if (GetHandlers().TryGetValue(eventType, out var handlers))
             {
                 foreach (var h in handlers)
                 {

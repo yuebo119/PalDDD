@@ -35,6 +35,8 @@ public static class MultiDialectSchema
         "CREATE UNIQUE INDEX idx_events_event_id ON events(event_id)",
         "CREATE TABLE projection_checkpoints (projection_name TEXT NOT NULL, source_name TEXT NOT NULL, position TEXT NOT NULL, status INTEGER NOT NULL, updated_at TEXT NOT NULL, lease_until TEXT NOT NULL, revision INTEGER NOT NULL DEFAULT 0, error TEXT, PRIMARY KEY (projection_name, source_name, position))",
         "CREATE TABLE projection_checkpoint_epochs (projection_name TEXT NOT NULL, source_name TEXT NOT NULL, generation INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (projection_name, source_name))",
+        "CREATE TABLE projection_checkpoint_cursors (projection_name TEXT NOT NULL, source_name TEXT NOT NULL, generation INTEGER NOT NULL DEFAULT 0, next_position INTEGER, min_incomplete INTEGER, incomplete_count INTEGER NOT NULL DEFAULT 0, fallback INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (projection_name, source_name))",
+        "CREATE TABLE projection_checkpoint_incomplete_ranges (projection_name TEXT NOT NULL, source_name TEXT NOT NULL, generation INTEGER NOT NULL DEFAULT 0, start_position INTEGER NOT NULL, end_position INTEGER NOT NULL, PRIMARY KEY (projection_name, source_name, generation, start_position))",
         "CREATE TABLE idempotency_records (operation_name TEXT NOT NULL, idempotency_key TEXT NOT NULL, status INTEGER NOT NULL, locked_until TEXT NOT NULL, expires_at TEXT NOT NULL, updated_at TEXT NOT NULL, response_payload BLOB, error TEXT, revision INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (operation_name, idempotency_key))",
     ];
 
@@ -53,6 +55,8 @@ public static class MultiDialectSchema
         """CREATE UNIQUE INDEX idx_events_event_id ON events(event_id)""",
         """CREATE TABLE projection_checkpoints (projection_name TEXT NOT NULL, source_name TEXT NOT NULL, position TEXT NOT NULL, status INTEGER NOT NULL, updated_at TIMESTAMPTZ NOT NULL, lease_until TIMESTAMPTZ NOT NULL, revision BIGINT NOT NULL DEFAULT 0, error TEXT, PRIMARY KEY (projection_name, source_name, position))""",
         """CREATE TABLE projection_checkpoint_epochs (projection_name TEXT NOT NULL, source_name TEXT NOT NULL, generation BIGINT NOT NULL DEFAULT 0, PRIMARY KEY (projection_name, source_name))""",
+        """CREATE TABLE projection_checkpoint_cursors (projection_name TEXT NOT NULL, source_name TEXT NOT NULL, generation BIGINT NOT NULL DEFAULT 0, next_position BIGINT, min_incomplete BIGINT, incomplete_count BIGINT NOT NULL DEFAULT 0, fallback INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (projection_name, source_name))""",
+        """CREATE TABLE projection_checkpoint_incomplete_ranges (projection_name TEXT NOT NULL, source_name TEXT NOT NULL, generation BIGINT NOT NULL DEFAULT 0, start_position BIGINT NOT NULL, end_position BIGINT NOT NULL, PRIMARY KEY (projection_name, source_name, generation, start_position))""",
         """CREATE TABLE idempotency_records (operation_name TEXT NOT NULL, idempotency_key TEXT NOT NULL, status INTEGER NOT NULL, locked_until TIMESTAMPTZ NOT NULL, expires_at TIMESTAMPTZ NOT NULL, updated_at TIMESTAMPTZ NOT NULL, response_payload BYTEA, error TEXT, revision BIGINT NOT NULL DEFAULT 0, PRIMARY KEY (operation_name, idempotency_key))""",
     ];
 
@@ -69,6 +73,8 @@ public static class MultiDialectSchema
         "CREATE UNIQUE INDEX idx_events_event_id ON events(event_id)",
         "CREATE TABLE projection_checkpoints (projection_name VARCHAR(128) NOT NULL, source_name VARCHAR(128) NOT NULL, position VARCHAR(255) NOT NULL, status INT NOT NULL, updated_at DATETIME(6) NOT NULL, lease_until DATETIME(6) NOT NULL, revision BIGINT NOT NULL DEFAULT 0, error TEXT NULL, PRIMARY KEY (projection_name, source_name, position))",
         "CREATE TABLE projection_checkpoint_epochs (projection_name VARCHAR(128) NOT NULL, source_name VARCHAR(128) NOT NULL, generation BIGINT NOT NULL DEFAULT 0, PRIMARY KEY (projection_name, source_name))",
+        "CREATE TABLE projection_checkpoint_cursors (projection_name VARCHAR(128) NOT NULL, source_name VARCHAR(128) NOT NULL, generation BIGINT NOT NULL DEFAULT 0, next_position BIGINT NULL, min_incomplete BIGINT NULL, incomplete_count BIGINT NOT NULL DEFAULT 0, fallback INT NOT NULL DEFAULT 0, PRIMARY KEY (projection_name, source_name))",
+        "CREATE TABLE projection_checkpoint_incomplete_ranges (projection_name VARCHAR(128) NOT NULL, source_name VARCHAR(128) NOT NULL, generation BIGINT NOT NULL DEFAULT 0, start_position BIGINT NOT NULL, end_position BIGINT NOT NULL, PRIMARY KEY (projection_name, source_name, generation, start_position))",
         "CREATE TABLE idempotency_records (operation_name VARCHAR(128) NOT NULL, idempotency_key VARCHAR(255) NOT NULL, status INT NOT NULL, locked_until DATETIME(6) NOT NULL, expires_at DATETIME(6) NOT NULL, updated_at DATETIME(6) NOT NULL, response_payload LONGBLOB NULL, error TEXT NULL, revision BIGINT NOT NULL DEFAULT 0, PRIMARY KEY (operation_name, idempotency_key))",
     ];
 

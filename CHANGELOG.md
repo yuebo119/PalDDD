@@ -54,6 +54,16 @@
 
 - **Dapper 栈 SQLite 连接默认启用外键**：升级后请注意——`DapperConfiguration.Create(DapperDbType.Sqlite, ...)` 与 `AddPalDapperTransactions(DapperDbType.Sqlite, ...)` 产出的连接现在默认 `foreign_keys=1`，与 `AddPalSqlite` 同口径。此前该入口不设外键，孤儿行与删除父行静默放行；依赖宽松写入的调用方需在连接串显式 `Foreign Keys=False`。
 
+- **投影检查点新增持久化完成游标与未完成区间表**：升级后请注意——Dapper/PalORM 栈的 `GetResumePositionAsync` 续读改为优先按「投影 + 源」主键读取 `projection_checkpoint_cursors`，不再随已完成历史行数扫描 `projection_checkpoints`；`TryStartAsync`/`MarkCompletedAsync`/`MarkFailedAsync` 增量维护游标与 `projection_checkpoint_incomplete_ranges`，`ResetAsync` 在同一事务清空两表并递增代号。**Dapper/PalORM 升级前必须执行 `docs/sql/migration-2026-12-16-projection-checkpoint-cursor.md` 的 DDL**（未建表时相关调用失败）；EF Core 模型新增 `ProjectionCheckpointCursor` / `ProjectionCheckpointIncompleteRange` 实体与对应 DbSet（已部署库需迁移）。非数值位置首次写入后自动标记回退，续读保持旧聚合语义；游标缺失的旧库继续走旧聚合路径。
+
+- **Saga 单笔租约按版本释放、保存与释放合并**：升级后请注意——`ISagaSingleLeaseStore` 新增带 `expectedVersion` 的 `ReleaseLeaseAsync` 重载，同 owner 重入换代后旧任务释放不再清掉新租约；新增可选能力 `ISagaSaveAndReleaseLeaseStore<TState>`，Dapper/PalORM 的 `ExecuteLeasedAsync` 成功路径用单条条件 UPDATE 合并保存业务状态与释放租约（按版本与 owner 双守卫），成功后数据库版本合计仍为 +2。旧持有者保存/释放冲突时不再跨过新持有者租约；未实现新能力的自定义存储回退原分步路径与 owner 守卫。
+
+- **Kafka/RabbitMQ 发布统一写入消息演进版本头与格式头**：升级后请注意——对象发布与 raw 发布现在都携带 `x-schema-version`（十进制 schema 版本）与 `x-content-type` 头；消费端先按版本头选择源描述符，旧版本消息会显式调用 `MessageEvolutionPipeline` 升级链（需在构造 Broker 时传入可选 `evolution` 参数，`RabbitMqBroker.CreateAsync` 同步新增该可选参数），无版本头的旧消息保持原反序列化语义。旧版本消息在未提供演进管线时抛 `MessageEvolutionException` 而不是静默按新版本反序列化；发布侧每条消息多出两个保留头的分配开销。公共 API 快照新增 `MessageConsumeContext.HeaderNames.SchemaVersion/ContentType` 及上述构造参数。
+
+- **领域事件派发改为启动期闭合工厂索引**：升级后请注意——`AddPalEventHandler` 现在注册按显式事件类型索引的单例闭合工厂，派发时只向当前作用域解析命中的 Scoped 处理器，不再在首次派发时构造全部处理器；事件类型精确匹配、重复注册去重与逆变实现派发语义不变。手工直接注册的非泛型 `IEventHandler` 兼容路径保留（存在此类注册时回落原聚合路径）。
+
+- **规约构树常见 1–2 条件保留直接路径**：内置 `And`/`Or`/`Not` 对单层叶组合新增免栈直接构树，高深度混合树仍走显式栈一次绑定；语义与 `IsSatisfiedBy`、SQLite 实际查询结果逐条锁定。
+
 ### 变更要点
 
 - **评测修复批次（2026-12-15）**：除上方行为变更外，本批还修复——EF 事件日志保存取消后清理残留 Added 跟踪条目（R02）；Saga 观察者抛 `TaskCanceledException` 不再触发业务重试/补偿（R08）；Dapper EventLog 入口取消令牌生效（R04）；投影重建尾批被持有正确返回 `StoppedForLease`（R11）、非法配置在 Reset 之前拒绝（R12）、`ProjectionReplayed`/`ProjectionFailed` 双计数修正（R13，处理器单一记账，批宽 1/2/1000 总量一致）；InMemory Outbox 调度代号使旧队列项不能提前租出重排消息（R17）、重试上限调高后可重排受限消息（R18）；批量泵在组批等待关停时结算已取出的当前批与通道余项（R19）；Dispatcher/后台处理器自建作用域改异步释放（R20）与 Unit 快速路径消费 `ValueTask` 源码结果（R21）；显式 `AddPalEventHandler` 保留注册事件类型使逆变实现可派发且不广播未订阅派生类型（R22）；`JsonMessageSerializer` 直写外部缓冲后释放目标引用（R23）；消息演进每步校验转换器返回类型（R24）；MySQL 批量分片预算按每个偏移重新累加（跨段不再超 8 MiB 目标）；InMemory 幂等存储按到期时间增量清理过期记录（保留活跃租约、旧索引不删新代）；单笔 Saga 租约回读核对仍归本 owner 持有（Dapper/PalORM/EF）。

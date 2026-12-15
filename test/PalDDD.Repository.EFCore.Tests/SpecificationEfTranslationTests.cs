@@ -22,6 +22,7 @@ public sealed class SpecificationEfTranslationTests
     {
         public int Id { get; set; }
         public string Name { get; set; } = "";
+        public string? Note { get; set; }
         public decimal Amount { get; set; }
         public bool IsActive { get; set; }
     }
@@ -78,6 +79,60 @@ public sealed class SpecificationEfTranslationTests
 
         await Assert.That(detector.Found).IsFalse()
             .Because("Expression.Invoke 无法被 EF Core 翻译——组合规约必须走 ParameterReplacer");
+    }
+
+    /// <summary>
+    /// 性能 B（2026-12-16 验收）：混合树、空值、捕获值变化、相同参数名不同实例——
+    /// EF SQLite 实际查询结果必须与内存 IsSatisfiedBy 逐条一致。
+    /// </summary>
+    [Test]
+    public async Task MixedTree_NullCapturedAndSameParameterNames_MatchSqliteAndClient(CancellationToken ct)
+    {
+        await using var connection = new SqliteConnection("Data Source=:memory:");
+        await connection.OpenAsync(ct);
+        var options = new DbContextOptionsBuilder<SpecDbContext>().UseSqlite(connection).Options;
+        await using var context = new SpecDbContext(options);
+        await context.Database.EnsureCreatedAsync(ct);
+        await context.Entities.AddRangeAsync(
+        [
+            new SpecEntity { Id = 1, Name = "A", Note = null, Amount = 200, IsActive = true },
+            new SpecEntity { Id = 2, Name = "B", Note = "has-note", Amount = 200, IsActive = false },
+            new SpecEntity { Id = 3, Name = "C", Note = null, Amount = 50, IsActive = false },
+            new SpecEntity { Id = 4, Name = "", Note = null, Amount = 0, IsActive = true },
+            new SpecEntity { Id = 5, Name = "B", Note = null, Amount = 50, IsActive = false },
+        ], ct);
+        await context.SaveChangesAsync(ct);
+
+        var minimum = 100m;
+        var targetName = "B";
+        var spec = Spec<SpecEntity>.Where(x => x.Amount > minimum && x.Note == null)
+            .Or(Spec<SpecEntity>.Where(x => x.IsActive)
+                .And(Spec<SpecEntity>.Where(x => x.Name == targetName)));
+
+        var expected = (await context.Entities.AsNoTracking().ToListAsync(ct))
+            .Where(spec.IsSatisfiedBy).Select(static e => e.Id).Order().ToList();
+        var actual = await context.Entities
+            .Where(spec.ToExpression()).OrderBy(e => e.Id).Select(e => e.Id).ToListAsync(ct);
+        await Assert.That(actual).IsEquivalentTo(expected);
+
+        // 捕获值变化后同一规约对象重新构树/翻译，SQLite 结果同步变化。
+        minimum = 300m;
+        targetName = "C";
+        var expectedAfter = (await context.Entities.AsNoTracking().ToListAsync(ct))
+            .Where(spec.IsSatisfiedBy).Select(static e => e.Id).Order().ToList();
+        var actualAfter = await context.Entities
+            .Where(spec.ToExpression()).OrderBy(e => e.Id).Select(e => e.Id).ToListAsync(ct);
+        await Assert.That(actualAfter).IsEquivalentTo(expectedAfter);
+
+        // 相同参数名但不同 ParameterExpression 实例的叶子组合（AND 与 NOT）。
+        Expression<Func<SpecEntity, bool>> left = x => x.Id >= 2;
+        Expression<Func<SpecEntity, bool>> right = x => x.Amount <= 200;
+        var sameNameSpec = Spec<SpecEntity>.Where(left).And(Spec<SpecEntity>.Where(right));
+        var expectedSameName = (await context.Entities.AsNoTracking().ToListAsync(ct))
+            .Where(sameNameSpec.IsSatisfiedBy).Select(static e => e.Id).Order().ToList();
+        var actualSameName = await context.Entities
+            .Where(sameNameSpec.ToExpression()).OrderBy(e => e.Id).Select(e => e.Id).ToListAsync(ct);
+        await Assert.That(actualSameName).IsEquivalentTo(expectedSameName);
     }
 
     private sealed class SpecDbContext(DbContextOptions<SpecDbContext> options) : DbContext(options)

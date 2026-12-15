@@ -249,6 +249,15 @@ public sealed class MessageConsumeContext
         public const string CausationId = "x-causation-id";
 
         /// <summary>
+        /// 2026-12-15 评审：消息 schema 版本头（十进制整数）。对象发布与 raw 发布统一写入；
+        /// 消费端读取后用于选择源描述符并显式调用消息演进链。
+        /// </summary>
+        public const string SchemaVersion = "x-schema-version";
+
+        /// <summary>2026-12-15 评审：消息格式头（Content-Type，如 application/json）。</summary>
+        public const string ContentType = "x-content-type";
+
+        /// <summary>
         /// ADR-039 / 审计 A3：判断键名是否为框架保留头——业务自定义头不得覆盖
         /// （框架头优先，冲突项在写侧静默跳过）。
         /// </summary>
@@ -256,7 +265,9 @@ public sealed class MessageConsumeContext
             => string.Equals(name, TraceParent, StringComparison.OrdinalIgnoreCase)
                 || string.Equals(name, TraceState, StringComparison.OrdinalIgnoreCase)
                 || string.Equals(name, CorrelationId, StringComparison.OrdinalIgnoreCase)
-                || string.Equals(name, CausationId, StringComparison.OrdinalIgnoreCase);
+                || string.Equals(name, CausationId, StringComparison.OrdinalIgnoreCase)
+                || string.Equals(name, SchemaVersion, StringComparison.OrdinalIgnoreCase)
+                || string.Equals(name, ContentType, StringComparison.OrdinalIgnoreCase);
     }
 
     // P2 修复（八轮评审）：头值解码——写侧以 UTF-8 字节写入（见两个 Broker 的 AddHeader），

@@ -132,6 +132,27 @@ CREATE TABLE projection_checkpoint_epochs (
     PRIMARY KEY (projection_name, source_name)
 );
 
+-- D1/D2（2026-12-16 评审）：持久化连续完成游标（按投影+源主键读取，无历史扫描）+ 未完成区间表
+CREATE TABLE projection_checkpoint_cursors (
+    projection_name   TEXT    NOT NULL,
+    source_name       TEXT    NOT NULL,
+    generation        BIGINT  NOT NULL DEFAULT 0,
+    next_position     BIGINT,
+    min_incomplete    BIGINT,
+    incomplete_count  BIGINT  NOT NULL DEFAULT 0,
+    fallback          INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (projection_name, source_name)
+);
+
+CREATE TABLE projection_checkpoint_incomplete_ranges (
+    projection_name   TEXT    NOT NULL,
+    source_name       TEXT    NOT NULL,
+    generation        BIGINT  NOT NULL DEFAULT 0,
+    start_position    BIGINT  NOT NULL,
+    end_position      BIGINT  NOT NULL,
+    PRIMARY KEY (projection_name, source_name, generation, start_position)
+);
+
 -- ── 序列缓存（2026-10-21）──
 -- BIGSERIAL 背后的序列默认 CACHE 1：每次 nextval 推进序列页并落 WAL，高写入下成为
 -- 单点争用。这两列只作代理键/全局排序（EventLog 位置预留器本就按块跳号），允许进程

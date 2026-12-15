@@ -3,6 +3,7 @@ using Microsoft.Extensions.Logging;
 using PalDDD.Core.Diagnostics;
 using PalDDD.Core.Logging;
 using PalDDD.Serialization;
+using PalDDD.Serialization.Evolution;
 using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
@@ -35,6 +36,7 @@ public sealed class KafkaBroker : MessageBrokerBase, IAsyncDisposable, IMessageB
     private readonly ConsumerConfig _consumerConfig;
     private readonly IPalLogger<KafkaBroker> _logger;
     private readonly bool _concurrentPublishSafe;
+    private readonly MessageEvolutionPipeline? _evolution;
     private readonly List<IAsyncDisposable> _consumers = [];
     // R14：消费线程不可恢复终止的原因（健康检查读取；正常取消/停机不置位）。
     // T0-05（2026-12-12 审计）：broker 级单值改为按订阅聚合——key 为订阅序号。
@@ -74,7 +76,8 @@ public sealed class KafkaBroker : MessageBrokerBase, IAsyncDisposable, IMessageB
         ConsumerConfig consumerConfig,
         IPalLogger<KafkaBroker> logger,
         IMessageSerializer serializer,
-        IMessageCatalog messageCatalog)
+        IMessageCatalog messageCatalog,
+        MessageEvolutionPipeline? evolution = null)
         : base(serializer, messageCatalog)
     {
         ArgumentNullException.ThrowIfNull(producerConfig);
@@ -87,6 +90,7 @@ public sealed class KafkaBroker : MessageBrokerBase, IAsyncDisposable, IMessageB
         producerConfig.MessageTimeoutMs ??= 30_000;
         ApplyIdempotenceDefault(producerConfig);
         _logger = logger;
+        _evolution = evolution;
         // Outbox 自动升窗前提：幂等 producer 才保证窗口内重试不乱序。
         // 显式关闭幂等（或显式自定义 acks/retries/in-flight 而未开幂等）时返回 false，
         // 处理器回落逐条确认。
@@ -113,7 +117,8 @@ public sealed class KafkaBroker : MessageBrokerBase, IAsyncDisposable, IMessageB
         ConsumerConfig consumerConfig,
         IPalLogger<KafkaBroker> logger,
         IMessageSerializer serializer,
-        IMessageCatalog messageCatalog)
+        IMessageCatalog messageCatalog,
+        MessageEvolutionPipeline? evolution = null)
         : base(serializer, messageCatalog)
     {
         ArgumentNullException.ThrowIfNull(producer);
@@ -122,6 +127,7 @@ public sealed class KafkaBroker : MessageBrokerBase, IAsyncDisposable, IMessageB
         _producer = producer;
         _consumerConfig = consumerConfig;
         _logger = logger;
+        _evolution = evolution;
         _concurrentPublishSafe = false; // 注入 producer 无法探测 EnableIdempotence，保守关闭
     }
 
@@ -211,7 +217,7 @@ public sealed class KafkaBroker : MessageBrokerBase, IAsyncDisposable, IMessageB
             {
                 Key = key,
                 Value = value,
-                Headers = CreateHeaders(context)
+                Headers = CreateHeaders(context, descriptor)
             }, ct).ConfigureAwait(false);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
@@ -313,6 +319,12 @@ public sealed class KafkaBroker : MessageBrokerBase, IAsyncDisposable, IMessageB
     // null（客户端不发头字段，wire 语义等价）——改为按需构造，任一头值存在才建。
     // 消费侧对位：FromKafkaHeaders 无表/空表直返 null，FromHeaders(null) 走空头快路径。
     internal static Headers? CreateHeaders(MessagePublishContext context)
+        => CreateHeaders(context, null);
+
+    /// <summary>
+    /// 发布侧头构造：追踪头 + 消息架构版本头/格式头（2026-12-15 评审，对象与 raw 发布共用）。
+    /// </summary>
+    internal static Headers? CreateHeaders(MessagePublishContext context, MessageDescriptor? descriptor)
     {
         // P2 修复（八轮评审）：键名与消费端 MessageConsumeContext.FromHeaders 共用常量，锁读写两侧一致
         Headers? headers = null;
@@ -320,10 +332,20 @@ public sealed class KafkaBroker : MessageBrokerBase, IAsyncDisposable, IMessageB
         AddHeader(ref headers, MessageConsumeContext.HeaderNames.TraceState, context.TraceState);
         AddHeader(ref headers, MessageConsumeContext.HeaderNames.CorrelationId, context.CorrelationId?.ToString(null, System.Globalization.CultureInfo.InvariantCulture));
         AddHeader(ref headers, MessageConsumeContext.HeaderNames.CausationId, context.CausationId?.ToString(null, System.Globalization.CultureInfo.InvariantCulture));
+        AddEvolutionHeaders(ref headers, descriptor);
         // ADR-039 / 审计 A3：调用方自定义头。框架头优先——先写框架头，业务头只在
         // 不覆盖已知键名时追加（键名冲突静默跳过，不让业务头破坏追踪链）。
         AddExtraHeaders(ref headers, context.ExtraHeaders);
         return headers;
+    }
+
+    private static void AddEvolutionHeaders(ref Headers? headers, MessageDescriptor? descriptor)
+    {
+        if (descriptor is null)
+            return;
+        AddHeader(ref headers, MessageConsumeContext.HeaderNames.SchemaVersion,
+            descriptor.SchemaVersion.ToString(System.Globalization.CultureInfo.InvariantCulture));
+        AddHeader(ref headers, MessageConsumeContext.HeaderNames.ContentType, descriptor.ContentType);
     }
 
     /// <summary>
@@ -955,9 +977,8 @@ public sealed class KafkaBroker : MessageBrokerBase, IAsyncDisposable, IMessageB
                         manualStore,
                         drainerStopped.Task,
                         _logger);
-                    // 2026-10-19 性能实施轮：走泛型反序列化（编译时 JsonTypeInfo<T>/
-                    // MemoryPack 泛型 Formatter），免运行时 Type 查找与值类型装箱。
-                    TMessage? message = Serializer.Deserialize<TMessage>(result.Message.Value, descriptor);
+                    // 2026-12-15 评审：读版本头选源描述符并显式执行消息演进链；无版本头保持旧语义。
+                    TMessage? message = DeserializeConsumedMessage<TMessage>(result.Message.Value, result.Message.Headers, descriptor);
                     if (message is not null)
                     {
                         // P2 修复（八轮评审）：消费端还原追踪头——写侧 CreateHeaders 的镜像
@@ -1376,6 +1397,87 @@ public sealed class KafkaBroker : MessageBrokerBase, IAsyncDisposable, IMessageB
 
         /// <summary>作废该分区的水印——Seek 之后既有的连续前缀对新位置无意义。</summary>
         public void Reset(TopicPartition topicPartition) => _partitions.Remove(topicPartition);
+    }
+
+    private TMessage? DeserializeConsumedMessage<TMessage>(
+        byte[] payload,
+        Headers? headers,
+        MessageDescriptor targetDescriptor)
+    {
+        var versionText = ReadKafkaHeader(headers, MessageConsumeContext.HeaderNames.SchemaVersion);
+        if (string.IsNullOrWhiteSpace(versionText))
+            return Serializer.Deserialize<TMessage>(payload, targetDescriptor);
+
+        if (!int.TryParse(
+                versionText,
+                System.Globalization.NumberStyles.None,
+                System.Globalization.CultureInfo.InvariantCulture,
+                out var sourceVersion)
+            || sourceVersion < 1)
+        {
+            throw new MessageEvolutionException(
+                $"Invalid {MessageConsumeContext.HeaderNames.SchemaVersion} header '{versionText}' "
+                + $"for message '{targetDescriptor.Name}'.");
+        }
+
+        var contentType = ReadKafkaHeader(headers, MessageConsumeContext.HeaderNames.ContentType);
+        if (sourceVersion == targetDescriptor.SchemaVersion)
+        {
+            ValidateContentType(contentType, targetDescriptor);
+            return Serializer.Deserialize<TMessage>(payload, targetDescriptor);
+        }
+
+        if (sourceVersion > targetDescriptor.SchemaVersion)
+        {
+            throw new MessageEvolutionException(
+                $"Message '{targetDescriptor.Name}' version {sourceVersion} is newer than "
+                + $"subscribed version {targetDescriptor.SchemaVersion}; downgrade is not supported.");
+        }
+
+        var sourceDescriptor = MessageCatalog.Find(targetDescriptor.Name, sourceVersion)
+            ?? throw new MessageEvolutionException(
+                $"Source descriptor not found for message '{targetDescriptor.Name}' version {sourceVersion}.");
+        ValidateContentType(contentType, sourceDescriptor);
+
+        if (_evolution is null)
+        {
+            throw new MessageEvolutionException(
+                $"Message '{targetDescriptor.Name}' version {sourceVersion} requires a "
+                + $"MessageEvolutionPipeline to upgrade to version {targetDescriptor.SchemaVersion}.");
+        }
+
+        var evolved = _evolution.Upgrade(payload, sourceDescriptor, targetDescriptor, Serializer);
+        if (evolved is null)
+            return default;
+        if (evolved is TMessage typed)
+            return typed;
+        throw new MessageEvolutionException(
+            $"Message evolution produced '{evolved.GetType().FullName}' instead of '{typeof(TMessage).FullName}' "
+            + $"for message '{targetDescriptor.Name}' version {targetDescriptor.SchemaVersion}.");
+    }
+
+    private static string? ReadKafkaHeader(Headers? headers, string name)
+    {
+        if (headers is null || headers.Count == 0)
+            return null;
+        foreach (var header in headers)
+        {
+            if (string.Equals(header.Key, name, StringComparison.OrdinalIgnoreCase))
+                return DecodeKafkaHeader(header);
+        }
+        return null;
+    }
+
+    private static void ValidateContentType(string? actual, MessageDescriptor descriptor)
+    {
+        if (string.IsNullOrWhiteSpace(actual))
+            return;
+        if (!string.Equals(actual, descriptor.ContentType, StringComparison.OrdinalIgnoreCase))
+        {
+            throw new MessageEvolutionException(
+                $"Message content type mismatch: expected '{descriptor.ContentType}', got '{actual}' "
+                + $"for message '{descriptor.Name}' version {descriptor.SchemaVersion}.");
+        }
     }
 
     /// <summary>

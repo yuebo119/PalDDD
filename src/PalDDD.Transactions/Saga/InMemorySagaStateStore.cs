@@ -265,6 +265,34 @@ public sealed class InMemorySagaStateStore<TState> : ISagaStateStore<TState>, IS
         }
     }
 
+    /// <summary>D3：按租约代号释放——同 owner 重入换代后旧任务不得释放新租约。</summary>
+    public ValueTask<bool> ReleaseLeaseAsync(
+        string owner,
+        PalUlid sagaId,
+        int expectedVersion,
+        CancellationToken ct = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(owner);
+        ct.ThrowIfCancellationRequested();
+
+        lock (_lock)
+        {
+            if (!_states.TryGetValue(sagaId, out var state)
+                || state.Version != expectedVersion
+                || !string.Equals(state.LeasedBy, owner, StringComparison.Ordinal))
+            {
+                return ValueTask.FromResult(false);
+            }
+
+            var successor = (TState)state.CloneForLease();
+            successor.LeasedBy = null;
+            successor.LeasedUntil = null;
+            successor.Version = state.Version + 1;
+            _states[sagaId] = successor;
+            return ValueTask.FromResult(true);
+        }
+    }
+
     /// <inheritdoc/>
     public ValueTask<TState?> GetByIdAsync(PalUlid sagaId, CancellationToken ct)
     {

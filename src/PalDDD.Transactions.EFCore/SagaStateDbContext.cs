@@ -637,6 +637,35 @@ SET t.{ids.LeasedBy} = {{0}}, t.{ids.LeasedUntil} = {{1}}, t.{ids.Version} = t.{
         return affected > 0;
     }
 
+    /// <summary>D3：按租约代号释放——同 owner 重入换代后旧任务不得释放新租约。</summary>
+    public async ValueTask<bool> ReleaseLeaseAsync(
+        string owner,
+        PalUlid sagaId,
+        int expectedVersion,
+        CancellationToken ct = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(owner);
+        var ids = ResolveLeaseIdentifiers(mySql: IsMySqlProvider());
+#pragma warning disable S2077 // 表/列名来自编译期物理名映射，值全部经参数数组绑定
+        var sql = $"UPDATE {ids.Table} "
+            + $"SET {ids.LeasedBy} = NULL, {ids.LeasedUntil} = NULL, {ids.Version} = {ids.Version} + 1 "
+            + $"WHERE {ids.SagaId} = {{0}} AND {ids.LeasedBy} = {{1}} AND {ids.Version} = {{2}}";
+        var affected = await Database.ExecuteSqlRawAsync(
+            sql,
+            [sagaId.ToString(null, System.Globalization.CultureInfo.InvariantCulture), owner, expectedVersion],
+            ct).ConfigureAwait(false);
+#pragma warning restore S2077
+        if (affected > 0)
+        {
+            foreach (var entry in ChangeTracker.Entries<TState>())
+            {
+                if (entry.Entity.SagaId == sagaId)
+                    entry.State = EntityState.Detached;
+            }
+        }
+        return affected > 0;
+    }
+
 
     /// <inheritdoc/>
     /// <remarks>
