@@ -36,7 +36,7 @@ public sealed class RetentionProcessorService : PeriodicBackgroundProcessor
 
     protected override async ValueTask ExecuteTickAsync(CancellationToken ct)
     {
-        using var scope = ScopeFactory.CreateScope();
+        await using var scope = ScopeFactory.CreateAsyncScope();
         var processor = scope.ServiceProvider.GetRequiredService<RetentionProcessor>();
         var result = await processor.RunOnceAsync(ct).ConfigureAwait(false);
         if (result.TotalDeleted > 0 && _logger.IsEnabled(LogLevel.Information))

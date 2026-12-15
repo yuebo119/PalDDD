@@ -65,7 +65,7 @@ public class PalOrmProjectionCheckpointStore<TProvider> : IProjectionCheckpointS
         // P2/P3 修复（十七轮）：修正矛盾注释——CheckpointRow 投影 DTO 已删除（Models 死代码，Store 从未使用）
         // ITM-243：经 CreateRawCommand 挂接 IUnitOfWork 环境事务
         await using var cmd = CreateRawCommand();
-        cmd.CommandText = "SELECT projection_name, source_name, position, status, updated_at, lease_until, revision, error FROM projection_checkpoints WHERE projection_name = @p0 AND source_name = @p1 AND position = @p2";
+        cmd.CommandText = "SELECT projection_name, source_name, position, status, updated_at, lease_until, revision, error, COALESCE((SELECT generation FROM projection_checkpoint_epochs e WHERE e.projection_name = projection_checkpoints.projection_name AND e.source_name = projection_checkpoints.source_name), 0) FROM projection_checkpoints WHERE projection_name = @p0 AND source_name = @p1 AND position = @p2";
         AddParam(cmd, "@p0", projectionName);
         AddParam(cmd, "@p1", sourceName);
         AddParam(cmd, "@p2", position);
@@ -83,7 +83,8 @@ public class PalOrmProjectionCheckpointStore<TProvider> : IProjectionCheckpointS
             // 而非抛 SqlNullValueException——防御性容错，当前 PalORM 写入路径不产生 NULL
             reader.IsDBNull(5) ? default : GetUtc(reader, 5),
             reader.GetInt64(6),
-            reader.IsDBNull(7) ? null : reader.GetString(7));
+            reader.IsDBNull(7) ? null : reader.GetString(7),
+            reader.GetInt64(8));
     }
 
     /// <inheritdoc />
@@ -128,6 +129,9 @@ public class PalOrmProjectionCheckpointStore<TProvider> : IProjectionCheckpointS
             throw new ArgumentOutOfRangeException(nameof(processingTimeout), "processingTimeout must not be negative.");
         var leaseUntil = startedAt + processingTimeout;
         var statusProcessing = (int)ProjectionCheckpointStatus.Processing;
+        // R10（2026-12-15 评审）：读取当前代号——新租约对象携带此代号，完成/失败/续期
+        // 的条件更新同时比较「当前代号 == checkpoint.Generation」，旧代请求不得确认新代工作。
+        var generation = await ReadGenerationAsync(projectionName, sourceName, ct).ConfigureAwait(false);
 
         // 方言分叉：PG/SQLite 用 ON CONFLICT DO NOTHING；MySQL 用普通 INSERT + 唯一约束冲突异常捕获。
         // 三十八轮 P1 回归修复：三十七轮 A1 的 ON DUPLICATE KEY UPDATE revision = revision +
@@ -156,7 +160,7 @@ public class PalOrmProjectionCheckpointStore<TProvider> : IProjectionCheckpointS
             return ProjectionCheckpoint.Rehydrate(
                 projectionName, sourceName, position,
                 ProjectionCheckpointStatus.Processing, startedAt,
-                leaseUntil, 1, null);
+                leaseUntil, 1, null, generation);
         }
 
         var existing = await GetAsync(projectionName, sourceName, position, ct).ConfigureAwait(false);
@@ -172,8 +176,13 @@ public class PalOrmProjectionCheckpointStore<TProvider> : IProjectionCheckpointS
             ct).ConfigureAwait(false);
         if (affected == 0) return null;
 
-        existing.MarkProcessing(startedAt, processingTimeout);
-        return existing;
+        // R10：接管后的租约对象携带当前代号。
+        var successor = ProjectionCheckpoint.Rehydrate(
+            existing.ProjectionName, existing.SourceName, existing.Position,
+            existing.Status, existing.UpdatedAt, existing.LeaseUntil,
+            existing.Revision, existing.Error, generation);
+        successor.MarkProcessing(startedAt, processingTimeout);
+        return successor;
     }
 
     /// <inheritdoc />
@@ -184,7 +193,7 @@ public class PalOrmProjectionCheckpointStore<TProvider> : IProjectionCheckpointS
         var expectedRevision = checkpoint.Revision;
         var statusCompleted = (int)ProjectionCheckpointStatus.Completed;
         var affected = await Session.ExecuteAsync(
-            $"UPDATE projection_checkpoints SET status = {statusCompleted}, updated_at = {completedAt}, revision = revision + 1, error = NULL WHERE projection_name = {checkpoint.ProjectionName} AND source_name = {checkpoint.SourceName} AND position = {checkpoint.Position} AND revision = {expectedRevision} AND status = {(int)ProjectionCheckpointStatus.Processing}", // v69 勘正：仅 Processing 可完成（对齐 EFCore v53——v62 status<>Completed 允许 Failed 翻转，口径偏宽）
+            $"UPDATE projection_checkpoints SET status = {statusCompleted}, updated_at = {completedAt}, revision = revision + 1, error = NULL WHERE projection_name = {checkpoint.ProjectionName} AND source_name = {checkpoint.SourceName} AND position = {checkpoint.Position} AND revision = {expectedRevision} AND status = {(int)ProjectionCheckpointStatus.Processing} AND COALESCE((SELECT generation FROM projection_checkpoint_epochs WHERE projection_name = {checkpoint.ProjectionName} AND source_name = {checkpoint.SourceName}), 0) = {checkpoint.Generation}", // v69 勘正：仅 Processing 可完成（对齐 EFCore v53——v62 status<>Completed 允许 Failed 翻转，口径偏宽）
             ct).ConfigureAwait(false);
         // 修复覆盖残留：对齐 Dapper 版同方法（rows>0 才变更本地对象）——
         // 乐观锁冲突时 DB 未变，不假装落库成功
@@ -207,7 +216,7 @@ public class PalOrmProjectionCheckpointStore<TProvider> : IProjectionCheckpointS
         var statusFailed = (int)ProjectionCheckpointStatus.Failed;
         var statusCompleted = (int)ProjectionCheckpointStatus.Completed;
         var affected = await Session.ExecuteAsync(
-            $"UPDATE projection_checkpoints SET status = {statusFailed}, updated_at = {failedAt}, revision = revision + 1, error = {reason} WHERE projection_name = {checkpoint.ProjectionName} AND source_name = {checkpoint.SourceName} AND position = {checkpoint.Position} AND revision = {expectedRevision} AND status <> {statusCompleted}",
+            $"UPDATE projection_checkpoints SET status = {statusFailed}, updated_at = {failedAt}, revision = revision + 1, error = {reason} WHERE projection_name = {checkpoint.ProjectionName} AND source_name = {checkpoint.SourceName} AND position = {checkpoint.Position} AND revision = {expectedRevision} AND status <> {statusCompleted} AND COALESCE((SELECT generation FROM projection_checkpoint_epochs WHERE projection_name = {checkpoint.ProjectionName} AND source_name = {checkpoint.SourceName}), 0) = {checkpoint.Generation}",
             ct).ConfigureAwait(false);
         if (affected > 0)
             checkpoint.MarkFailed(reason, failedAt);
@@ -219,9 +228,58 @@ public class PalOrmProjectionCheckpointStore<TProvider> : IProjectionCheckpointS
         // ITM-163 修复：补 names 空白守卫（对齐 DapperProjectionCheckpointStore/InMemoryProjectionCheckpointStore）
         ArgumentException.ThrowIfNullOrWhiteSpace(projectionName);
         ArgumentException.ThrowIfNullOrWhiteSpace(sourceName);
-        await Session.ExecuteAsync(
-            $"DELETE FROM projection_checkpoints WHERE projection_name = {projectionName} AND source_name = {sourceName}",
-            ct).ConfigureAwait(false);
+        // R10（2026-12-15 评审）：重置 = 删除旧检查点 + 代号递增（同一事务）。
+        var ambient = PalOrmAmbientTransaction.TryGet(Session);
+        DbTransaction? ownTx = null;
+        if (ambient is null)
+        {
+            ownTx = await Session.BeginTransactionAsync(ct: ct).ConfigureAwait(false);
+            PalOrmAmbientTransaction.Set(Session, ownTx);
+        }
+        try
+        {
+            await Session.ExecuteAsync(
+                $"DELETE FROM projection_checkpoints WHERE projection_name = {projectionName} AND source_name = {sourceName}",
+                ct).ConfigureAwait(false);
+            await BumpGenerationAsync(projectionName, sourceName, ct).ConfigureAwait(false);
+            if (ownTx is not null)
+                await ownTx.CommitAsync(ct).ConfigureAwait(false);
+        }
+        finally
+        {
+            if (ownTx is not null)
+            {
+                try { await ownTx.DisposeAsync().ConfigureAwait(false); }
+                catch (Exception ex) when (ex is InvalidOperationException or DbException) { /* 事务已失效/已释放 */ }
+                Session.UseTransaction(null);
+                PalOrmAmbientTransaction.Set(Session, null);
+            }
+        }
+    }
+
+    /// <summary>R10：读取 (投影, 源) 当前代号；无行时 0。</summary>
+    private async ValueTask<long> ReadGenerationAsync(string projectionName, string sourceName, CancellationToken ct)
+    {
+        await using var cmd = CreateRawCommand();
+        cmd.CommandText = "SELECT generation FROM projection_checkpoint_epochs WHERE projection_name = @p0 AND source_name = @p1";
+        AddParam(cmd, "@p0", projectionName);
+        AddParam(cmd, "@p1", sourceName);
+        var result = await cmd.ExecuteScalarAsync(ct).ConfigureAwait(false);
+        return result is null or DBNull ? 0 : Convert.ToInt64(result, System.Globalization.CultureInfo.InvariantCulture);
+    }
+
+    /// <summary>R10：代号递增（SQLite/PG: ON CONFLICT；MySQL: ON DUPLICATE KEY）。</summary>
+    private async Task BumpGenerationAsync(string projectionName, string sourceName, CancellationToken ct)
+    {
+        await using var cmd = CreateRawCommand();
+#pragma warning disable S2077 // 两条 SQL 为内部字面量常量，按方言选择，值侧 @p0/@p1 参数化
+        cmd.CommandText = TProvider.Dialect == global::PalORM.SqlDialect.MySql
+            ? "INSERT INTO projection_checkpoint_epochs (projection_name, source_name, generation) VALUES (@p0, @p1, 1) ON DUPLICATE KEY UPDATE generation = generation + 1"
+            : "INSERT INTO projection_checkpoint_epochs (projection_name, source_name, generation) VALUES (@p0, @p1, 1) ON CONFLICT (projection_name, source_name) DO UPDATE SET generation = projection_checkpoint_epochs.generation + 1";
+#pragma warning restore S2077
+        AddParam(cmd, "@p0", projectionName);
+        AddParam(cmd, "@p1", sourceName);
+        await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
     }
 
     /// <summary>增量回放续读位置（R6/P0-3，ADR-028）——raw command 单语句聚合（方言 CAST，
@@ -298,7 +356,7 @@ public class PalOrmProjectionCheckpointStore<TProvider> : IProjectionCheckpointS
 
         var leaseUntil = now + processingTimeout;
         FormattableString renewSql =
-            $"UPDATE projection_checkpoints SET updated_at = {now}, lease_until = {leaseUntil} WHERE projection_name = {checkpoint.ProjectionName} AND source_name = {checkpoint.SourceName} AND position = {checkpoint.Position} AND revision = {checkpoint.Revision} AND status = {(int)ProjectionCheckpointStatus.Processing}";
+            $"UPDATE projection_checkpoints SET updated_at = {now}, lease_until = {leaseUntil} WHERE projection_name = {checkpoint.ProjectionName} AND source_name = {checkpoint.SourceName} AND position = {checkpoint.Position} AND revision = {checkpoint.Revision} AND status = {(int)ProjectionCheckpointStatus.Processing} AND COALESCE((SELECT generation FROM projection_checkpoint_epochs WHERE projection_name = {checkpoint.ProjectionName} AND source_name = {checkpoint.SourceName}), 0) = {checkpoint.Generation}";
 
         // T1-08：优先走独立会话（会话池工厂）——handler 正在业务会话上写投影时，
         // 续租在另一连接上执行，二者无连接/事务级互斥。

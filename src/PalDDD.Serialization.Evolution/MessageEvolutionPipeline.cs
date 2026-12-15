@@ -110,6 +110,13 @@ public sealed class MessageEvolutionPipeline
                 throw new MessageEvolutionException(
                     $"Message evolution step returned null: name '{step.TargetDescriptor.Name}' "
                     + $"version {step.TargetDescriptor.SchemaVersion}.");
+            // R24（2026-12-15 评审）：每步转换后验证实际返回类型——非泛型转换器可原样返回
+            // 输入（如 String 冒充 Int32 目标）并通过末步描述符核对，错误结果静默流入下游。
+            if (!step.TargetDescriptor.ClrType.IsInstanceOfType(current))
+                throw new MessageEvolutionException(
+                    $"Message evolution step returned wrong CLR type: name '{step.TargetDescriptor.Name}' "
+                    + $"version {step.TargetDescriptor.SchemaVersion}: expected '{GetTypeName(step.TargetDescriptor.ClrType)}', "
+                    + $"got '{GetTypeName(current.GetType())}'.");
             currentDescriptor = step.TargetDescriptor;
         }
 

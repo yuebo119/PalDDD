@@ -312,7 +312,7 @@ public sealed class PostgreSqlOutboxNotifier : BackgroundService
     {
         try
         {
-            using var scope = _scopeFactory.CreateScope();
+            await using var scope = _scopeFactory.CreateAsyncScope();
             var processor = scope.ServiceProvider.GetRequiredService<OutboxBatchProcessor>();
             await processor.ProcessBatchAsync(ct).ConfigureAwait(false);
         }

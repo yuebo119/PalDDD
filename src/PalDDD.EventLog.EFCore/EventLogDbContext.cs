@@ -3,6 +3,8 @@
 // ─────────────────────────────────────────────────────────────
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.ChangeTracking;
+using Microsoft.EntityFrameworkCore.Metadata;
+using Microsoft.EntityFrameworkCore.Storage;
 using PalDDD.Core.Diagnostics;
 using System.Data.Common;
 using System.Diagnostics.CodeAnalysis;
@@ -100,25 +102,31 @@ public abstract class EventLogDbContext(
                 .ConfigureAwait(false);
         if (!expectedVersion.Matches(actualVersion))
             throw new EventStreamConcurrencyException(streamName, expectedVersion, actualVersion);
-        var firstGlobalPosition = await ReserveGlobalPositionsAsync(events.Count, cancellationToken)
-            .ConfigureAwait(false);
 
-        // A3（S1 轮）：删显式事务——AppendCoreAsync 内仅一次 SaveChanges，单语句自身
-        // 原子；EF Core 7+ 默认 AutoTransactionBehavior.WhenNeeded 对单语句不开显式
-        // 事务（官方文档实证省 BEGIN/COMMIT 两次往返），多事件批次下显式与隐式事务
-        // 同为 BEGIN+COMMIT，删除呈中性。流级并发仍由 (StreamName, StreamVersion)
-        // 唯一索引 + 下方 DbUpdateException 捕获保证（默认 ReadCommitted 允许不同流
-        // 并发追加）。附带收益：失败 INSERT 不再使显式事务进入 aborted 状态，冲突
-        // 分类的重查降级路径（ITM-126 的 PG 25P02 分支）失去触发条件。关系型与非
-        // 关系型分支自此同形，合并为单一路径。
-        var result = await AppendCoreAsync(
-            streamName,
-            expectedVersion,
-            actualVersion + 1,
-            firstGlobalPosition,
-            events,
-            cancellationToken)
-            .ConfigureAwait(false);
+        // R01（2026-12-15 评审）：关系型路径 = 单分区序号行 + 事件与序号同事务提交。
+        // 修前 Hi/Lo 预分配使「分配序」与「提交序」可倒挂：A 取低块后慢提交、B 取高块先
+        // 提交，消费者游标越过低号后永久漏读。现在整批分配、插入在同一事务提交（序号行
+        // 行锁串行化写入，提交顺序与位置顺序一致），回滚也随事务一起回滚（无间隙）。
+        // 非关系型 provider（InMemory 等，无 SQL/事务语义）保留 Hi/Lo 预留路径。
+        AppendEventsResult result;
+        if (Database.IsRelational())
+        {
+            result = await AppendRelationalSerializedAsync(
+                streamName, expectedVersion, actualVersion, events, cancellationToken).ConfigureAwait(false);
+        }
+        else
+        {
+            var firstGlobalPosition = await ReserveGlobalPositionsAsync(events.Count, cancellationToken)
+                .ConfigureAwait(false);
+            result = await AppendCoreAsync(
+                streamName,
+                expectedVersion,
+                actualVersion + 1,
+                firstGlobalPosition,
+                events,
+                cancellationToken)
+                .ConfigureAwait(false);
+        }
         PalMetrics.EventLogAppended.Add(events.Count);
 
         // T2-01（ADR-042 勘正版）：追加提交后把提交水位推进到本批最大位置。无显式事务时
@@ -408,18 +416,18 @@ public abstract class EventLogDbContext(
         // 前置阶段产物直传
         var now = _timeProvider.GetUtcNow();
         var added = new List<EntityEntry<StoredEvent>>(events.Count);
-        for (var i = 0; i < events.Count; i++)
-        {
-            added.Add(Events.Add(StoredEvent.From(
-                streamName,
-                firstStreamVersion + i,
-                firstGlobalPosition + i,
-                now,
-                events[i])));
-        }
-
         try
         {
+            for (var i = 0; i < events.Count; i++)
+            {
+                added.Add(Events.Add(StoredEvent.From(
+                    streamName,
+                    firstStreamVersion + i,
+                    firstGlobalPosition + i,
+                    now,
+                    events[i])));
+            }
+
             await SaveChangesAsync(cancellationToken).ConfigureAwait(false);
             // 2026-10-21：按本批 EntityEntry 精确 Detach。原 ChangeTracker.Entries<StoredEvent>()
             // 会触发 DetectChanges + 全跟踪扫描，每次 append 多付一次全量扫描；allocator 由
@@ -428,20 +436,16 @@ public abstract class EventLogDbContext(
         }
         catch (DbUpdateException ex)
         {
+            // R02（2026-12-15 评审）：统一清理边界——任何异常（含取消、构造期异常）都必须
+            // 精确分离本次新增的 Entry，避免残留 Added 实体被后续无关 SaveChanges 写入。
+            DetachAddedEvents(added);
             // 🔴 P1 修复 (2026-07-28): 仅当异常来源于唯一约束冲突时才视为流并发冲突
             // （(StreamName,StreamVersion) 或 EventId 唯一索引）。
             // 其它 DbUpdateException（外键约束、CHECK 约束、字段过长、空值违约等）
             // 是真实的数据错误，必须原样向上传播，否则会掩盖真实错误并误导重试策略。
             if (!IsUniqueConstraintViolation(ex))
-            {
-                // 三十八轮 P2 修复：上抛前清理本批 Added 实体——长生命周期 DbContext 中
-                // 残留批次携带旧 GlobalPosition，污染后续追加（ITM-226 场景级联：重取块
-                // 落入已用区间 → PK 冲突 → 再被误分类）
-                DetachAddedEvents(added);
                 throw;
-            }
 
-            DetachAddedEvents(added);
             // ITM-126 修复：PG 显式事务内 SaveChanges 抛 23505 后事务进入 aborted 状态，
             // 同事务重查会抛 25P02 并替换原始 DbUpdateException——重查失败时放弃分类，
             // 走外层 throw 原样上抛原始冲突异常（对齐 DapperEventLog/PalOrmEventLog 姊妹实现）
@@ -483,6 +487,12 @@ public abstract class EventLogDbContext(
             if (hasDuplicateEventIdInBatch || eventIdExists)
                 throw;
             throw new EventStreamConcurrencyException(streamName, expectedVersion, currentVersion!.Value);
+        }
+        catch
+        {
+            // R02：非 DbUpdateException 异常（取消 OCE、构造期异常等）同样精确分离本批 Entry。
+            DetachAddedEvents(added);
+            throw;
         }
 
         return new AppendEventsResult(
@@ -541,6 +551,187 @@ public abstract class EventLogDbContext(
     private async ValueTask<long> ReserveGlobalPositionsAsync(int count, CancellationToken cancellationToken)
     {
         return await _positionReserver.ReserveAsync(this, count, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// R01（2026-12-15 评审）：关系型严格提交序追加——在事务内锁定单行序号
+    /// <see cref="EventLogGlobalPositionAllocator"/>，整批分配连续位置并与事件 INSERT
+    /// 同事务提交。序号行行锁在提交/回滚前独占，故「位置分配序 == 提交序」；
+    /// 消费者按 GlobalPosition 游标续读不会漏读（旧 Hi/Lo 预分配的倒挂窗口消除）。
+    /// 调用方已有显式事务时并入该事务（提交/回滚责任归调用方）。
+    /// </summary>
+    private async ValueTask<AppendEventsResult> AppendRelationalSerializedAsync(
+        string streamName,
+        ExpectedStreamVersion expectedVersion,
+        long actualVersion,
+        IReadOnlyList<EventData> events,
+        CancellationToken cancellationToken)
+    {
+        var ownTransaction = Database.CurrentTransaction is null
+            ? await Database.BeginTransactionAsync(cancellationToken).ConfigureAwait(false)
+            : null;
+        try
+        {
+            var firstGlobalPosition = await AllocateSerializedPositionsAsync(events.Count, cancellationToken)
+                .ConfigureAwait(false);
+            var result = await AppendCoreAsync(
+                streamName,
+                expectedVersion,
+                actualVersion + 1,
+                firstGlobalPosition,
+                events,
+                cancellationToken).ConfigureAwait(false);
+            if (ownTransaction is not null)
+                await ownTransaction.CommitAsync(cancellationToken).ConfigureAwait(false);
+            return result;
+        }
+        catch
+        {
+            if (ownTransaction is not null)
+            {
+                try
+                {
+                    await ownTransaction.RollbackAsync(CancellationToken.None).ConfigureAwait(false);
+                }
+                catch (Exception rollbackEx) when (rollbackEx is InvalidOperationException or DbException)
+                {
+                    // 事务已失效/连接已断：保持原始异常传播。
+                }
+            }
+            throw;
+        }
+        finally
+        {
+            if (ownTransaction is not null)
+                await ownTransaction.DisposeAsync().ConfigureAwait(false);
+        }
+    }
+
+    /// <summary>
+    /// R01：在活动事务内原子分配 <paramref name="count"/> 个连续全局位置（返回首个）。
+    /// 方言策略：PG 单语句 UPDATE..RETURNING；MySQL/SQL Server 先锁行再更新；SQLite
+    /// 靠事务内 UPDATE 取得写锁后读回新值（同连接可见）。标识符取自 EF 模型映射。
+    /// </summary>
+    private async ValueTask<long> AllocateSerializedPositionsAsync(int count, CancellationToken ct)
+    {
+        var entityType = Model.FindEntityType(typeof(EventLogGlobalPositionAllocator))
+            ?? throw new InvalidOperationException(
+                $"Entity type '{typeof(EventLogGlobalPositionAllocator).FullName}' is not mapped in this model.");
+        var provider = Database.ProviderName;
+        var isMySql = provider?.Contains("MySql", StringComparison.OrdinalIgnoreCase) == true;
+        var isPg = provider?.Contains("Npgsql", StringComparison.Ordinal) == true;
+        var isSqlServer = provider?.Contains("SqlServer", StringComparison.Ordinal) == true;
+        var quote = isMySql ? (Func<string, string>)QuoteMySqlIdentifier : QuoteSqliteIdentifier;
+
+        var table = quote(entityType.GetTableName()
+            ?? throw new InvalidOperationException($"Entity type '{typeof(EventLogGlobalPositionAllocator).FullName}' has no table mapping."));
+        if (entityType.GetSchema() is { } schema)
+            table = quote(schema) + "." + table;
+        var idCol = quote(AllocatorColumn(entityType, nameof(EventLogGlobalPositionAllocator.Id)));
+        var nextCol = quote(AllocatorColumn(entityType, nameof(EventLogGlobalPositionAllocator.NextGlobalPosition)));
+        var revCol = quote(AllocatorColumn(entityType, nameof(EventLogGlobalPositionAllocator.Revision)));
+
+        var connection = Database.GetDbConnection();
+        await Database.OpenConnectionAsync(ct).ConfigureAwait(false);
+        try
+        {
+            var tx = Database.CurrentTransaction?.GetDbTransaction();
+            // 首次使用先建分配器行（幂等；并发首个写者由唯一约束/事务串行兜底）。
+            var ensureSql = isMySql
+                ? $"INSERT IGNORE INTO {table} ({idCol}, {nextCol}, {revCol}) VALUES (@id, 0, 0)"
+                : isSqlServer
+                    ? $"IF NOT EXISTS (SELECT 1 FROM {table} WHERE {idCol} = @id) INSERT INTO {table} ({idCol}, {nextCol}, {revCol}) VALUES (@id, 0, 0)"
+                    : $"INSERT INTO {table} ({idCol}, {nextCol}, {revCol}) VALUES (@id, 0, 0) ON CONFLICT ({idCol}) DO NOTHING";
+            await ExecuteAllocatorCommandAsync(connection, tx, ensureSql, includeCount: false, count, ct).ConfigureAwait(false);
+
+            if (isPg)
+            {
+                var sql = $"UPDATE {table} SET {nextCol} = {nextCol} + @count, {revCol} = {revCol} + 1 WHERE {idCol} = @id RETURNING {nextCol} - @count";
+                return await ExecuteAllocatorScalarAsync(connection, tx, sql, count, ct).ConfigureAwait(false);
+            }
+            if (isMySql)
+            {
+                var old = await ExecuteAllocatorScalarAsync(
+                    connection, tx, $"SELECT {nextCol} FROM {table} WHERE {idCol} = @id FOR UPDATE", count, ct).ConfigureAwait(false);
+                await ExecuteAllocatorCommandAsync(
+                    connection, tx,
+                    $"UPDATE {table} SET {nextCol} = {nextCol} + @count, {revCol} = {revCol} + 1 WHERE {idCol} = @id",
+                    includeCount: true, count, ct).ConfigureAwait(false);
+                return old;
+            }
+            if (isSqlServer)
+            {
+                var old = await ExecuteAllocatorScalarAsync(
+                    connection, tx, $"SELECT {nextCol} FROM {table} WITH (UPDLOCK, ROWLOCK) WHERE {idCol} = @id", count, ct).ConfigureAwait(false);
+                await ExecuteAllocatorCommandAsync(
+                    connection, tx,
+                    $"UPDATE {table} SET {nextCol} = {nextCol} + @count, {revCol} = {revCol} + 1 WHERE {idCol} = @id",
+                    includeCount: true, count, ct).ConfigureAwait(false);
+                return old;
+            }
+            // SQLite（及默认关系型）：UPDATE 取得写锁 → 同事务读回新值 → 首个位置 = 新值 - count
+            await ExecuteAllocatorCommandAsync(
+                connection, tx,
+                $"UPDATE {table} SET {nextCol} = {nextCol} + @count, {revCol} = {revCol} + 1 WHERE {idCol} = @id",
+                includeCount: true, count, ct).ConfigureAwait(false);
+            var newValue = await ExecuteAllocatorScalarAsync(
+                connection, tx, $"SELECT {nextCol} FROM {table} WHERE {idCol} = @id", count, ct).ConfigureAwait(false);
+            return newValue - count;
+        }
+        finally
+        {
+            await Database.CloseConnectionAsync().ConfigureAwait(false);
+        }
+    }
+
+    private static string AllocatorColumn(IEntityType entityType, string propertyName)
+        => entityType.FindProperty(propertyName)?.GetColumnName()
+            ?? throw new InvalidOperationException($"Property '{propertyName}' has no column mapping in the model.");
+
+    private static string QuoteSqliteIdentifier(string identifier)
+        => "\"" + identifier.Replace("\"", "\"\"", StringComparison.Ordinal) + "\"";
+
+    private static string QuoteMySqlIdentifier(string identifier)
+        => "`" + identifier.Replace("`", "``", StringComparison.Ordinal) + "`";
+
+    private static void AddAllocatorParameters(DbCommand cmd, bool includeCount, int count)
+    {
+        var id = cmd.CreateParameter();
+        id.ParameterName = "@id";
+        id.Value = EventLogGlobalPositionAllocator.SingletonId;
+        cmd.Parameters.Add(id);
+        if (!includeCount)
+            return;
+        var c = cmd.CreateParameter();
+        c.ParameterName = "@count";
+        c.Value = count;
+        cmd.Parameters.Add(c);
+    }
+
+    private static async Task ExecuteAllocatorCommandAsync(
+        DbConnection connection, DbTransaction? tx, string sql, bool includeCount, int count, CancellationToken ct)
+    {
+        await using var cmd = connection.CreateCommand();
+        cmd.Transaction = tx;
+#pragma warning disable S2077 // SQL 由模型映射的受信标识符（加引号）与静态片段拼接，值侧全部参数化
+        cmd.CommandText = sql;
+#pragma warning restore S2077
+        AddAllocatorParameters(cmd, includeCount, count);
+        await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+    }
+
+    private static async Task<long> ExecuteAllocatorScalarAsync(
+        DbConnection connection, DbTransaction? tx, string sql, int count, CancellationToken ct)
+    {
+        await using var cmd = connection.CreateCommand();
+        cmd.Transaction = tx;
+#pragma warning disable S2077 // SQL 由模型映射的受信标识符（加引号）与静态片段拼接，值侧全部参数化
+        cmd.CommandText = sql;
+#pragma warning restore S2077
+        // @count 仅当语句实际引用时绑定（PG RETURNING 需 @count；其余标量查询只用 @id）。
+        AddAllocatorParameters(cmd, includeCount: sql.Contains("@count", StringComparison.Ordinal), count);
+        var value = await cmd.ExecuteScalarAsync(ct).ConfigureAwait(false);
+        return Convert.ToInt64(value, System.Globalization.CultureInfo.InvariantCulture);
     }
 
     /// <summary>

@@ -107,7 +107,7 @@ public sealed class OutboxProcessor : PeriodicBackgroundProcessor
     protected override async ValueTask ExecuteTickAsync(CancellationToken ct)
     {
         Volatile.Write(ref _lastTickFullBatch, false);
-        using var scope = ScopeFactory.CreateScope();
+        await using var scope = ScopeFactory.CreateAsyncScope();
         var processor = scope.ServiceProvider.GetRequiredService<OutboxBatchProcessor>();
         Volatile.Write(ref _lastTickFullBatch, await processor.ProcessBatchWithBacklogAsync(ct).ConfigureAwait(false));
         // 被信号唤醒但一条都没租到 = 写入方事务可能尚未提交，下一轮短间隔重试一次。

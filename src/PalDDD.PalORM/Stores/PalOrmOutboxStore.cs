@@ -1,3 +1,4 @@
+using System.Data.Common;
 using System.Diagnostics.CodeAnalysis;
 using System.Runtime.CompilerServices;
 using ByteAether.Ulid;
@@ -482,101 +483,146 @@ public class PalOrmOutboxStore<TProvider> : IPalOutboxStore, IImmediateWriteOutb
 
         var statusProcessed = (int)OutboxStatus.Processed;
         var statusPending = (int)OutboxStatus.Pending;
+        // R16（2026-12-15 评审）：整批标记 + 部分命中回滚放进同一短事务/保存点——部分命中
+        // 只回滚本批自己写入的行（修前按 processed_at 回滚会撤销其他处理者同刻的确认）。
+        var ambient = PalOrmAmbientTransaction.TryGet(Session);
+        DbTransaction? ownTx = null;
+        if (ambient is null)
+        {
+            ownTx = await Session.BeginTransactionAsync(ct: ct).ConfigureAwait(false);
+            PalOrmAmbientTransaction.Set(Session, ownTx);
+        }
+        const string Savepoint = "palddd_outbox_mark_batch";
+        await ExecuteRawOutboxAsync("SAVEPOINT " + Savepoint, ct).ConfigureAwait(false);
         var total = 0;
-        // 按 RetryCount 分组（快照等值可下推单组 WHERE retry_count=孔）+ 组内 400 行分块
-        foreach (var group in messages.GroupBy(static m => m.RetryCount))
+        try
         {
-            var ids = group.Select(static m => m.Id.ToString(null, System.Globalization.CultureInfo.InvariantCulture)).ToArray();
-            for (var start = 0; start < ids.Length; start += OutboxBatchMarkChunkRows)
+            // 按 RetryCount 分组（快照等值可下推单组 WHERE retry_count=孔）+ 组内 400 行分块
+            foreach (var group in messages.GroupBy(static m => m.RetryCount))
             {
-                var count = Math.Min(OutboxBatchMarkChunkRows, ids.Length - start);
-                // FormattableStringFactory.Create + {N} 索引孔：PalORM 每个插值孔只绑一个
-                // DbParameter（BindFormattableParameters），动态 IN 列表按此构造——PalOrmEventLog
-                // A11 多行 VALUES 同款先例。SET/WHERE 只插值"值"（参数位合法）；SQL 片段
-                // （IN / 括号 / AND）以字面量进 format 文本（PD18 教训：字符串变量会被整体
-                // 参数化成 @pN 语法错误）。
-                var sql = new System.Text.StringBuilder(220 + count * 30)
-                    .Append("UPDATE outbox_messages SET status = {0}, processed_at = {1}, error = NULL, next_attempt_at = NULL, locked_by = NULL, locked_until = NULL WHERE id IN (");
-                // T3-11：批量路径与单条路径统一归一 UTC（单条 :288 已 ToUniversalTime）；
-                // 非零偏移入参在 SQLite 文本列会破坏字典序等于时间序的前提。
-                var args = new List<object?>(count + 6) { statusProcessed, processedAt.ToUniversalTime() };
-                for (var i = 0; i < count; i++)
+                var ids = group.Select(static m => m.Id.ToString(null, System.Globalization.CultureInfo.InvariantCulture)).ToArray();
+                for (var start = 0; start < ids.Length; start += OutboxBatchMarkChunkRows)
                 {
-                    if (i > 0) sql.Append(',');
-                    sql.Append('{').Append(args.Count).Append('}');
-                    args.Add(ids[start + i]);
+                    var count = Math.Min(OutboxBatchMarkChunkRows, ids.Length - start);
+                    // FormattableStringFactory.Create + {N} 索引孔：PalORM 每个插值孔只绑一个
+                    // DbParameter（BindFormattableParameters），动态 IN 列表按此构造——PalOrmEventLog
+                    // A11 多行 VALUES 同款先例。SET/WHERE 只插值"值"（参数位合法）；SQL 片段
+                    // （IN / 括号 / AND）以字面量进 format 文本（PD18 教训：字符串变量会被整体
+                    // 参数化成 @pN 语法错误）。
+                    var sql = new System.Text.StringBuilder(220 + count * 30)
+                        .Append("UPDATE outbox_messages SET status = {0}, processed_at = {1}, error = NULL, next_attempt_at = NULL, locked_by = NULL, locked_until = NULL WHERE id IN (");
+                    // T3-11：批量路径与单条路径统一归一 UTC（单条 :288 已 ToUniversalTime）；
+                    // 非零偏移入参在 SQLite 文本列会破坏字典序等于时间序的前提。
+                    var args = new List<object?>(count + 6) { statusProcessed, processedAt.ToUniversalTime() };
+                    for (var i = 0; i < count; i++)
+                    {
+                        if (i > 0) sql.Append(',');
+                        sql.Append('{').Append(args.Count).Append('}');
+                        args.Add(ids[start + i]);
+                    }
+                    sql.Append(") AND retry_count = {").Append(args.Count).Append('}');
+                    args.Add(group.Key);
+                    sql.Append(" AND status = {").Append(args.Count).Append('}');
+                    args.Add(statusPending);
+                    sql.Append(" AND locked_by = {").Append(args.Count).Append('}');
+                    args.Add(owner);
+                    sql.Append(" AND locked_until = {").Append(args.Count).Append('}');
+                    args.Add(until.Value);
+                    total += await Session.ExecuteAsync(
+                        FormattableStringFactory.Create(sql.ToString(), args.ToArray()), ct).ConfigureAwait(false);
                 }
-                sql.Append(") AND retry_count = {").Append(args.Count).Append('}');
-                args.Add(group.Key);
-                sql.Append(" AND status = {").Append(args.Count).Append('}');
-                args.Add(statusPending);
-                sql.Append(" AND locked_by = {").Append(args.Count).Append('}');
-                args.Add(owner);
-                sql.Append(" AND locked_until = {").Append(args.Count).Append('}');
-                args.Add(until.Value);
-                total += await Session.ExecuteAsync(
-                    FormattableStringFactory.Create(sql.ToString(), args.ToArray()), ct).ConfigureAwait(false);
             }
-        }
 
-        // 全命中才回写（部分拒绝时无法逐行定位被拒者）
-        if (total == messages.Count)
-        {
-            foreach (var message in messages)
+            if (total == messages.Count)
             {
-                message.Status = OutboxStatus.Processed;
-                message.ProcessedAt = processedAt;
-                message.Error = null;
-                message.NextAttemptAt = null;
-                message.LockedBy = null;
-                message.LockedUntil = null;
+                await ExecuteRawOutboxAsync("RELEASE SAVEPOINT " + Savepoint, ct).ConfigureAwait(false);
+                if (ownTx is not null)
+                    await ownTx.CommitAsync(ct).ConfigureAwait(false);
+                foreach (var message in messages)
+                {
+                    message.Status = OutboxStatus.Processed;
+                    message.ProcessedAt = processedAt;
+                    message.Error = null;
+                    message.NextAttemptAt = null;
+                    message.LockedBy = null;
+                    message.LockedUntil = null;
+                }
+                return total;
             }
-            return total;
-        }
 
-        // T1-10（2026-12-12 审计）：部分命中——整批回滚（与 Dapper 栈同语义）。修前「保守
-        // 零回写」只保住内存视图，已命中行却已落库为 Processed（内存与 DB 不一致）。
-        // 守卫 status=Processed AND processed_at=本批时间戳：命中行租约列已被标记语句清空，
-        // 不能用租约 token；id 唯一 + 本批时间戳等值限定本批写入。
-        if (total > 0)
-        {
-            var rolled = await RollbackProcessedBatchAsync(messages, processedAt, ct).ConfigureAwait(false);
-            return rolled == total ? 0 : total;
+            // T1-10 / R16：部分命中——回滚本批自己的写入（保存点）；仅对本批仍持有租约的
+            // 行恢复可调度时间（T3-10），其他处理者同刻的确认不受影响；净变更数为 0。
+            await ExecuteRawOutboxAsync("ROLLBACK TO SAVEPOINT " + Savepoint, ct).ConfigureAwait(false);
+            await ExecuteRawOutboxAsync("RELEASE SAVEPOINT " + Savepoint, ct).ConfigureAwait(false);
+            if (total > 0)
+                await RestoreNextAttemptForOwnLeasesAsync(messages, owner, until.Value, Clock.GetUtcNow(), ct).ConfigureAwait(false);
+            if (ownTx is not null)
+                await ownTx.CommitAsync(ct).ConfigureAwait(false);
+            return 0;
         }
-        return total;
+        catch
+        {
+            if (ownTx is not null)
+            {
+                try { await ownTx.RollbackAsync(CancellationToken.None).ConfigureAwait(false); }
+                catch (Exception rbEx) when (rbEx is InvalidOperationException or DbException) { /* 事务已失效 */ }
+            }
+            throw;
+        }
+        finally
+        {
+            if (ownTx is not null)
+            {
+                try { await ownTx.DisposeAsync().ConfigureAwait(false); }
+                catch (Exception ex) when (ex is InvalidOperationException or DbException) { /* 事务已失效 */ }
+                Session.UseTransaction(null);
+                PalOrmAmbientTransaction.Set(Session, null);
+            }
+        }
     }
 
-    /// <summary>T1-10：批量标记的整批回滚（恢复本批已命中行为 Pending；返回实际回滚行数）。</summary>
-    private async ValueTask<int> RollbackProcessedBatchAsync(
-        IReadOnlyList<OutboxMessage> messages, DateTimeOffset processedAt, CancellationToken ct)
+    /// <summary>R16 / T3-10：部分命中回滚后为本批仍持租约的行恢复可调度时间（守卫本批租约身份）。</summary>
+    private async Task RestoreNextAttemptForOwnLeasesAsync(
+        IReadOnlyList<OutboxMessage> messages, string owner, DateTimeOffset until, DateTimeOffset now, CancellationToken ct)
     {
-        var statusPending = (int)OutboxStatus.Pending;
-        var statusProcessed = (int)OutboxStatus.Processed;
-        var rolled = 0;
-        var ids = messages.Select(static m => m.Id.ToString(null, System.Globalization.CultureInfo.InvariantCulture)).ToArray();
-        for (var start = 0; start < ids.Length; start += OutboxBatchMarkChunkRows)
+        foreach (var message in messages)
         {
-            var count = Math.Min(OutboxBatchMarkChunkRows, ids.Length - start);
-            var sql = new System.Text.StringBuilder(200 + count * 30)
-                .Append("UPDATE outbox_messages SET status = {0}, processed_at = NULL, next_attempt_at = {1} WHERE id IN (");
-            // T3-10：回滚必须恢复可调度时间（标记语句已把 next_attempt_at 置 NULL）。
-            var args = new List<object?>(count + 4) { statusPending, Clock.GetUtcNow().ToUniversalTime() };
-            for (var i = 0; i < count; i++)
-            {
-                if (i > 0) sql.Append(',');
-                sql.Append('{').Append(args.Count).Append('}');
-                args.Add(ids[start + i]);
-            }
-            sql.Append(") AND status = {").Append(args.Count).Append('}');
-            args.Add(statusProcessed);
-            sql.Append(" AND processed_at = {").Append(args.Count).Append('}');
-            // T3-11：守卫必须与标记写入值同形（标记侧已归一 UTC），否则带偏移入回滚 0 行。
-            args.Add(processedAt.ToUniversalTime());
-            rolled += await Session.ExecuteAsync(
-                System.Runtime.CompilerServices.FormattableStringFactory.Create(sql.ToString(), args.ToArray()),
-                ct).ConfigureAwait(false);
+            await using var cmd = CreateRawOutboxCommand();
+            cmd.CommandText = "UPDATE outbox_messages SET next_attempt_at = @now WHERE id = @id AND retry_count = @rc AND status = @pending AND locked_by = @owner AND locked_until = @until";
+            AddRawOutboxParam(cmd, "@now", now.ToUniversalTime());
+            AddRawOutboxParam(cmd, "@id", message.Id.ToString(null, System.Globalization.CultureInfo.InvariantCulture));
+            AddRawOutboxParam(cmd, "@rc", message.RetryCount);
+            AddRawOutboxParam(cmd, "@pending", (int)OutboxStatus.Pending);
+            AddRawOutboxParam(cmd, "@owner", owner);
+            AddRawOutboxParam(cmd, "@until", until);
+            await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
         }
-        return rolled;
+    }
+
+    /// <summary>R16：执行保存点控制语句（SQL 由内部常量构成，无外部输入）。</summary>
+    private async Task ExecuteRawOutboxAsync(string sql, CancellationToken ct)
+    {
+        await using var cmd = CreateRawOutboxCommand();
+#pragma warning disable S2077 // SQL 仅由内部常量保存点名拼接
+        cmd.CommandText = sql;
+#pragma warning restore S2077
+        await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+    }
+
+    private DbCommand CreateRawOutboxCommand()
+    {
+        var cmd = Session.GetRawConnection().CreateCommand();
+        var tx = PalOrmAmbientTransaction.TryGet(Session);
+        if (tx is not null) cmd.Transaction = tx;
+        return cmd;
+    }
+
+    private static void AddRawOutboxParam(DbCommand cmd, string name, object value)
+    {
+        var p = cmd.CreateParameter();
+        p.ParameterName = name;
+        p.Value = value;
+        cmd.Parameters.Add(p);
     }
 
     /// <summary>批量标记单语句组内行数上限——SQLite 参数上限 999（每行 1 参数 + 共享 6 参数）的防御分块。</summary>

@@ -18,6 +18,9 @@ public abstract class ProjectionCheckpointDbContext(DbContextOptions options) : 
     /// <summary>投影 checkpoint 表</summary>
     public DbSet<ProjectionCheckpoint> ProjectionCheckpoints => Set<ProjectionCheckpoint>();
 
+    /// <summary>R10（2026-12-15 评审）：投影与源的持久代号表（Reset 递增；旧代租约请求不得确认新代工作）。</summary>
+    public DbSet<ProjectionCheckpointEpoch> ProjectionCheckpointEpochs => Set<ProjectionCheckpointEpoch>();
+
     // A5（S1 轮，2026-10-15）：固定形状单行查询编译化——EF Core 每次执行都把表达式树
     // 重新翻译成 SQL（无自动计划缓存；EF.CompileAsyncQuery 的官方存在理由即消除重复
     // 编译开销）。两个查询是投影路径每消息的固定形状热点（读路径 AsNoTracking、
@@ -113,6 +116,10 @@ public abstract class ProjectionCheckpointDbContext(DbContextOptions options) : 
         if (processingTimeout < TimeSpan.Zero)
             throw new ArgumentOutOfRangeException(nameof(processingTimeout), "processingTimeout must not be negative.");
 
+        // R10（2026-12-15 评审）：读取当前代号——新租约对象携带此代号（Generation 并发令牌
+        // + 代号表守卫），重置前的旧租约请求不得确认重置后的新工作。
+        var generation = await ReadGenerationAsync(projectionName, sourceName, ct).ConfigureAwait(false);
+
         // B7(a)（EPSL 地毯审计 2026-10-16 B 批 #7，镜像 InboxDbContext A9 直插优先）：
         // 新位路径 3 语句（跟踪 SELECT + INSERT + 调用方终态 UPDATE）降为 2（INSERT +
         // UPDATE）。仅关系型 provider 生效——(ProjectionName, SourceName, Position) 唯一
@@ -125,7 +132,7 @@ public abstract class ProjectionCheckpointDbContext(DbContextOptions options) : 
         if (Database.IsRelational())
         {
             var created = await TryCreateCheckpointAsync(
-                projectionName, sourceName, position, startedAt, processingTimeout, ct).ConfigureAwait(false);
+                projectionName, sourceName, position, startedAt, processingTimeout, generation, ct).ConfigureAwait(false);
             if (created is not null)
                 return created;
         }
@@ -141,7 +148,7 @@ public abstract class ProjectionCheckpointDbContext(DbContextOptions options) : 
                             && x.Position == position)))(this, projectionName, sourceName, position, ct).ConfigureAwait(false);
 
         if (checkpoint is null)
-            return await TryCreateCheckpointAsync(projectionName, sourceName, position, startedAt, processingTimeout, ct).ConfigureAwait(false);
+            return await TryCreateCheckpointAsync(projectionName, sourceName, position, startedAt, processingTimeout, generation, ct).ConfigureAwait(false);
 
         // 已完成的位置永远不会重新处理。
         if (checkpoint.Status == ProjectionCheckpointStatus.Completed)
@@ -316,15 +323,53 @@ public abstract class ProjectionCheckpointDbContext(DbContextOptions options) : 
 
         if (Database.IsRelational())
         {
-            // 关系型 provider：单条 SQL DELETE，零内存加载、零变更跟踪。
-            await matching.ExecuteDeleteAsync(ct).ConfigureAwait(false);
+            // R10（2026-12-15 评审）：删除旧检查点 + 代号递增同一事务（重置即新一代）。
+            var ownTx = Database.CurrentTransaction is null
+                ? await Database.BeginTransactionAsync(ct).ConfigureAwait(false)
+                : null;
+            try
+            {
+                // 关系型 provider：单条 SQL DELETE，零内存加载、零变更跟踪。
+                await matching.ExecuteDeleteAsync(ct).ConfigureAwait(false);
+                await BumpGenerationRelationalAsync(projectionName, sourceName, ct).ConfigureAwait(false);
+                if (ownTx is not null)
+                    await ownTx.CommitAsync(ct).ConfigureAwait(false);
+            }
+            catch
+            {
+                if (ownTx is not null)
+                    await ownTx.RollbackAsync(CancellationToken.None).ConfigureAwait(false);
+                throw;
+            }
+            finally
+            {
+                if (ownTx is not null)
+                    await ownTx.DisposeAsync().ConfigureAwait(false);
+            }
             return;
         }
 
         // 非关系型 provider（如 InMemory）：回退到加载+RemoveRange 路径。
         // ExecuteDeleteAsync 在 InMemory provider 上会抛 InvalidOperationException。
         var checkpoints = await matching.ToListAsync(ct).ConfigureAwait(false);
+        var epoch = await ProjectionCheckpointEpochs
+            .SingleOrDefaultAsync(x => x.ProjectionName == projectionName && x.SourceName == sourceName, ct)
+            .ConfigureAwait(false);
         ProjectionCheckpoints.RemoveRange(checkpoints);
+        if (epoch is null)
+        {
+            epoch = new ProjectionCheckpointEpoch
+            {
+                ProjectionName = projectionName,
+                SourceName = sourceName,
+                Generation = 1
+            };
+            ProjectionCheckpointEpochs.Add(epoch);
+        }
+        else
+        {
+            epoch.Generation++;
+        }
         try
         {
             await SaveChangesAsync(ct).ConfigureAwait(false);
@@ -338,8 +383,29 @@ public abstract class ProjectionCheckpointDbContext(DbContextOptions options) : 
             // 异常原样上抛（不吞取消、不改语义）。
             foreach (var checkpoint in checkpoints)
                 Entry(checkpoint).State = EntityState.Detached;
+            Entry(epoch).State = EntityState.Detached;
             throw;
         }
+    }
+
+    /// <summary>R10：关系型 provider 的代号递增（SQLite/PG: ON CONFLICT；MySQL: ON DUPLICATE KEY）。</summary>
+    private async Task BumpGenerationRelationalAsync(
+        string projectionName, string sourceName, CancellationToken ct)
+    {
+        var provider = Database.ProviderName;
+        var sql = provider switch
+        {
+            not null when provider.Contains("MySql", StringComparison.OrdinalIgnoreCase) =>
+                "INSERT INTO `ProjectionCheckpointEpochs` (`ProjectionName`, `SourceName`, `Generation`) VALUES ({0}, {1}, 1) "
+                + "ON DUPLICATE KEY UPDATE `Generation` = `Generation` + 1",
+            not null when provider.Contains("Npgsql", StringComparison.OrdinalIgnoreCase) =>
+                "INSERT INTO \"ProjectionCheckpointEpochs\" (\"ProjectionName\", \"SourceName\", \"Generation\") VALUES ({0}, {1}, 1) "
+                + "ON CONFLICT (\"ProjectionName\", \"SourceName\") DO UPDATE SET \"Generation\" = \"ProjectionCheckpointEpochs\".\"Generation\" + 1",
+            _ =>
+                "INSERT INTO \"ProjectionCheckpointEpochs\" (\"ProjectionName\", \"SourceName\", \"Generation\") VALUES ({0}, {1}, 1) "
+                + "ON CONFLICT (\"ProjectionName\", \"SourceName\") DO UPDATE SET \"Generation\" = \"Generation\" + 1",
+        };
+        await Database.ExecuteSqlRawAsync(sql, [projectionName, sourceName], ct).ConfigureAwait(false);
     }
 
     /// <summary>增量回放续读位置（R6/P0-3，ADR-028）——语义详见
@@ -442,8 +508,31 @@ public abstract class ProjectionCheckpointDbContext(DbContextOptions options) : 
             e.Property(x => x.LeaseUntil);
             e.Property(x => x.Revision).IsConcurrencyToken();
             e.Property(x => x.Error).HasMaxLength(2048);
+            // R10：代号并发令牌——UPDATE/DELETE 的 WHERE 同时带 Generation 原值，重置前的
+            // 旧代租约对象无法命中新代行（即使 Revision 数值巧合相同）。
+            e.Property(x => x.Generation).IsConcurrencyToken();
             e.HasIndex(x => new { x.ProjectionName, x.SourceName, x.Status });
         });
+
+        modelBuilder.Entity<ProjectionCheckpointEpoch>(e =>
+        {
+            e.HasKey(x => new { x.ProjectionName, x.SourceName });
+            e.Property(x => x.ProjectionName).HasMaxLength(256);
+            e.Property(x => x.SourceName).HasMaxLength(256);
+        });
+    }
+
+    /// <summary>R10：读取 (投影, 源) 当前代号；无行时 0。</summary>
+    private async ValueTask<long> ReadGenerationAsync(
+        string projectionName, string sourceName, CancellationToken ct)
+    {
+        var value = await ProjectionCheckpointEpochs
+            .AsNoTracking()
+            .Where(x => x.ProjectionName == projectionName && x.SourceName == sourceName)
+            .Select(x => (long?)x.Generation)
+            .FirstOrDefaultAsync(ct)
+            .ConfigureAwait(false);
+        return value ?? 0;
     }
 
     private async ValueTask<ProjectionCheckpoint?> TryCreateCheckpointAsync(
@@ -452,6 +541,7 @@ public abstract class ProjectionCheckpointDbContext(DbContextOptions options) : 
         string position,
         DateTimeOffset startedAt,
         TimeSpan processingTimeout,
+        long generation,
         CancellationToken ct)
     {
         // v33 P3：同 TryStartAsync 的非负守卫——本方法是租约创建的唯一汇聚点，防御未来
@@ -464,7 +554,10 @@ public abstract class ProjectionCheckpointDbContext(DbContextOptions options) : 
             sourceName,
             position,
             ProjectionCheckpointStatus.Processing,
-            startedAt);
+            startedAt)
+        {
+            Generation = generation
+        };
         checkpoint.MarkProcessing(startedAt, processingTimeout); // set LeaseUntil + Revision
         ProjectionCheckpoints.Add(checkpoint);
 
@@ -573,7 +666,8 @@ public abstract class ProjectionCheckpointDbContext(DbContextOptions options) : 
                 ct).ConfigureAwait(false);
             if (current is null
                 || current.Status != ProjectionCheckpointStatus.Processing
-                || current.Revision != checkpoint.Revision)
+                || current.Revision != checkpoint.Revision
+                || current.Generation != checkpoint.Generation)
             {
                 if (current is not null)
                     Entry(current).State = EntityState.Detached;
@@ -602,6 +696,7 @@ public abstract class ProjectionCheckpointDbContext(DbContextOptions options) : 
                 && x.SourceName == checkpoint.SourceName
                 && x.Position == checkpoint.Position
                 && x.Revision == checkpoint.Revision
+                && x.Generation == checkpoint.Generation
                 && x.Status == ProjectionCheckpointStatus.Processing)
             .ExecuteUpdateAsync(s => s
                 .SetProperty(x => x.LeaseUntil, leaseUntil)

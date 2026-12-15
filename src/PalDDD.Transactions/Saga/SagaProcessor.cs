@@ -61,7 +61,7 @@ TState> : PeriodicBackgroundProcessor
 
     protected override async ValueTask ExecuteTickAsync(CancellationToken ct)
     {
-        using var scope = ScopeFactory.CreateScope();
+        await using var scope = ScopeFactory.CreateAsyncScope();
         var processor = scope.ServiceProvider.GetRequiredService<SagaTimeoutProcessor<TState>>();
         await processor.CheckTimeoutsAsync(ct).ConfigureAwait(false);
     }

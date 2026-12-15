@@ -96,6 +96,57 @@ public sealed class OutboxBatchMarkPartialHitTests
         await Assert.That(message.LockedBy).IsNull();
     }
 
+    /// <summary>R16：另一处理者同刻完成的确认不得被本批部分命中的回滚撤销。</summary>
+    [Test]
+    public async Task Dapper_SameTimestampOtherWorkerCompletion_IsNotRolledBack()
+    {
+        await using var conn = new SqliteConnection("Data Source=:memory:");
+        await conn.OpenAsync();
+        await conn.ExecuteAsync(Ddl);
+
+        var now = DateTimeOffset.UtcNow;
+        var until = now.AddMinutes(1);
+        var first = PalUlid.New();
+        var second = PalUlid.New();
+        await conn.ExecuteAsync(
+            "INSERT INTO outbox_messages (id, type, payload, status, retry_count, created_at, locked_by, locked_until) "
+            + "VALUES (@a, 't', X'01', 0, 0, @at, 'w', @until), (@b, 't', X'02', 0, 0, @at, 'w', @until)",
+            new { a = first.ToString(), b = second.ToString(), at = now.ToString("O"), until = until.ToString("O") });
+
+        var store = new DapperOutboxStore(conn, DapperDbType.Sqlite);
+        // B 接管第二条并完成（使用与 A 相同的 processedAt）
+        await conn.ExecuteAsync(
+            "UPDATE outbox_messages SET locked_by = 'b' WHERE id = @id", new { id = second.ToString() });
+        var bMessage = new OutboxMessage
+        {
+            Id = second,
+            Type = "t",
+            Payload = [2],
+            Status = OutboxStatus.Pending,
+            RetryCount = 0,
+            LockedBy = "b",
+            LockedUntil = until,
+        };
+        await store.MarkProcessedAsync(bMessage, now);
+
+        var m1 = NewMessage(first, until);
+        var m2 = NewMessage(second, until);
+        var result = await store.MarkProcessedBatchAsync([m1, m2], now);
+
+        await Assert.That(result).IsEqualTo(0)
+            .Because("部分命中整批回滚，净变更数为 0");
+        var firstStatus = await conn.ExecuteScalarAsync<int>(
+            "SELECT status FROM outbox_messages WHERE id = @id", new { id = first.ToString() });
+        var secondStatus = await conn.ExecuteScalarAsync<int>(
+            "SELECT status FROM outbox_messages WHERE id = @id", new { id = second.ToString() });
+        await Assert.That(firstStatus).IsEqualTo((int)OutboxStatus.Pending);
+        await Assert.That(secondStatus).IsEqualTo((int)OutboxStatus.Processed)
+            .Because("B 同刻完成的确认不得被 A 的回滚撤销（修前按 processed_at 回滚把两条都打回 Pending）");
+
+        var pending = await store.GetPendingMessagesAsync(10, 10, default);
+        await Assert.That(pending.Count).IsEqualTo(1);
+    }
+
     private static OutboxMessage NewMessage(PalUlid id, DateTimeOffset until) => new()
     {
         Id = id,

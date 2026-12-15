@@ -69,9 +69,12 @@ public interface ICommandHandler<TCommand, TResponse> : IHandler
         var task = HandleAsync((TCommand)request, ct);
         if (task.IsCompletedSuccessfully)
         {
+            // R21（2026-12-15 评审）：同步成功也必须消费一次结果——IValueTaskSource 形态的
+            // 处理器依赖 GetResult 归还源码租约（修前 Unit 快速路径跳过读取，源码未消费）。
+            var result = task.Result;
             if (typeof(TResponse) == typeof(Core.Unit))
                 return new ValueTask<object?>(UnitBox.Shared);
-            return new ValueTask<object?>(task.Result);
+            return new ValueTask<object?>(result);
         }
         return AwaitAndBox(task);
 

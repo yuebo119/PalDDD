@@ -124,6 +124,14 @@ CREATE TABLE projection_checkpoints (
 );
 CREATE INDEX idx_checkpoint_status ON projection_checkpoints(projection_name, source_name, status);
 
+-- R10（2026-12-15 评审）：投影与源的持久代号（重置递增，旧代租约请求不得确认新代工作）
+CREATE TABLE projection_checkpoint_epochs (
+    projection_name   TEXT    NOT NULL,
+    source_name       TEXT    NOT NULL,
+    generation        BIGINT  NOT NULL DEFAULT 0,
+    PRIMARY KEY (projection_name, source_name)
+);
+
 -- ── 序列缓存（2026-10-21）──
 -- BIGSERIAL 背后的序列默认 CACHE 1：每次 nextval 推进序列页并落 WAL，高写入下成为
 -- 单点争用。这两列只作代理键/全局排序（EventLog 位置预留器本就按块跳号），允许进程

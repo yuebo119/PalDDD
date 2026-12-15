@@ -157,9 +157,11 @@ internal static class MessageBatchPump
                     ct).ConfigureAwait(false);
 
         var pumpCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        // R19（2026-12-15 评审）：不把取消令牌传给 Task.Run——若订阅在泵尚未调度前就被
+        // 取消/释放，带令牌的 Task.Run 会直接以 Canceled 结束而不执行 PumpAsync，其
+        // finally 的通道余项结算永不运行（条目静默不确认）。PumpAsync 自身观察令牌。
         var pump = Task.Run(
-            () => PumpAsync(channel.Reader, handler, maxBatchSize, delay, onHandlerError, pumpCts.Token),
-            pumpCts.Token);
+            () => PumpAsync(channel.Reader, handler, maxBatchSize, delay, onHandlerError, pumpCts.Token));
         return new BatchSubscription(inner, () => channel.Writer.TryComplete(), pumpCts, pump);
     }
 
@@ -203,11 +205,17 @@ internal static class MessageBatchPump
                 Add(first, batch, batchAcks);
                 // 单调时间戳而非墙钟：组批窗口只度量相对间隔，不受系统时钟调整影响。
                 var deadline = Stopwatch.GetTimestamp() + windowTicks;
+                var stopForCancellation = false;
                 using (var windowCts = CancellationTokenSource.CreateLinkedTokenSource(ct))
                 {
                     windowCts.CancelAfter(maxDelay);
                     while (batch.Count < maxBatchSize)
                     {
+                        if (ct.IsCancellationRequested)
+                        {
+                            stopForCancellation = true;
+                            break;
+                        }
                         if (reader.TryRead(out var next))
                         {
                             Add(next, batch, batchAcks);
@@ -226,9 +234,13 @@ internal static class MessageBatchPump
                         {
                             readable = false;
                         }
-                        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+                        catch (OperationCanceledException)
                         {
-                            break; // 窗口到期（非关停）
+                            // R19（2026-12-15 评审）：窗口到期或关停取消——已从通道取出的当前批
+                            // 不得静默丢失。取消时由下方统一结算（requeue:false，与通道余项同口径）。
+                            if (ct.IsCancellationRequested)
+                                stopForCancellation = true;
+                            break;
                         }
 
                         if (!readable)
@@ -239,6 +251,13 @@ internal static class MessageBatchPump
 #pragma warning restore S907
                         }
                     }
+                }
+
+                if (stopForCancellation)
+                {
+                    // R19：停止接收后由泵统一结算当前列表（handler 未接手）与通道余项（finally）。
+                    await RejectBatchAcksAsync(batchAcks).ConfigureAwait(false);
+                    break;
                 }
 
             BatchReady:
@@ -323,6 +342,27 @@ internal static class MessageBatchPump
                 }
             }
         }
+    }
+
+    /// <summary>
+    /// R19：关停时结算已取出但未交给 handler 的当前批（逐条确认器聚合后统一 requeue:false，
+    /// 与 finally 通道余项口径一致；结算失败不阻止退出）。
+    /// </summary>
+    private static async ValueTask RejectBatchAcksAsync(List<IMessageAck> batchAcks)
+    {
+        if (batchAcks.Count == 0)
+            return;
+        var batchAck = new MessageBatchAck([.. batchAcks]);
+        try
+        {
+            if (!batchAck.IsSettled)
+                await batchAck.RejectAsync(requeue: false, ct: CancellationToken.None).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is OperationCanceledException or ChannelClosedException or ObjectDisposedException)
+        {
+            // 关停路径：结算失败不阻止订阅释放（与 finally 通道余项同口径）。
+        }
+        batchAcks.Clear();
     }
 
     private static void Add<TMessage>(

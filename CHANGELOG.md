@@ -14,7 +14,17 @@
 
 停发 OutboxHealth 包、NuGet 凭证迁至 Trusted Publishing，新增两道门禁并勘正 ADR-036 时点；本轮追加一批热路径性能修复（消费循环吞吐、续租开销、内存栈积压成本）。
 
-### 行为变更
+### 破坏性/行为变更
+
+- **EF Core 事件日志改用「序号行 + 事件同事务提交」的严格提交序**：升级后请注意——关系型 provider 的 `AppendAsync` 不再使用 Hi/Lo chunk 预分配：每次追加在显式事务内锁定 `GlobalPositionAllocators` 单行序号、分配连续位置并与事件 INSERT 同事务提交（并发写者按行锁串行化；滚动升级前已存在的 Hi/Lo 间隙仍兼容，读取按位置过滤）。由此 `GlobalPosition` 的分配序与提交序一致，并发写入时按位置续读 `ReadAllAsync` 不再漏读；追加失败/回滚时位置随事务回退不再留下间隙。影响：单次追加始终开启一个显式事务（不再走 EF 单语句免事务路径），高并发写入在序号行上串行；`EventLogPositionReserver` 构造参数在关系型路径不再被使用，非关系型 provider（InMemory 等）保留原 Hi/Lo 行为。`EventLogStatementCountTests` 的「单事件不开启事务」断言已改为「单事件开启 1 次事务」。
+
+- **投影检查点重置引入持久代号（`Generation`）**：升级后请注意——`ResetAsync` 之前创建的投影租约对象在重置后迟到完成时，此前会因 `Revision` 从 1 重新计数而把新代检查点误标为 `Completed`；现在每个「投影 + 源」维护持久代号，重置递增代号，租用/续期/完成/失败的条件更新同时比较代号与 `Revision`，旧代请求静默失效。Dapper/PalORM 栈新增 `projection_checkpoint_epochs` 表（升级前必须执行 `docs/sql/migration-2026-12-15-projection-checkpoint-epochs.md` 的 DDL，否则相关调用因表不存在失败）；EF Core 栈模型新增 `ProjectionCheckpointEpoch` 实体（表 `ProjectionCheckpointEpochs`）与检查点 `Generation` 并发令牌列（已部署库需生成迁移或手工加表加列）。公共 API 快照新增 `ProjectionCheckpoint.Generation`（init）、`Rehydrate` 可选尾参 `generation` 与 `ProjectionCheckpointEpoch` 类型。
+
+- **Dapper 事件日志一次逻辑追加默认原子，SQLite 超过 64 条改分块多行插入**：升级后请注意——修前 SQLite 单次追加超过 64 条退化为逐条 INSERT，且未传外部事务时中途唯一冲突会留下前半批（65/128 条失败分别残留 64/127 行）；现在所有方言的多语句路径（SQLite >64 分块、PG/MySQL 超行上限分块与逐条路径）在无外部事务时自建事务，失败整体回滚；调用方已传事务时回滚责任仍归调用方。入口新增取消令牌检查（已取消令牌不再写入）。SQLite 65 条以上的单次追加由逐条往返改为每 64 条一条多行 INSERT（分配与往返大幅下降）。有外部事务依赖「前半批可见」的调用方需改按整批原子处理。
+
+- **Outbox 并发路径单条反序列化失败不再中断整批；确认失败达重试上限转死信**：升级后请注意——`DeliveryMode=Auto` 并发流水线中某条 payload 反序列化抛异常，此前逃逸到整批外层 catch，中断后续消息发布并跳过完成队列排空（已发布消息标记丢失、整批仍持锁）；现在该条按统一退避/死信车道处理，其余消息照常发布与确认。批量确认（`MarkProcessedBatchAsync`）抛异常时，此前无条件 `ReleaseForRetryAsync` 使 `RetryCount` 到达 `MaxRetryCount` 的行停在 `Pending`（既不可租、又不在死信终态查询中）；现在遵守重试上限分支，耗尽转 `Dead`（可经 `RequeueDeadAsync` 人工重排），未耗尽才退避释放。Dapper/PalORM 批量标记部分命中的回滚改为保存点回滚本批自己的写入（仅恢复仍属本批租约行的调度时间），不再撤销其他处理者同刻完成的确认。
+
+- **Saga 终态不重开、步骤替换快照须保留租用身份**：升级后请注意——`Completed`/`Compensated`/`CompensationFailed` 终态 Saga 再收到普通事件时不再命中状态步骤重放业务与重复补偿（`CurrentState` 残留旧状态名此前会命中）；步骤返回新状态实例时必须保留租用的 `SagaId`（否则抛 `InvalidOperationException`，`Version` 默认归一为租用版本），且 `Version > 0` 的推进在版本不匹配时直接返回冲突而不再回退 INSERT 新行。EF Core 单笔租用 `TryLeaseAsync` 现在返回跟踪实体（修前 Detached 使 `ExecuteLeasedAsync` 保存恒返回 0、误报租约丢失且不落库），并在回读后核对仍归本 owner 持有。
 
 - **`ReadAllAsync` 返回集合收窄到提交水位以内（Dapper/PalORM/EF Core 栈）**：升级后请注意——事件日志的 `global_position` 按取号顺序分配、按提交顺序可见，并发写入时读者可能在位置 6 已可见而位置 5 仍在途时读到 6 并把续读游标推到 6，随后提交的位置 5 永久漏读。Dapper、PalORM 与 EF Core 栈现在每次追加成功后把提交水位推进到本批最大位置，`ReadAllAsync` 只返回水位以内的行。并发写入时返回集合比升级前略小（追加已提交而水位推进语句尚未执行的窗口），读者须支持按游标续读，不得假定一次读取拿到全部。Dapper/PalORM 的启用条件是调用方执行 `docs/sql/migration-2026-12-13-event-log-watermark.md` 的建表 DDL；EF Core 栈的水位表由模型定义，新库经 `EnsureCreated` 或迁移自动建表，已部署的库需生成迁移或手工执行同一 DDL。非关系型 EF 提供方（InMemory 等）无提交水位概念，直接跳过水位推进与读取并计入同一指标；未建表时读写行为与升级前一致，并累加 `paldd.eventlog.watermark_skipped` 指标。
 
@@ -45,6 +55,12 @@
 - **Dapper 栈 SQLite 连接默认启用外键**：升级后请注意——`DapperConfiguration.Create(DapperDbType.Sqlite, ...)` 与 `AddPalDapperTransactions(DapperDbType.Sqlite, ...)` 产出的连接现在默认 `foreign_keys=1`，与 `AddPalSqlite` 同口径。此前该入口不设外键，孤儿行与删除父行静默放行；依赖宽松写入的调用方需在连接串显式 `Foreign Keys=False`。
 
 ### 变更要点
+
+- **评测修复批次（2026-12-15）**：除上方行为变更外，本批还修复——EF 事件日志保存取消后清理残留 Added 跟踪条目（R02）；Saga 观察者抛 `TaskCanceledException` 不再触发业务重试/补偿（R08）；Dapper EventLog 入口取消令牌生效（R04）；投影重建尾批被持有正确返回 `StoppedForLease`（R11）、非法配置在 Reset 之前拒绝（R12）、`ProjectionReplayed`/`ProjectionFailed` 双计数修正（R13，处理器单一记账，批宽 1/2/1000 总量一致）；InMemory Outbox 调度代号使旧队列项不能提前租出重排消息（R17）、重试上限调高后可重排受限消息（R18）；批量泵在组批等待关停时结算已取出的当前批与通道余项（R19）；Dispatcher/后台处理器自建作用域改异步释放（R20）与 Unit 快速路径消费 `ValueTask` 源码结果（R21）；显式 `AddPalEventHandler` 保留注册事件类型使逆变实现可派发且不广播未订阅派生类型（R22）；`JsonMessageSerializer` 直写外部缓冲后释放目标引用（R23）；消息演进每步校验转换器返回类型（R24）；MySQL 批量分片预算按每个偏移重新累加（跨段不再超 8 MiB 目标）；InMemory 幂等存储按到期时间增量清理过期记录（保留活跃租约、旧索引不删新代）；单笔 Saga 租约回读核对仍归本 owner 持有（Dapper/PalORM/EF）。
+
+- **Outbox 空批不建调度与活动**：空租用直接返回无积压，不再解析投递策略、不再创建处理 Activity（Auto 约 2.7 KB/次、Serial 约 232 B/次降至接近空租用成本）；租用故障指标与动态选项读取保持在早退之前。
+
+- **规约构树改为单次参数绑定**：内置 `And`/`Or`/`Not` 组合树用显式栈一次展开，每个叶子只调一次 `ToExpression` 且仅替换自由参数；左结合 `And` 链 64 条件的参数访问从 2,079 次降为每叶一次，常见 1–2 条件仍走直接路径，第三方 `ISpecification` 叶保持原入口。
 
 - **Kafka 批量位点提交与 Retention 条件并行**：Kafka 确认路径按分区聚合位点后单次提交；`IRetentionStore` 新增方言条件并行能力，`RetentionProcessor` 按方言并行清理。〔内部〕
 - **遥测工厂无监听短路与续跑头长上限**：`PalDiagnostics` 的流式读/写入口在无监听时短路构造；detached 流式端点对 `Last-Event-ID` 增加长度上限（超长直接 400）。〔内部〕
@@ -150,7 +166,7 @@
 
 - **PalORM 升级到 7.0.0**：PalORM 五个包由 6.9.0 升级到 7.0.0（跨主版本；当时是可安装的最新版）。7.0.0 的三条破坏性行为变更对本仓均未触及——本仓只经 `DataSession` 的 `ScalarAsync` / `ExecuteAsync` / `QueryAsync` 与参数化语句访问数据库，不构造 QueryBuilder 链，因此「Select 配 ToPageAsync 抛异常」「UPDATE 拒绝 Select/WithCache/AsSplitQuery」两处收紧无调用面；第三条（PG 批分页连接故障后自愈）是行为改善，无需适配。其余为内部修复（元数据缓存原子化、熔断写读序、共享连接所有权、首行读同步分流、存储过程同步分支判死）。验证：编译 0 警告、PalORM 面板 144 通过 0 失败、AOT 样本实跑通过。〔内部〕
 
-### 变更要点（前置批次）
+### 变更要点
 
 - **停发 OutboxHealth 包**：`PalDDD.Hosting.AspNetCore.OutboxHealth` 改 `<IsPackable>false</IsPackable>` 停止发新包（源码与 `AddPalOutboxHealthCheck()` 入口保留）。其"避免 Hosting 传递引用 Transactions"的目标未兑现（主包仍因内置同款检查引用 Transactions），拆依赖判为不做，独立发布面无收益。可打包包数 36→35，README、`docs/features.md`、`docs/release.md`、`release.yml` 的 `EXPECTED` 已同步。
 

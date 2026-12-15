@@ -579,10 +579,37 @@ public static class ServiceRegistration
         // 同 handler 双调仍防重、不同 handler 均保留）；具体注册保持 TryAddScoped。
         services.TryAddScoped<THandler>();
         services.TryAddEnumerable(ServiceDescriptor.Scoped<Message.IEventHandler<TEvent>, THandler>());
-        // 注册到非泛型接口以便 IterativeDomainEventDispatcher 通过 IEnumerable<IEventHandler> 聚合
-        services.TryAddEnumerable(ServiceDescriptor.Scoped<Message.IEventHandler, THandler>());
+        // R22（2026-12-15 评审）：注册到非泛型接口以便 IterativeDomainEventDispatcher 聚合时
+        // 必须保留显式注册的事件类型。修前直接注册 THandler——当 THandler 实现的是逆变基类
+        // 接口（如 IEventHandler<DomainEvent>）时，IEventHandler.EventType 暴露的是实现形参
+        // DomainEvent，派发器按精确运行时类型键查 Paid 恒不命中（0 次调用）。适配器以显式
+        // TEvent 作为 EventType 并把调用转换为闭合泛型调用，精确匹配语义保持不变（未显式
+        // 订阅的派生类型不广播）。
+        services.TryAddEnumerable(ServiceDescriptor.Scoped<Message.IEventHandler, ExplicitEventHandlerAdapter<TEvent, THandler>>());
         return services;
     }
+}
+
+/// <summary>
+/// R22（2026-12-15 评审）：显式领域事件注册适配器——把非泛型 <see cref="Message.IEventHandler"/>
+/// 聚合项的 <see cref="Message.IEventHandler.EventType"/> 固定为显式注册的 <typeparamref name="TEvent"/>，
+/// 调用转发到闭合泛型接口（AOT 安全，零反射）。同 scope 内解析到经 DI 注册的同一 <typeparamref name="THandler"/> 实例。
+/// </summary>
+internal sealed class ExplicitEventHandlerAdapter<TEvent,
+    [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicConstructors)]
+THandler> : Message.IEventHandler
+    where TEvent : Core.DomainEvent
+    where THandler : class, Message.IEventHandler<TEvent>
+{
+    private readonly THandler _inner;
+
+    public ExplicitEventHandlerAdapter(THandler inner)
+        => _inner = inner;
+
+    public ValueTask HandleAsync(Core.DomainEvent @event, CancellationToken ct)
+        => ((Message.IEventHandler<TEvent>)_inner).HandleAsync((TEvent)@event, ct);
+
+    public Type EventType => typeof(TEvent);
 }
 
 // ═══════════════════════════════════════════════════════════════

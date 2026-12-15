@@ -11,6 +11,42 @@ public sealed class InMemoryIdempotencyStore : IIdempotencyStartOrGetStore
 {
     private readonly Lock _lock = new();
     private readonly Dictionary<Key, IdempotencyRecord> _records = [];
+    // 幂等记录寿命（2026-12-15 评审）：到期时间增量清理索引——修前过期行只在同键再次
+    // 访问时顺带删除，持续使用一次性键时长驻进程的过期记录永不释放。队列项带代号（token）
+    // 防止旧索引项删除替换后的新代记录；处理中的活跃租约保留（租约到期后再清理）。
+    private const int ExpiryCleanupBatch = 16;
+    private readonly PriorityQueue<(Key Key, long Token), DateTimeOffset> _expiryQueue = new();
+    private readonly Dictionary<Key, long> _generations = [];
+    private long _seq;
+
+    private void EnqueueExpiryLocked(Key key, IdempotencyRecord record)
+    {
+        var token = ++_seq;
+        _generations[key] = token;
+        _expiryQueue.Enqueue((key, token), record.ExpiresAt);
+    }
+
+    private void CleanupExpiredLocked(DateTimeOffset now)
+    {
+        for (var steps = 0; steps < ExpiryCleanupBatch && _expiryQueue.TryPeek(out _, out var due); steps++)
+        {
+            if (due > now)
+                break;
+            var (key, token) = _expiryQueue.Dequeue();
+            if (!_generations.TryGetValue(key, out var currentToken) || currentToken != token)
+                continue; // 旧索引项：同键已被新代替换，不得影响当前记录
+            if (!_records.TryGetValue(key, out var current) || current.ExpiresAt > now)
+                continue;
+            if (current.Status == IdempotencyRecordStatus.Processing && current.LockedUntil > now)
+            {
+                // 保留处理中的活跃租约：租约到期后重新进入清理
+                _expiryQueue.Enqueue((key, token), current.LockedUntil);
+                continue;
+            }
+            _records.Remove(key);
+            _generations.Remove(key);
+        }
+    }
 
     public ValueTask<IdempotencyRecord?> GetAsync(
         string operationName,
@@ -23,6 +59,7 @@ public sealed class InMemoryIdempotencyStore : IIdempotencyStartOrGetStore
 
         lock (_lock)
         {
+            CleanupExpiredLocked(now);
             var recordKey = new Key(operationName, key);
             if (!_records.TryGetValue(recordKey, out var record))
                 return ValueTask.FromResult<IdempotencyRecord?>(null);
@@ -34,6 +71,7 @@ public sealed class InMemoryIdempotencyStore : IIdempotencyStartOrGetStore
                 // EFCore 版刻意不在读路径删（物理清理属应用侧职责，避免读事务副作用）。
                 // 两版对外语义一致：过期记录对调用方不可见。
                 _records.Remove(recordKey);
+                _generations.Remove(recordKey);
                 return ValueTask.FromResult<IdempotencyRecord?>(null);
             }
 
@@ -66,12 +104,14 @@ public sealed class InMemoryIdempotencyStore : IIdempotencyStartOrGetStore
 
         lock (_lock)
         {
+            CleanupExpiredLocked(now);
             var recordKey = new Key(operationName, key);
             if (_records.TryGetValue(recordKey, out var existing))
             {
                 if (existing.ExpiresAt <= now)
                 {
                     _records.Remove(recordKey);
+                    _generations.Remove(recordKey);
                 }
                 else if (existing.Status == IdempotencyRecordStatus.Failed
                     || (existing.Status == IdempotencyRecordStatus.Processing && existing.LockedUntil <= now))
@@ -91,6 +131,7 @@ public sealed class InMemoryIdempotencyStore : IIdempotencyStartOrGetStore
                         now.Add(policy.Retention),
                         now);
                     _records[recordKey] = successor;
+                    EnqueueExpiryLocked(recordKey, successor);
                     return ValueTask.FromResult(
                         new IdempotencyStartResult(IdempotencyStartOutcome.Started, successor));
                 }
@@ -109,6 +150,7 @@ public sealed class InMemoryIdempotencyStore : IIdempotencyStartOrGetStore
                 now.Add(policy.Retention),
                 now);
             _records.Add(recordKey, record);
+            EnqueueExpiryLocked(recordKey, record);
             return ValueTask.FromResult(
                 new IdempotencyStartResult(IdempotencyStartOutcome.Started, record));
         }

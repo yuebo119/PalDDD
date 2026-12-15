@@ -117,3 +117,11 @@ CREATE TABLE projection_checkpoints (
     PRIMARY KEY (projection_name, source_name, position),
     INDEX idx_checkpoint_status (projection_name, source_name, status)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+-- R10（2026-12-15 评审）：投影与源的持久代号（重置递增，旧代租约请求不得确认新代工作）
+CREATE TABLE projection_checkpoint_epochs (
+    projection_name   VARCHAR(255) NOT NULL,
+    source_name       VARCHAR(255) NOT NULL,
+    generation        BIGINT NOT NULL DEFAULT 0,
+    PRIMARY KEY (projection_name, source_name)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;

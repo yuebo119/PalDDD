@@ -79,7 +79,7 @@ public sealed class InboxBatchConsumer<TMessage>
         return _broker.SubscribeBatchAsync<TMessage>(
             async (batch, token) =>
             {
-                using var scope = _scopeFactory.CreateScope();
+                await using var scope = _scopeFactory.CreateAsyncScope();
                 var processor = scope.ServiceProvider.GetRequiredService<InboxProcessor>();
                 var items = new (string MessageId, TMessage Message)[batch.Count];
                 for (var i = 0; i < batch.Count; i++)

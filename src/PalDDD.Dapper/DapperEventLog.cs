@@ -83,6 +83,9 @@ public sealed class DapperEventLog : IEventLog, IEventLogVersionReader
         ArgumentException.ThrowIfNullOrWhiteSpace(streamName);
         ArgumentNullException.ThrowIfNull(events);
         if (events.Count == 0) throw new ArgumentException("至少需要一个事件。", nameof(events));
+        // R04（2026-12-15 评审）：入口先检查取消令牌——传已取消令牌时不得写入任何行
+        //（修前令牌被忽略，已取消调用仍写入 1 行）。
+        cancellationToken.ThrowIfCancellationRequested();
 
         // v37 P3：写侧观测（镜像 v36 PalOrmEventLog 修复形态，对齐 EventLogDbContext 与
         // InMemoryEventLog 的 StartEventLogAppend 形态）——Dapper 路径此前完全无 Activity/
@@ -90,7 +93,7 @@ public sealed class DapperEventLog : IEventLog, IEventLogVersionReader
         //（并发冲突等异常路径不计数，与 EFCore/PalORM 姊妹一致）
         using var activity = PalActivitySource.StartEventLogAppend(streamName, events.Count);
 
-        var result = await AppendCoreAsync(streamName, expectedVersion, events).ConfigureAwait(false);
+        var result = await AppendCoreAsync(streamName, expectedVersion, events, cancellationToken).ConfigureAwait(false);
 
         // T2-01（ADR-042 勘正版）：追加成功后把提交水位推进到本批最大位置。
         // T3-09：append 已提交后水位只是一条辅助语句——用独立令牌并降级失败，
@@ -110,8 +113,12 @@ public sealed class DapperEventLog : IEventLog, IEventLogVersionReader
     private async ValueTask<AppendEventsResult> AppendCoreAsync(
         string streamName,
         ExpectedStreamVersion expectedVersion,
-        IReadOnlyList<EventData> events)
+        IReadOnlyList<EventData> events,
+        CancellationToken cancellationToken)
     {
+        // R04：进入任何写入前检查取消令牌（命令重载不接受 ct——Dapper.AOT 约束；以显式
+        // 检查点覆盖入口与写入前两个时机）。
+        cancellationToken.ThrowIfCancellationRequested();
         // I（2026-10-10 优化轮，r3 实证后收窄为 PG 门控）：单事件原子追加快路径——
         // INSERT..SELECT 子查询在服务端原子计算 MAX(stream_version)+1，读+插单往返（原路径
         // MAX 预查 + INSERT 两次往返），同时消除该子路径的 TOCTOU 窗口。**方言门控依据
@@ -222,7 +229,8 @@ public sealed class DapperEventLog : IEventLog, IEventLogVersionReader
             && _dbType == DapperDbType.PostgreSql
             && expectedVersion.Kind != ExpectedStreamVersionKind.Any)
         {
-            return await AppendEventBatchPostgreSqlAtomicAsync(streamName, expectedVersion, now, events).ConfigureAwait(false);
+            return await AppendEventBatchPostgreSqlAtomicAsync(
+                streamName, expectedVersion, now, events, Tx, cancellationToken).ConfigureAwait(false);
         }
 
         // 📐 事务契约（P2 定案声明）：批量追加的原子性由调用方事务保证——传入
@@ -272,40 +280,68 @@ public sealed class DapperEventLog : IEventLog, IEventLogVersionReader
         // 占位符数，不约束单语句字节数；二进制参数经 MySQL 文本协议十六进制编码放大
         // 约一倍，4000 行 × 16 KB payload 实测 132 MB packet（默认 max_allowed_packet
         // 64 MB 直接拒绝）。预算固定 8 MB 原始数据（编码后约 16 MB，留 4 倍余量）。
-        var batchRowLimit = EffectiveBatchRowLimit(_dbType, events);
+        var batchRowLimit = EffectiveBatchRowLimit(_dbType, events, start: 0);
         if (events.Count > 1 && batchRowLimit > 0)
         {
             if (events.Count <= batchRowLimit)
             {
                 if (_dbType == DapperDbType.MySql)
-                    return await AppendEventBatchMySqlAsync(streamName, expectedVersion, currentVersion, version, now, events).ConfigureAwait(false);
-                return await AppendEventBatchAsync(streamName, expectedVersion, currentVersion, version, now, events).ConfigureAwait(false);
+                    return await AppendEventBatchMySqlAsync(
+                        streamName, expectedVersion, currentVersion, version, now, events, Tx, cancellationToken).ConfigureAwait(false);
+                return await AppendEventBatchAsync(
+                    streamName, expectedVersion, currentVersion, version, now, events, Tx, cancellationToken).ConfigureAwait(false);
             }
 
-            // SQLite 维持逐条：仓库已有实测（1000 行逐条 4ms vs 多行 VALUES 14ms，慢 3.5×），
-            // 大语句构造与解析成本超过省下的命令执行；PG/MySQL 超过行上限原会退化逐条，
-            // 这里改为按上限分块，每块一条多行语句，语句数从 O(k) 降到 O(k/limit)。
-            if (_dbType != DapperDbType.Sqlite)
+            // R03（2026-12-15 评审）+ 性能 A（2026-12-15 评审）：超过单条语句行上限时按上限
+            // 分块，每块一条多行语句（消除 SQLite > 64 条退化为逐条的成本突变）；无外部事务
+            // 时自建事务，保证一次逻辑追加默认原子（修前 SQLite 65/128 条失败留 64/127 行）。
+            // 有外部事务时回滚责任归调用方（文档已在事务契约声明）。
+            // MySQL payload 预算按每个偏移重新累加（修前复用首段步长：1+1+5 后次组可累积
+            // 15 MiB 超过 8 MiB 目标）；单条超目标按 1 行块处理（由部署侧 max_allowed_packet 定）。
+            cancellationToken.ThrowIfCancellationRequested();
+            var ownTx = Tx is null ? await _connection.BeginTransactionAsync(cancellationToken).ConfigureAwait(false) : null;
+            var tx = Tx ?? ownTx;
+            try
             {
                 var firstGlobalPosChunked = 0L;
                 var lastGlobalPosChunked = 0L;
-                for (var offset = 0; offset < events.Count; offset += batchRowLimit)
+                for (var offset = 0; offset < events.Count;)
                 {
-                    var count = Math.Min(batchRowLimit, events.Count - offset);
+                    cancellationToken.ThrowIfCancellationRequested();
+                    var chunkStep = _dbType == DapperDbType.MySql
+                        ? EffectiveBatchRowLimit(_dbType, events, offset)
+                        : batchRowLimit;
+                    var count = Math.Min(chunkStep, events.Count - offset);
                     var chunk = SliceEvents(events, offset, count);
                     var chunkCurrentVersion = currentVersion + offset;
                     var chunkFirstVersion = version + offset;
                     var result = _dbType == DapperDbType.MySql
-                        ? await AppendEventBatchMySqlAsync(streamName, expectedVersion, chunkCurrentVersion, chunkFirstVersion, now, chunk).ConfigureAwait(false)
-                        : await AppendEventBatchAsync(streamName, expectedVersion, chunkCurrentVersion, chunkFirstVersion, now, chunk).ConfigureAwait(false);
+                        ? await AppendEventBatchMySqlAsync(streamName, expectedVersion, chunkCurrentVersion, chunkFirstVersion, now, chunk, tx, cancellationToken).ConfigureAwait(false)
+                        : await AppendEventBatchAsync(streamName, expectedVersion, chunkCurrentVersion, chunkFirstVersion, now, chunk, tx, cancellationToken).ConfigureAwait(false);
                     if (offset == 0)
                         firstGlobalPosChunked = result.FirstGlobalPosition;
                     lastGlobalPosChunked = result.LastGlobalPosition;
+                    offset += count;
                 }
-
+                if (ownTx is not null)
+                    await ownTx.CommitAsync(cancellationToken).ConfigureAwait(false);
                 return new AppendEventsResult(
                     streamName, firstVersion, firstVersion + events.Count - 1,
                     firstGlobalPosChunked, lastGlobalPosChunked);
+            }
+            catch
+            {
+                if (ownTx is not null)
+                {
+                    try { await ownTx.RollbackAsync(CancellationToken.None).ConfigureAwait(false); }
+                    catch (Exception rbEx) when (rbEx is InvalidOperationException or System.Data.Common.DbException) { /* 事务已失效 */ }
+                }
+                throw;
+            }
+            finally
+            {
+                if (ownTx is not null)
+                    await ownTx.DisposeAsync().ConfigureAwait(false);
             }
         }
 
@@ -315,74 +351,101 @@ public sealed class DapperEventLog : IEventLog, IEventLogVersionReader
         // 解引用）——与 PalOrmEventLog.cs:74-76 同分叉同声明（省一次遍历，失败点相同仅异常
         // 类型不同）；EF 栈是逐元素 ThrowIfNull 的 ArgumentException。行为 2:1 已知，三方
         // 对齐属独立变更（若做，对齐方向为入口统一 ThrowIfNull）
-        for (int i = 0; i < events.Count; i++)
+        // R03：多条逐条路径无外部事务时自建事务，保证一次逻辑追加默认原子。
+        cancellationToken.ThrowIfCancellationRequested();
+        var loopOwnTx = events.Count > 1 && Tx is null
+            ? await _connection.BeginTransactionAsync(cancellationToken).ConfigureAwait(false)
+            : null;
+        var loopTx = Tx ?? loopOwnTx;
+        try
         {
-            var evt = events[i];
-            long pos;
-            try
+            for (int i = 0; i < events.Count; i++)
             {
-                // 🔬 AOT 实验：参数走 DynamicParameters——1.1.0 List expansion 把匿名对象里的
-                //    byte[]（Payload/Metadata）误判为 IN 列表做 PackListParameters 展开（SQL 变
-                //    行值，SQLite "row value misused"）；byte[] 用显式 DbType.Binary。
-                var dp = new DynamicParameters();
-                dp.Add("EventId", DapperAotInitializer.ToSqliteParameter(evt.EventId));
-                dp.Add("EventIdBin", evt.EventId.ToByteArray(), DbType.Binary);
-                dp.Add("EventName", evt.EventName);
-                dp.Add("StreamName", streamName);
-                dp.Add("StreamVersion", version++);
-                dp.Add("SchemaVersion", evt.SchemaVersion);
-                dp.Add("ContentType", evt.ContentType);
-                // v65 P3 零拷贝路径（对齐 StoredEvent.From 用法）：PayloadArray/MetadataArray
-                // 是 EventData 构造期 ToArray 得到的同一数组实例，EventData 构造后不可变（公开
-                // API 契约，EventData.cs:60-73 声明 internal 消费方只读不写），Dapper 仅读取
-                // 后立即发送——免去每事件 payload/metadata 各一次防御性拷贝。
-                dp.Add("Payload", evt.PayloadArray, DbType.Binary);
-                dp.Add("Metadata", evt.MetadataArray, DbType.Binary);
-                dp.Add("RecordedAt", ToTimeParam(now));
-                // 修复覆盖残留：此前硬编码 null——actor/reason 也从未真正持久化过；
-                // 现按 EventData.Audit 全量映射 6 字段（对齐 PalORM/EFCore）
-                dp.Add("ActorId", evt.Audit.ActorId);
-                dp.Add("Reason", evt.Audit.Reason);
-                dp.Add("CorrelationId", evt.Audit.CorrelationId?.ToString(null, System.Globalization.CultureInfo.InvariantCulture));
-                dp.Add("CausationId", evt.Audit.CausationId?.ToString(null, System.Globalization.CultureInfo.InvariantCulture));
-                dp.Add("TraceParent", evt.Audit.TraceParent);
-                dp.Add("TraceState", evt.Audit.TraceState);
-                pos = await _connection.QuerySingleAsync<long>(sql, dp, Tx).ConfigureAwait(false);
-            }
-            catch (System.Data.Common.DbException ex) when (IsUniqueConstraintViolation(ex))
-            {
-                // P2 修复：TOCTOU 窗口（预检查后并发写入）由唯一索引兜底，转换为统一并发异常。
-                // EventId 冲突误译防护（对齐 EFCore 版）：版本仍满足期望说明是 EventId 唯一
-                // 索引撞（重复事件 ID），原样上抛而非转并发异常
-                // P2 修复（stale version）：冲突后重查实际版本再分类——预检查快照可能已陈旧
-                // P1 修复（八轮评审）：重查必须挂接 Tx——Microsoft.Data.Sqlite 要求
-                // 命令挂接连接的活动事务（传 null 在 UoW 事务内抛 InvalidOperationException，
-                // 吞掉本应转换的并发异常）。PG 事务 aborted（25P02）下同事务重查自身会抛——
-                // 无法分类时保守上抛原始冲突异常（外层事务将回滚，不会产生误判）。
-                long? actualVersion = null;
-                var requerySucceeded = false;
+                cancellationToken.ThrowIfCancellationRequested();
+                var evt = events[i];
+                long pos;
                 try
                 {
-                    actualVersion = await _connection.QueryFirstOrDefaultAsync<long?>(
-                        EventLogSql.MaxVersion, new { name = streamName }, Tx).ConfigureAwait(false);
-                    requerySucceeded = true;
+                    // 🔬 AOT 实验：参数走 DynamicParameters——1.1.0 List expansion 把匿名对象里的
+                    //    byte[]（Payload/Metadata）误判为 IN 列表做 PackListParameters 展开（SQL 变
+                    //    行值，SQLite "row value misused"）；byte[] 用显式 DbType.Binary。
+                    var dp = new DynamicParameters();
+                    dp.Add("EventId", DapperAotInitializer.ToSqliteParameter(evt.EventId));
+                    dp.Add("EventIdBin", evt.EventId.ToByteArray(), DbType.Binary);
+                    dp.Add("EventName", evt.EventName);
+                    dp.Add("StreamName", streamName);
+                    dp.Add("StreamVersion", version++);
+                    dp.Add("SchemaVersion", evt.SchemaVersion);
+                    dp.Add("ContentType", evt.ContentType);
+                    // v65 P3 零拷贝路径（对齐 StoredEvent.From 用法）：PayloadArray/MetadataArray
+                    // 是 EventData 构造期 ToArray 得到的同一数组实例，EventData 构造后不可变（公开
+                    // API 契约，EventData.cs:60-73 声明 internal 消费方只读不写），Dapper 仅读取
+                    // 后立即发送——免去每事件 payload/metadata 各一次防御性拷贝。
+                    dp.Add("Payload", evt.PayloadArray, DbType.Binary);
+                    dp.Add("Metadata", evt.MetadataArray, DbType.Binary);
+                    dp.Add("RecordedAt", ToTimeParam(now));
+                    // 修复覆盖残留：此前硬编码 null——actor/reason 也从未真正持久化过；
+                    // 现按 EventData.Audit 全量映射 6 字段（对齐 PalORM/EFCore）
+                    dp.Add("ActorId", evt.Audit.ActorId);
+                    dp.Add("Reason", evt.Audit.Reason);
+                    dp.Add("CorrelationId", evt.Audit.CorrelationId?.ToString(null, System.Globalization.CultureInfo.InvariantCulture));
+                    dp.Add("CausationId", evt.Audit.CausationId?.ToString(null, System.Globalization.CultureInfo.InvariantCulture));
+                    dp.Add("TraceParent", evt.Audit.TraceParent);
+                    dp.Add("TraceState", evt.Audit.TraceState);
+                    pos = await _connection.QuerySingleAsync<long>(sql, dp, loopTx).ConfigureAwait(false);
                 }
-                catch (System.Data.Common.DbException)
+                catch (System.Data.Common.DbException ex) when (IsUniqueConstraintViolation(ex))
                 {
-                    // 重查失败（如 PG aborted 事务）——放弃分类，走原始异常上抛
+                    // P2 修复：TOCTOU 窗口（预检查后并发写入）由唯一索引兜底，转换为统一并发异常。
+                    // EventId 冲突误译防护（对齐 EFCore 版）：版本仍满足期望说明是 EventId 唯一
+                    // 索引撞（重复事件 ID），原样上抛而非转并发异常
+                    // P2 修复（stale version）：冲突后重查实际版本再分类——预检查快照可能已陈旧
+                    // P1 修复（八轮评审）：重查必须挂接 Tx——Microsoft.Data.Sqlite 要求
+                    // 命令挂接连接的活动事务（传 null 在 UoW 事务内抛 InvalidOperationException，
+                    // 吞掉本应转换的并发异常）。PG 事务 aborted（25P02）下同事务重查自身会抛——
+                    // 无法分类时保守上抛原始冲突异常（外层事务将回滚，不会产生误判）。
+                    long? actualVersion = null;
+                    var requerySucceeded = false;
+                    try
+                    {
+                        actualVersion = await _connection.QueryFirstOrDefaultAsync<long?>(
+                            EventLogSql.MaxVersion, new { name = streamName }, loopTx).ConfigureAwait(false);
+                        requerySucceeded = true;
+                    }
+                    catch (System.Data.Common.DbException)
+                    {
+                        // 重查失败（如 PG aborted 事务）——放弃分类，走原始异常上抛
+                    }
+                    // P3 修复（九轮）：批内前序 INSERT 已推进 MaxVersion（同事务可见），失败事件
+                    // 的赋值版本（version-1）未落库——无外部写入者的基线是 version-2；外部并发
+                    // 写入者只会落在我们的失败点位或更高（>= version-1）。据此分类：命中基线说明
+                    // 是批内 EventId 重复，原样上抛原始异常；超出基线说明存在并发写入者，转统一
+                    // 并发异常。
+                    if (requerySucceeded && (actualVersion ?? -1) >= version - 1)
+                        throw new EventStreamConcurrencyException(streamName, expectedVersion, actualVersion ?? -1);
+                    throw;
                 }
-                // P3 修复（九轮）：批内前序 INSERT 已推进 MaxVersion（同事务可见），失败事件
-                // 的赋值版本（version-1）未落库——无外部写入者的基线是 version-2；外部并发
-                // 写入者只会落在我们的失败点位或更高（>= version-1）。据此分类：命中基线说明
-                // 是批内 EventId 重复，原样上抛原始异常；超出基线说明存在并发写入者，转统一
-                // 并发异常。
-                if (requerySucceeded && (actualVersion ?? -1) >= version - 1)
-                    throw new EventStreamConcurrencyException(streamName, expectedVersion, actualVersion ?? -1);
-                throw;
+
+                if (i == 0) firstGlobalPos = pos;
+                lastGlobalPos = pos; // P1 修复（四轮评审，PD17）：循环内每次更新，不用算术推导（并发下 GlobalPosition 非连续）——对齐 PalORM 版同方法
             }
 
-            if (i == 0) firstGlobalPos = pos;
-            lastGlobalPos = pos; // P1 修复（四轮评审，PD17）：循环内每次更新，不用算术推导（并发下 GlobalPosition 非连续）——对齐 PalORM 版同方法
+            if (loopOwnTx is not null)
+                await loopOwnTx.CommitAsync(cancellationToken).ConfigureAwait(false);
+        }
+        catch
+        {
+            if (loopOwnTx is not null)
+            {
+                try { await loopOwnTx.RollbackAsync(CancellationToken.None).ConfigureAwait(false); }
+                catch (Exception rbEx) when (rbEx is InvalidOperationException or System.Data.Common.DbException) { /* 事务已失效 */ }
+            }
+            throw;
+        }
+        finally
+        {
+            if (loopOwnTx is not null)
+                await loopOwnTx.DisposeAsync().ConfigureAwait(false);
         }
 
         // v37 P3：写侧 metrics（对齐 EventLogDbContext/InMemoryEventLog/PalOrmEventLog 的
@@ -431,6 +494,14 @@ public sealed class DapperEventLog : IEventLog, IEventLogVersionReader
     /// internal：真库用例（bench 探针）与本仓测试经 InternalsVisibleTo 直接验证预算分块。
     /// </summary>
     internal static int EffectiveBatchRowLimit(DapperDbType dbType, IReadOnlyList<EventData> events)
+        => EffectiveBatchRowLimit(dbType, events, start: 0);
+
+    /// <summary>
+    /// 2026-12-15 评审：从 <paramref name="start"/> 偏移重新累加 payload 字节预算——
+    /// 每段分块独立计算（修前复用首段估算步长，后续分段可累积超过 8 MiB 目标）。
+    /// 单条自身超预算时返回 1（单行块；是否被服务端拒绝由部署侧 max_allowed_packet 决定）。
+    /// </summary>
+    internal static int EffectiveBatchRowLimit(DapperDbType dbType, IReadOnlyList<EventData> events, int start)
     {
         var rowLimit = BatchRowLimit(dbType);
         if (dbType != DapperDbType.MySql || rowLimit == 0)
@@ -438,7 +509,7 @@ public sealed class DapperEventLog : IEventLog, IEventLogVersionReader
 
         long bytes = 0;
         var rowsWithinBudget = 0;
-        for (var i = 0; i < events.Count; i++)
+        for (var i = start; i < events.Count; i++)
         {
             var evt = events[i];
             bytes += evt.PayloadArray.Length + (evt.MetadataArray?.Length ?? 0);
@@ -468,8 +539,11 @@ public sealed class DapperEventLog : IEventLog, IEventLogVersionReader
         string streamName,
         ExpectedStreamVersion expectedVersion,
         DateTimeOffset now,
-        IReadOnlyList<EventData> events)
+        IReadOnlyList<EventData> events,
+        DbTransaction? tx,
+        CancellationToken cancellationToken)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         var dp = new DynamicParameters();
         dp.Add("StreamName", streamName);
         dp.Add("RecordedAt", ToTimeParam(now));
@@ -521,17 +595,17 @@ public sealed class DapperEventLog : IEventLog, IEventLogVersionReader
         List<AppendSingleRow> rows;
         try
         {
-            rows = (await _connection.QueryAsync<AppendSingleRow>(sb.ToString(), dp, Tx).ConfigureAwait(false)).ToList();
+            rows = (await _connection.QueryAsync<AppendSingleRow>(sb.ToString(), dp, tx).ConfigureAwait(false)).ToList();
         }
         catch (System.Data.Common.DbException ex) when (IsUniqueConstraintViolation(ex))
         {
-            throw await ClassifyAtomicBatchConflictAsync(streamName, expectedVersion, events, ex).ConfigureAwait(false);
+            throw await ClassifyAtomicBatchConflictAsync(streamName, expectedVersion, events, ex, tx).ConfigureAwait(false);
         }
 
         if (rows.Count != events.Count)
         {
             var actual = await _connection.QueryFirstOrDefaultAsync<long?>(
-                EventLogSql.MaxVersion, new { name = streamName }, Tx).ConfigureAwait(false);
+                EventLogSql.MaxVersion, new { name = streamName }, tx).ConfigureAwait(false);
             throw new EventStreamConcurrencyException(streamName, expectedVersion, actual ?? -1);
         }
 
@@ -549,7 +623,8 @@ public sealed class DapperEventLog : IEventLog, IEventLogVersionReader
         string streamName,
         ExpectedStreamVersion expectedVersion,
         IReadOnlyList<EventData> events,
-        System.Data.Common.DbException original)
+        System.Data.Common.DbException original,
+        DbTransaction? tx)
     {
         long? actual = null;
         bool? eventIdExists = null;
@@ -557,8 +632,8 @@ public sealed class DapperEventLog : IEventLog, IEventLogVersionReader
         try
         {
             actual = await _connection.QueryFirstOrDefaultAsync<long?>(
-                EventLogSql.MaxVersion, new { name = streamName }, Tx).ConfigureAwait(false);
-            eventIdExists = await AnyEventIdExistsAsync(events).ConfigureAwait(false);
+                EventLogSql.MaxVersion, new { name = streamName }, tx).ConfigureAwait(false);
+            eventIdExists = await AnyEventIdExistsAsync(events, tx).ConfigureAwait(false);
             requerySucceeded = true;
         }
         catch (System.Data.Common.DbException)
@@ -591,7 +666,7 @@ public sealed class DapperEventLog : IEventLog, IEventLogVersionReader
 
     /// <summary>批内是否存在任一已落库的 EventId（区分「重放同一事件」与「并发版本冲突」）。
     /// 每块 400 行，避免 PG 占位符上限；查询本身失败由调用方保守回退原始异常。</summary>
-    private async ValueTask<bool> AnyEventIdExistsAsync(IReadOnlyList<EventData> events)
+    private async ValueTask<bool> AnyEventIdExistsAsync(IReadOnlyList<EventData> events, DbTransaction? tx)
     {
         const int chunkRows = 400;
         for (var start = 0; start < events.Count; start += chunkRows)
@@ -610,7 +685,7 @@ public sealed class DapperEventLog : IEventLog, IEventLogVersionReader
             }
             sql.Append(')');
             var existing = await _connection.QuerySingleAsync<int>(
-                sql.ToString(), parameters, Tx).ConfigureAwait(false);
+                sql.ToString(), parameters, tx).ConfigureAwait(false);
             if (existing > 0)
                 return true;
         }
@@ -629,8 +704,11 @@ public sealed class DapperEventLog : IEventLog, IEventLogVersionReader
         long? currentVersion,
         long firstVersion,
         DateTimeOffset now,
-        IReadOnlyList<EventData> events)
+        IReadOnlyList<EventData> events,
+        DbTransaction? tx,
+        CancellationToken cancellationToken)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         // F7 同款声明：events 含 null 元素时此处 NRE（evt.EventId 解引用），失败点与逐条路径相同
         // T2-06（2026-12-13）：PG 走 unnest 数组形态（固定 SQL 文本、16 个参数），
         // SQLite 无数组参数能力，保留多行 VALUES。
@@ -641,7 +719,7 @@ public sealed class DapperEventLog : IEventLog, IEventLogVersionReader
         List<long> positions;
         try
         {
-            positions = (await _connection.QueryAsync<long>(sql, dp, Tx).ConfigureAwait(false)).ToList();
+            positions = (await _connection.QueryAsync<long>(sql, dp, tx).ConfigureAwait(false)).ToList();
         }
         catch (System.Data.Common.DbException ex) when (IsUniqueConstraintViolation(ex))
         {
@@ -653,7 +731,7 @@ public sealed class DapperEventLog : IEventLog, IEventLogVersionReader
             try
             {
                 actualVersion = await _connection.QueryFirstOrDefaultAsync<long?>(
-                    EventLogSql.MaxVersion, new { name = streamName }, Tx).ConfigureAwait(false);
+                    EventLogSql.MaxVersion, new { name = streamName }, tx).ConfigureAwait(false);
                 requerySucceeded = true;
             }
             catch (System.Data.Common.DbException)
@@ -683,13 +761,16 @@ public sealed class DapperEventLog : IEventLog, IEventLogVersionReader
         long? currentVersion,
         long firstVersion,
         DateTimeOffset now,
-        IReadOnlyList<EventData> events)
+        IReadOnlyList<EventData> events,
+        DbTransaction? tx,
+        CancellationToken cancellationToken)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         var (sql, dp) = BuildBatchInsert(streamName, firstVersion, ToTimeParam(now), events, returningGlobalPosition: false);
 
         try
         {
-            await _connection.ExecuteAsync(sql, dp, Tx).ConfigureAwait(false);
+            await _connection.ExecuteAsync(sql, dp, tx).ConfigureAwait(false);
         }
         catch (System.Data.Common.DbException ex) when (IsUniqueConstraintViolation(ex))
         {
@@ -700,7 +781,7 @@ public sealed class DapperEventLog : IEventLog, IEventLogVersionReader
             try
             {
                 actualVersion = await _connection.QueryFirstOrDefaultAsync<long?>(
-                    EventLogSql.MaxVersion, new { name = streamName }, Tx).ConfigureAwait(false);
+                    EventLogSql.MaxVersion, new { name = streamName }, tx).ConfigureAwait(false);
                 requerySucceeded = true;
             }
             catch (System.Data.Common.DbException)
@@ -716,7 +797,7 @@ public sealed class DapperEventLog : IEventLog, IEventLogVersionReader
         var range = await _connection.QuerySingleAsync<PositionRange>(
             EventLogSql.PositionRangeMySql,
             new { name = streamName, from = firstVersion, to = firstVersion + events.Count - 1 },
-            Tx).ConfigureAwait(false);
+            tx).ConfigureAwait(false);
 
         PalMetrics.EventLogAppended.Add(events.Count);
         return new AppendEventsResult(

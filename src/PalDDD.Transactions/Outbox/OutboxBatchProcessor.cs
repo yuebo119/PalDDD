@@ -95,7 +95,6 @@ public sealed class OutboxBatchProcessor
     private async ValueTask<bool> ProcessBatchCoreAsync(CancellationToken ct)
     {
         var options = _options.CurrentValue;
-        var policy = ResolveDeliveryPolicy(options);
         // now 是批次原子时间戳——本批次内所有 MarkProcessed/MarkDead/ReleaseForRetry 共用同一时刻，
         // 保证批次内时间一致性（而非每条消息各取一次 GetUtcNow，避免批次耗时导致的处理时间漂移）。
         var now = _timeProvider.GetUtcNow();
@@ -123,6 +122,12 @@ public sealed class OutboxBatchProcessor
         }
 
         LastLeasedCount = messages.Count;
+        // C（2026-12-15 评审）：空批直接返回无积压——修前空租用后仍解析策略并创建活动
+        // Activity（Auto 2.7KB/次、Serial 232B/次）；动态选项（options）与租用故障可见性
+        // （Lease 外层 catch/指标）保持在早退之前。
+        if (messages.Count == 0)
+            return false;
+        var policy = ResolveDeliveryPolicy(options);
         using var activity = PalActivitySource.StartOutboxProcess(messages.Count);
 
         // C1（perf-opt-sweep）：并行度 >1 时按分区交由 per-worker scope 并行处理（每
@@ -149,7 +154,7 @@ public sealed class OutboxBatchProcessor
                 new ParallelOptions { MaxDegreeOfParallelism = dop, CancellationToken = ct },
                 async (partition, token) =>
                 {
-                    using var childScope = _scopeFactory.CreateScope();
+                    await using var childScope = _scopeFactory.CreateAsyncScope();
                     var worker = childScope.ServiceProvider.GetRequiredService<OutboxBatchProcessor>();
                     var c = await worker.ProcessPartitionAsync(partition, options, policy, now, token).ConfigureAwait(false);
                     lock (aggregate) { aggregate.Add(c); }
@@ -207,17 +212,16 @@ public sealed class OutboxBatchProcessor
                 && _timeProvider.GetElapsedTime(lastFlushAt) < policy.BatchMarkFlushInterval)
                 return;
 
-            var flushed = markPending.Count;
-            // T1-11（2026-12-12 审计）：按真实命中数记账——部分拒绝/整批回滚时未命中行
-            // 计入 retried（会重发），不再按批大小虚增 processed。
-            var marked = await TryFlushBatchMarkAsync(batchMark!, markPending, now, options, flushCt).ConfigureAwait(false);
-            if (marked >= 0)
+            // T1-11（2026-12-12 审计）/ R15（2026-12-15 评审）：按真实处置结果记账——成功
+            // 命中计入 processed，未命中计入 retried；确认失败按重试上限分支分别计 dead/
+            // retried/persistFailed（不再把上限耗尽的 Pending 行留成不可租且非终态）。
+            var outcome = await TryFlushBatchMarkAsync(batchMark!, markPending, now, options, flushCt).ConfigureAwait(false);
+            checked
             {
-                checked { processed += marked; retried += flushed - marked; }
-            }
-            else
-            {
-                checked { retried += flushed; }
+                processed += outcome.Marked;
+                dead += outcome.Dead;
+                retried += outcome.Retried;
+                persistFailed += outcome.PersistFailed;
             }
             lastFlushAt = _timeProvider.GetTimestamp();
         }
@@ -447,17 +451,16 @@ public sealed class OutboxBatchProcessor
                 && _timeProvider.GetElapsedTime(lastFlushAt) < policy.BatchMarkFlushInterval)
                 return;
 
-            var flushed = markPending.Count;
-            // T1-11（2026-12-12 审计）：按真实命中数记账——部分拒绝/整批回滚时未命中行
-            // 计入 retried（会重发），不再按批大小虚增 processed。
-            var marked = await TryFlushBatchMarkAsync(batchMark!, markPending, now, options, flushCt).ConfigureAwait(false);
-            if (marked >= 0)
+            // T1-11（2026-12-12 审计）/ R15（2026-12-15 评审）：按真实处置结果记账——成功
+            // 命中计入 processed，未命中计入 retried；确认失败按重试上限分支分别计 dead/
+            // retried/persistFailed（不再把上限耗尽的 Pending 行留成不可租且非终态）。
+            var outcome = await TryFlushBatchMarkAsync(batchMark!, markPending, now, options, flushCt).ConfigureAwait(false);
+            checked
             {
-                checked { processed += marked; retried += flushed - marked; }
-            }
-            else
-            {
-                checked { retried += flushed; }
+                processed += outcome.Marked;
+                dead += outcome.Dead;
+                retried += outcome.Retried;
+                persistFailed += outcome.PersistFailed;
             }
             lastFlushAt = _timeProvider.GetTimestamp();
         }
@@ -596,7 +599,22 @@ public sealed class OutboxBatchProcessor
                 object? @event = null;
                 if (!raw)
                 {
-                    @event = _serializer.Deserialize(msg.Payload, descriptor);
+                    try
+                    {
+                        @event = _serializer.Deserialize(msg.Payload, descriptor);
+                    }
+                    catch (Exception ex) when (ex is not OperationCanceledException)
+                    {
+                        // R14（2026-12-15 评审）：单条反序列化异常隔离在本条（镜像串行路径逐条
+                        // catch）——修前逃逸到整批外层 catch，中断后续消息发布并跳过完成队列排空
+                        //（已发布消息标记丢失、整批仍持锁）。失败走统一退避/死信车道。
+                        var (kind, persistFailedNow) = await HandlePublishFailureAsync(
+                            msg, ex, msg.RetryCount, now, options, ct).ConfigureAwait(false);
+                        if (kind == PublishFailureKind.Dead) checked { dead++; } else checked { retried++; }
+                        if (persistFailedNow)
+                            checked { persistFailed++; }
+                        continue;
+                    }
                     if (@event is null)
                     {
                         await HandleDeadAsync(msg, "Deserialization returned null").ConfigureAwait(false);
@@ -625,9 +643,17 @@ public sealed class OutboxBatchProcessor
                     var publishValueTask = raw
                         ? _broker.PublishRawAsync(msg.Payload, descriptor, msg.Id, publishContext, ct)
                         : _broker.PublishAsync(@event!, descriptor, msg.Id, publishContext, ct);
-                    publishTask = publishValueTask.IsCompletedSuccessfully
-                        ? Task.CompletedTask
-                        : publishValueTask.AsTask();
+                    if (publishValueTask.IsCompletedSuccessfully)
+                    {
+                        // R21（2026-12-15 评审）：同步成功也必须消费一次结果（IValueTaskSource
+                        // 归还源码租约）；原实现直接复用 Task.CompletedTask 未读取结果。
+                        await publishValueTask.ConfigureAwait(false);
+                        publishTask = Task.CompletedTask;
+                    }
+                    else
+                    {
+                        publishTask = publishValueTask.AsTask();
+                    }
                     // T1-15：窗口路径同款发布超时（超时任务走统一的 HandleOutcomeAsync 失败分支）。
                     if (options.PublishTimeout is { } publishTimeout && !publishTask.IsCompleted)
                         publishTask = publishTask.WaitAsync(publishTimeout, ct);
@@ -680,14 +706,14 @@ public sealed class OutboxBatchProcessor
     }
 
     /// <summary>
-    /// R4/P0-2（ADR-027）：批量标记冲刷——返回**真实命中数**（affected；T1-11 起调用方按
-    /// 命中数记账：processed += affected，未命中行 retried += 批大小 - affected）；
-    /// 失败（DB 故障等）镜像逐条路径 MarkProcessed 抛出的处置（逐条退避释放重投）后返回
-    /// -1（调用方 retried += 批大小）。部分 fencing 拒绝（affected &lt; 批大小，无异常）
-    /// 带 EventId 的 Warning 可见（R13 F16）；Dapper/PalORM 栈的部分命中自 T1-10 起整批
-    /// 回滚并返回 0（未命中行全部计入 retried）。调用返回时 <paramref name="pending"/> 已清空。
+    /// R4/P0-2（ADR-027）：批量标记冲刷——返回逐类处置结果（R15：成功命中 / 死信 / 重试 /
+    /// 持久化失败分开计数）。部分 fencing 拒绝（affected &lt; 批大小，无异常）带 Warning
+    /// 可见（R13 F16）；Dapper/PalORM 栈的部分命中自 T1-10 起整批回滚并返回 0。异常路径
+    /// 镜像逐条失败分支的上限守卫：重试预算耗尽转 Dead（终态可查、可人工重排），否则退避
+    /// 释放重投；不再无条件 ReleaseForRetry 把超过上限的 Pending 行留成不可租且非终态。
+    /// 调用返回时 <paramref name="pending"/> 已清空。
     /// </summary>
-    private async ValueTask<int> TryFlushBatchMarkAsync(
+    private async ValueTask<BatchFlushOutcome> TryFlushBatchMarkAsync(
         IBatchMarkOutboxStore batchStore, List<OutboxMessage> pending, DateTimeOffset now, OutboxOptions options, CancellationToken ct)
     {
         try
@@ -701,44 +727,75 @@ public sealed class OutboxBatchProcessor
                     "Outbox: batch mark partially rejected ({Affected}/{PendingCount}) — unpublished leases will be re-dispatched after expiry",
                     affected, pending.Count);
             }
+            var unmarked = pending.Count - affected;
             pending.Clear();
-            return affected;
+            return new BatchFlushOutcome(affected, 0, unmarked, 0);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             _logger.Warning(PalLogEventIds.OutboxBatchMarkFailed,
-                "Outbox: batch mark failed for {MessageCount} published message(s), releasing each for retry: {Error}",
+                "Outbox: batch mark failed for {MessageCount} published message(s), handling each per retry budget: {Error}",
                 pending.Count, ex.Message);
+            var dead = 0;
+            var retried = 0;
+            var persistFailed = 0;
+            var failureReason = PalDDD.Core.FailureReason.Normalize(ex.Message);
             foreach (var msg in pending)
             {
-                TimeSpan delay;
-                try
+                if (msg.RetryCount + 1 >= options.MaxRetryCount)
                 {
-                    delay = options.RetryBackoffPolicy.ComputeDelay(msg.RetryCount + 1);
+                    // R15：确认失败同样遵守重试上限分支——耗尽转 Dead（终态查询可见、可由
+                    // RequeueDeadAsync 人工重排）；修前无条件 ReleaseForRetry 让 retry_count
+                    // 到达上限的行停在 Pending：既不可租、又不在终态查询中。
+                    try
+                    {
+                        await _store.MarkDeadAsync(msg, failureReason, now, ct).ConfigureAwait(false);
+                    }
+                    catch (Exception markEx)
+                    {
+                        ex.Data["MarkError"] = markEx.Message;
+                        _logger.Warning(PalLogEventIds.OutboxMarkDeadFailed,
+                            "Outbox: MarkDead for {MessageId} failed: {Error}", msg.Id, markEx.Message);
+                    }
+                    checked { dead++; }
+                    PalMetrics.OutboxDead.Add(1);
                 }
-                catch (Exception delayEx)
+                else
                 {
-                    delay = TimeSpan.FromSeconds(1);
-                    _logger.Warning(PalLogEventIds.OutboxRetryBackoffFailed,
-                        "Outbox: retry backoff computation failed for message {MessageId}, falling back to 1s delay: {Error}",
-                        msg.Id, delayEx.Message);
+                    TimeSpan delay;
+                    try
+                    {
+                        delay = options.RetryBackoffPolicy.ComputeDelay(msg.RetryCount + 1);
+                    }
+                    catch (Exception delayEx)
+                    {
+                        delay = TimeSpan.FromSeconds(1);
+                        _logger.Warning(PalLogEventIds.OutboxRetryBackoffFailed,
+                            "Outbox: retry backoff computation failed for message {MessageId}, falling back to 1s delay: {Error}",
+                            msg.Id, delayEx.Message);
+                    }
+                    try
+                    {
+                        await _store.ReleaseForRetryAsync(msg, failureReason, now + delay, ct).ConfigureAwait(false);
+                    }
+                    catch (Exception markEx)
+                    {
+                        ex.Data["MarkError"] = markEx.Message;
+                        _logger.Warning(PalLogEventIds.OutboxReleaseForRetryFailed,
+                            "Outbox: ReleaseForRetry for {MessageId} failed: {Error}", msg.Id, markEx.Message);
+                    }
+                    checked { retried++; }
                 }
-                var failureReason = PalDDD.Core.FailureReason.Normalize(ex.Message);
-                try
-                {
-                    await _store.ReleaseForRetryAsync(msg, failureReason, now + delay, ct).ConfigureAwait(false);
-                }
-                catch (Exception markEx)
-                {
-                    ex.Data["MarkError"] = markEx.Message;
-                    _logger.Warning(PalLogEventIds.OutboxReleaseForRetryFailed,
-                        "Outbox: ReleaseForRetry for {MessageId} failed: {Error}", msg.Id, markEx.Message);
-                }
+                if (!await PersistSingleAsync(msg.Id, ct).ConfigureAwait(false))
+                    checked { persistFailed++; }
             }
             pending.Clear();
-            return -1;
+            return new BatchFlushOutcome(0, dead, retried, persistFailed);
         }
     }
+
+    /// <summary>R15：批量标记冲刷的逐类处置结果（Marked/Dead/Retried/PersistFailed 总和 = 待冲刷条数）。</summary>
+    private readonly record struct BatchFlushOutcome(int Marked, int Dead, int Retried, int PersistFailed);
 
     /// <summary>T1-15：按 <see cref="OutboxOptions.PublishTimeout"/> 约束单条发布（null = 原样等待）。</summary>
     private static async ValueTask AwaitPublishAsync(

@@ -471,6 +471,68 @@ public sealed class DapperOutboxStore : IPalOutboxStore, IImmediateWriteOutboxSt
         }
 
         var c = await EnsureOpenAsync(ct).ConfigureAwait(false);
+        // R16（2026-12-15 评审）：整批标记与部分命中回滚放进同一短事务/保存点——部分命中
+        // 只回滚本批自己写入的行。修前按 processed_at 守卫回滚，会撤销其他处理者在同一
+        // 时间戳上完成的确认。调用方已有事务时改用保存点，不影响外层事务边界。
+        var ambientTx = Tx;
+        DbTransaction? ownTx = null;
+        if (ambientTx is null)
+            ownTx = await c.BeginTransactionAsync(ct).ConfigureAwait(false);
+        var tx = ambientTx ?? ownTx;
+        const string Savepoint = "palddd_outbox_mark_batch";
+        await ExecuteRawAsync(c, tx, "SAVEPOINT " + Savepoint, ct).ConfigureAwait(false);
+        var total = 0;
+        try
+        {
+            total = await MarkProcessedBatchChunksAsync(c, tx, messages, owner, until.Value, processedAt).ConfigureAwait(false);
+            if (total == messages.Count)
+            {
+                await ExecuteRawAsync(c, tx, "RELEASE SAVEPOINT " + Savepoint, ct).ConfigureAwait(false);
+                if (ownTx is not null)
+                    await ownTx.CommitAsync(ct).ConfigureAwait(false);
+                foreach (var message in messages)
+                {
+                    message.Status = OutboxStatus.Processed;
+                    message.ProcessedAt = processedAt;
+                    message.Error = null;
+                    message.NextAttemptAt = null;
+                    message.LockedBy = null;
+                    message.LockedUntil = null;
+                }
+                return total;
+            }
+
+            // T1-10 / R16：部分命中——回滚本批自己的写入（保存点），仅对本批仍持有租约的行
+            // 恢复可调度时间（T3-10），其他处理者同刻的确认不受影响；净变更数为 0。
+            await ExecuteRawAsync(c, tx, "ROLLBACK TO SAVEPOINT " + Savepoint, ct).ConfigureAwait(false);
+            await ExecuteRawAsync(c, tx, "RELEASE SAVEPOINT " + Savepoint, ct).ConfigureAwait(false);
+            if (total > 0)
+                await RestoreNextAttemptForOwnLeasesAsync(c, tx, messages, owner, until.Value, _timeProvider.GetUtcNow()).ConfigureAwait(false);
+            if (ownTx is not null)
+                await ownTx.CommitAsync(ct).ConfigureAwait(false);
+            return 0;
+        }
+        catch
+        {
+            if (ownTx is not null)
+            {
+                try { await ownTx.RollbackAsync(CancellationToken.None).ConfigureAwait(false); }
+                catch (Exception rbEx) when (rbEx is InvalidOperationException or System.Data.Common.DbException) { /* 事务已失效 */ }
+            }
+            throw;
+        }
+        finally
+        {
+            if (ownTx is not null)
+                await ownTx.DisposeAsync().ConfigureAwait(false);
+        }
+    }
+
+    /// <summary>R16：按 RetryCount 分组 + 分块执行批量标记（返回命中行数）。</summary>
+    private async Task<int> MarkProcessedBatchChunksAsync(
+        DbConnection c, DbTransaction? tx, IReadOnlyList<OutboxMessage> messages,
+        string owner, DateTimeOffset until, DateTimeOffset processedAt)
+    {
         var total = 0;
         // T2-04（2026-12-13）：PG 批量谓词走固定模板 = ANY(@ids)（单数组参数）——
         // 变长 IN 文本使每个批宽生成新 SQL（服务端每次重新 parse/plan，客户端缓存也无法
@@ -503,7 +565,7 @@ public sealed class DapperOutboxStore : IPalOutboxStore, IImmediateWriteOutboxSt
                 dp.Add("at", ToTimeParam(processedAt));
                 dp.Add("rc", group.Key);
                 dp.Add("owner", owner);
-                dp.Add("until", ToTimeParam(until.Value));
+                dp.Add("until", ToTimeParam(until));
                 var sb = new System.Text.StringBuilder(240 + count * 14)
                     .Append(pgArrayPredicate ? pgBatchPrefix : SqlTemplates.OutboxMarkProcessedBatchUpdate);
                 if (pgArrayPredicate)
@@ -529,66 +591,44 @@ public sealed class DapperOutboxStore : IPalOutboxStore, IImmediateWriteOutboxSt
                     sb.Append(')');
                 }
                 sb.Append(" AND retry_count=@rc AND status=0 AND locked_by=@owner AND locked_until=@until");
-                total += await c.ExecuteAsync(sb.ToString(), dp, Tx).ConfigureAwait(false);
+                total += await c.ExecuteAsync(sb.ToString(), dp, tx).ConfigureAwait(false);
             }
-        }
-
-        // 全命中才回写（部分拒绝时无法逐行定位被拒者）
-        if (total == messages.Count)
-        {
-            foreach (var message in messages)
-            {
-                message.Status = OutboxStatus.Processed;
-                message.ProcessedAt = processedAt;
-                message.Error = null;
-                message.NextAttemptAt = null;
-                message.LockedBy = null;
-                message.LockedUntil = null;
-            }
-            return total;
-        }
-
-        // T1-10（2026-12-12 审计）：部分命中——整批回滚。修前「保守零回写」只保住内存视图，
-        // 已命中的行却已落库为 Processed：内存与 DB 不一致，调用方按非零返回值会把部分成功
-        // 当成功或对已终态行重试。现在把本批已标记行恢复为 Pending 并返回 0（整批未成功，
-        // 调用方重试整批）；回滚计数与命中数不等（行被外部重置等极端情形）时返回原计数，
-        // 内存保持 Pending，由下一轮租约重试收敛。
-        if (total > 0)
-        {
-            var rolled = await RollbackProcessedBatchAsync(c, messages, processedAt).ConfigureAwait(false);
-            return rolled == total ? 0 : total;
         }
         return total;
     }
 
-    /// <summary>T1-10：批量标记的整批回滚（恢复本批已命中行为 Pending；返回实际回滚行数）。</summary>
-    private async Task<int> RollbackProcessedBatchAsync(
-        DbConnection c, IReadOnlyList<OutboxMessage> messages, DateTimeOffset processedAt)
+    /// <summary>
+    /// R16 / T3-10：部分命中回滚后，为本批仍持有租约的行恢复可调度时间（next_attempt_at=now）。
+    /// 守卫 locked_by/locked_until 只命中本批租约行——其他处理者同刻确认或已终态的行不受影响。
+    /// </summary>
+    private async Task RestoreNextAttemptForOwnLeasesAsync(
+        DbConnection c, DbTransaction? tx, IReadOnlyList<OutboxMessage> messages,
+        string owner, DateTimeOffset until, DateTimeOffset now)
     {
-        var rolled = 0;
-        var ids = messages.Select(static m => m.Id).ToArray();
-        for (var start = 0; start < ids.Length; start += OutboxBatchMarkChunkRows)
+        foreach (var message in messages)
         {
-            var count = Math.Min(OutboxBatchMarkChunkRows, ids.Length - start);
-            var dp = new DynamicParameters();
-            dp.Add("at", ToTimeParam(processedAt));
-            // T3-10：回滚必须恢复可调度时间。标记语句把 next_attempt_at 置 NULL，
-            // 回滚若不回填，NULL <= now 恒假，行永久不可领取（只能人工修库）。
-            dp.Add("now", ToTimeParam(_timeProvider.GetUtcNow()));
-            var sb = new System.Text.StringBuilder(200 + count * 14)
-                .Append(SqlTemplates.OutboxMarkProcessedBatchRollback)
-                .Append('(');
-            for (var i = 0; i < count; i++)
-            {
-                if (i > 0) sb.Append(',');
-                var name = $"r{start + i}";
-                sb.Append('@').Append(name);
-                dp.Add(name, DapperAotInitializer.ToSqliteParameter(ids[start + i]));
-            }
-            sb.Append(") AND status=1 AND processed_at=@at");
-            rolled += await c.ExecuteAsync(sb.ToString(), dp, Tx).ConfigureAwait(false);
+            await c.ExecuteAsync(
+                "UPDATE outbox_messages SET next_attempt_at=@now WHERE id=@id AND retry_count=@rc AND status=0 AND locked_by=@owner AND locked_until=@until",
+                new
+                {
+                    now = ToTimeParam(now),
+                    id = DapperAotInitializer.ToSqliteParameter(message.Id),
+                    rc = message.RetryCount,
+                    owner,
+                    until = ToTimeParam(until),
+                },
+                tx).ConfigureAwait(false);
         }
-        return rolled;
+    }
+
+    /// <summary>R16：保存点控制语句执行（SQL 由内部常量构成，无外部输入）。</summary>
+    private static async Task ExecuteRawAsync(
+        DbConnection conn, DbTransaction? tx, string sql, CancellationToken ct)
+    {
+        await using var cmd = conn.CreateCommand();
+        cmd.Transaction = tx;
+        cmd.CommandText = sql;
+        await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
     }
 
     /// <summary>批量标记单语句组内行数上限——SQLite 参数上限 999（每行 1 参数 + 共享 4 参数）的防御分块。</summary>

@@ -192,7 +192,7 @@ public sealed class PalOrmPostgreSqlOutboxNotifier(
         var ct = _shutdownCts?.Token ?? CancellationToken.None;
         try
         {
-            using var scope = scopeFactory.CreateScope();
+            await using var scope = scopeFactory.CreateAsyncScope();
             var processor = scope.ServiceProvider.GetRequiredService<OutboxBatchProcessor>();
             await processor.ProcessBatchAsync(ct).ConfigureAwait(false);
         }

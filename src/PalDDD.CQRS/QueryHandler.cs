@@ -33,9 +33,11 @@ public interface IQueryHandler<TQuery, TResult> : IHandler
         var task = HandleAsync((TQuery)request, ct);
         if (task.IsCompletedSuccessfully)
         {
+            // R21（2026-12-15 评审）：同步成功也必须消费一次结果（IValueTaskSource 归还租约）。
+            var result = task.Result;
             if (typeof(TResult) == typeof(Core.Unit))
                 return new ValueTask<object?>(UnitBox.Shared);
-            return new ValueTask<object?>(task.Result);
+            return new ValueTask<object?>(result);
         }
         return AwaitAndBox(task);
 

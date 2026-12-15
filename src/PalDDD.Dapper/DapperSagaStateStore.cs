@@ -215,7 +215,14 @@ public sealed class DapperSagaStateStore<TState> : ISagaStateStore<TState>, ISag
                 id = DapperAotInitializer.ToSqliteParameter(sagaId),
             },
             Tx).ConfigureAwait(false);
-        return affected == 0 ? null : await GetByIdAsync(sagaId, ct).ConfigureAwait(false);
+        if (affected == 0)
+            return null;
+        // 跨组件条件（2026-12-15 评审）：UPDATE 与回读之间租约可能到期被他人接管——必须
+        // 核对回读结果仍归本 owner 持有，否则原持有者会拿继任者的版本执行业务。
+        var leased = await GetByIdAsync(sagaId, ct).ConfigureAwait(false);
+        return leased is not null && string.Equals(leased.LeasedBy, owner, StringComparison.Ordinal)
+            ? leased
+            : null;
     }
 
     /// <summary>ADR-041（T1-02）：释放本 owner 持有的租约（owner 守卫，换代 +1 并清租约列）。</summary>
@@ -290,6 +297,12 @@ public sealed class DapperSagaStateStore<TState> : ISagaStateStore<TState>, ISag
             state.Error = truncatedError; // v38 P3：rows>0（DB 已更新）才回写调用方对象
             return rows;
         }
+
+        // R06（2026-12-15 评审）：创建与推进分开——Version > 0 的调用是针对既有行的乐观锁
+        // 推进；UPDATE 0 行即行不存在/版本冲突，直接返回 0（修前继续走 INSERT：若步骤替换
+        // 实例携带新 SagaId，会插入重复行且方法成功）。
+        if (state.Version > 0)
+            return 0;
 
         // 2026-10-19 性能实施轮：UPDATE 0 行后直接尝试 INSERT，唯一冲突即行已存在
         //（版本冲突或并发创建），返回 0 走乐观冲突契约。原实现先发 COUNT 探测再 INSERT，
@@ -544,16 +557,34 @@ public sealed class DapperSagaStateStore<TState> : ISagaStateStore<TState>, ISag
             {
                 var count = Math.Min(chunkRows, pending.Count - start);
                 var (sql, parameters) = BuildSaveManyBatch(pending, start, count);
+                // R07（2026-12-15 评审）：部分命中必须按行给结果——修前行数不匹配时整块
+                // `continue`（DB 已落库子集却全部报 0 且内存版本不更新）。现以保存点隔离
+                // 该块：部分命中回滚整块后逐行重试（UPDATE 受版本守卫），按实际成功主键
+                // 写回 [1,0]，成功提交后再更新内存。
+                var savepoint = "palddd_saga_save_many_" + start.ToString(System.Globalization.CultureInfo.InvariantCulture);
+                await ExecuteRawAsync(conn, tx, "SAVEPOINT " + savepoint, ct).ConfigureAwait(false);
                 var rows = await conn.ExecuteAsync(sql, parameters, tx).ConfigureAwait(false);
-
-                // 全命中才回写内存；部分冲突返回 0（已落库的子集不谎报成功，下次重载后重试）。
-                if (rows != count) continue;
-                for (var i = 0; i < count; i++)
+                if (rows == count)
                 {
-                    var (index, state) = pending[start + i];
-                    state.Version++;
-                    state.Error = FailureReason.Truncate(state.Error, 2040);
-                    results[index] = 1;
+                    await ExecuteRawAsync(conn, tx, "RELEASE SAVEPOINT " + savepoint, ct).ConfigureAwait(false);
+                    for (var i = 0; i < count; i++)
+                    {
+                        var (index, state) = pending[start + i];
+                        state.Version++;
+                        state.Error = FailureReason.Truncate(state.Error, 2040);
+                        results[index] = 1;
+                    }
+                }
+                else
+                {
+                    await ExecuteRawAsync(conn, tx, "ROLLBACK TO SAVEPOINT " + savepoint, ct).ConfigureAwait(false);
+                    await ExecuteRawAsync(conn, tx, "RELEASE SAVEPOINT " + savepoint, ct).ConfigureAwait(false);
+                    for (var i = 0; i < count; i++)
+                    {
+                        var (index, state) = pending[start + i];
+                        // Version > 0 → SaveCoreAsync 只走 UPDATE（R06 保证不回退 INSERT）
+                        results[index] = await SaveCoreAsync(state, tx, ct).ConfigureAwait(false);
+                    }
                 }
             }
 
@@ -694,6 +725,16 @@ public sealed class DapperSagaStateStore<TState> : ISagaStateStore<TState>, ISag
         DapperDbType.PostgreSql => value,
         _ => DapperAotInitializer.ToSqliteParameter(value)
     };
+
+    /// <summary>R07：直连命令执行（保存点控制等无参数 SQL，不经 Dapper.AOT 拦截器）。</summary>
+    private static async Task ExecuteRawAsync(
+        DbConnection conn, DbTransaction tx, string sql, CancellationToken ct)
+    {
+        await using var cmd = conn.CreateCommand();
+        cmd.Transaction = tx;
+        cmd.CommandText = sql;
+        await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+    }
 
     /// <summary>
     /// 确保数据库连接已打开（异步版本，避免线程池阻塞）。

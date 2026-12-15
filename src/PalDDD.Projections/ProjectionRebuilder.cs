@@ -79,6 +79,9 @@ public sealed class ProjectionRebuilder<TMessage>
 
         try
         {
+            // R12（2026-12-15 评审）：所有校验在任何写入之前完成——修前先 Reset 再在校验
+            // 失败时抛异常，旧检查点（旧代号）已被清除。配置/能力非法时保持旧代不变。
+            ValidateBatchConfiguration();
             await _checkpointStore.ResetAsync(_projectionName, _sourceName, ct).ConfigureAwait(false);
 
             var (rebuilt, _) = await ReplayCoreAsync(activity, ct).ConfigureAwait(false);
@@ -87,9 +90,52 @@ public sealed class ProjectionRebuilder<TMessage>
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             activity?.SetStatus(ActivityStatusCode.Error, ex.Message);
-            PalMetrics.ProjectionFailed.Add(1);
+            CountFailureUnlessHandlerCounted(ex);
             throw;
         }
+    }
+
+    /// <summary>
+    /// R12/R13：校验批处理配置与存储能力（不改任何状态）。RebuildAsync 在 Reset 之前
+    /// 调用此入口，确保非法配置/缺少续读能力时保持旧检查点不变。
+    /// </summary>
+    private void ValidateBatchConfiguration()
+    {
+        if (_processor.CheckpointBatchSize <= 1)
+            return;
+        // R12 C-31：批模式的组内时间界必须落在租约内。间隔 >= processingTimeout 时
+        // 组首租约会在提交前过期，另一 worker 可重租同组并并发投影（重复副作用）。
+        if (_checkpointFlushInterval >= _processor.ProcessingTimeout)
+        {
+            throw new InvalidOperationException(
+                $"CheckpointFlushInterval ({_checkpointFlushInterval}) must be less than the projection "
+                + $"processing timeout ({_processor.ProcessingTimeout}); otherwise the group lease can expire "
+                + "before the batch checkpoint is committed.");
+        }
+        // R14：批模式只在组首/组末写锚点——没有续读位置时，全量重放会逐轮重复执行
+        // 已完成组的内层事件（at-least-once 允许崩溃后一次重放，但「每轮蚕食」不是
+        // 一次性代价；非幂等 handler 会累积错账）。非续读 store + 批模式在入口显式
+        // 拒绝，要求实现 IResumableProjectionCheckpointStore 或显式回落逐条。
+        if (_checkpointStore is not IResumableProjectionCheckpointStore)
+        {
+            throw new InvalidOperationException(
+                "CheckpointBatchSize > 1 requires a checkpoint store implementing "
+                + "IResumableProjectionCheckpointStore: batch mode only persists group-edge anchors, so a "
+                + "full replay without a resume position re-executes completed group interiors on every pass. "
+                + "Implement IResumableProjectionCheckpointStore or set CheckpointBatchSize = 1.");
+        }
+    }
+
+    /// <summary>
+    /// R13：处理器已计过数的 handler 失败不再由重建器重复计数——处理器在捕获点标记
+    /// <see cref="ProjectionProcessor{TMessage}.HandlerFailedDataKey"/>，重建器只对自身
+    /// 调用层失败（配置校验、源读取等）计 ProjectionFailed。
+    /// </summary>
+    private static void CountFailureUnlessHandlerCounted(Exception ex)
+    {
+        if (ex.Data.Contains(ProjectionProcessor<object>.HandlerFailedDataKey))
+            return;
+        PalMetrics.ProjectionFailed.Add(1);
     }
 
     /// <summary>
@@ -125,7 +171,7 @@ public sealed class ProjectionRebuilder<TMessage>
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             activity?.SetStatus(ActivityStatusCode.Error, ex.Message);
-            PalMetrics.ProjectionFailed.Add(1);
+            CountFailureUnlessHandlerCounted(ex);
             throw;
         }
     }
@@ -202,32 +248,10 @@ public sealed class ProjectionRebuilder<TMessage>
     {
         var processed = 0;
         var stoppedForLease = false;
-        var completed = false;
         try
         {
-            // R12 C-31：批模式的组内时间界必须落在租约内。间隔 >= processingTimeout 时
-            // 组首租约会在提交前过期，另一 worker 可重租同组并并发投影（重复副作用）。
-            if (_processor.CheckpointBatchSize > 1
-                && _checkpointFlushInterval >= _processor.ProcessingTimeout)
-            {
-                throw new InvalidOperationException(
-                    $"CheckpointFlushInterval ({_checkpointFlushInterval}) must be less than the projection "
-                    + $"processing timeout ({_processor.ProcessingTimeout}); otherwise the group lease can expire "
-                    + "before the batch checkpoint is committed.");
-            }
-            // R14：批模式只在组首/组末写锚点——没有续读位置时，全量重放会逐轮重复执行
-            // 已完成组的内层事件（at-least-once 允许崩溃后一次重放，但「每轮蚕食」不是
-            // 一次性代价；非幂等 handler 会累积错账）。非续读 store + 批模式在入口显式
-            // 拒绝，要求实现 IResumableProjectionCheckpointStore 或显式回落逐条。
-            if (_processor.CheckpointBatchSize > 1
-                && _checkpointStore is not IResumableProjectionCheckpointStore)
-            {
-                throw new InvalidOperationException(
-                    "CheckpointBatchSize > 1 requires a checkpoint store implementing "
-                    + "IResumableProjectionCheckpointStore: batch mode only persists group-edge anchors, so a "
-                    + "full replay without a resume position re-executes completed group interiors on every pass. "
-                    + "Implement IResumableProjectionCheckpointStore or set CheckpointBatchSize = 1.");
-            }
+            // R12 C-31 / R14：批模式配置与存储能力校验（R12 抽出共享入口，RebuildAsync 在 Reset 前调用）。
+            ValidateBatchConfiguration();
             // R6/P0-3（ADR-028，2026-10-14 性能实施轮）：增量回放高水位续读——store 与
             // 回放源双双支持续读能力时，取检查点续读位置（最小未完成洞位 / max+1 / null），
             // 从该位置下推读取：已完成前缀零重读、零逐事件 checkpoint 探查（原形态每次
@@ -326,25 +350,23 @@ public sealed class ProjectionRebuilder<TMessage>
                 if (!stoppedForLease && batch.Count > 0)
                 {
                     var advanced = await ProcessBatchWithEdgeTrimAsync(batch, skipHeadTrim: resumeFrom is not null, ct).ConfigureAwait(false);
-                    if (advanced > 0)
+                    // R11（2026-12-15 评审）：尾批与满批/时间界批走同一结果归并——修前尾批
+                    // advanced==0（组被他人持有）未置 stoppedForLease，调用方误判已追平。
+                    if (advanced == 0)
+                        stoppedForLease = true;
+                    else if (advanced > 0)
                         checked { processed += advanced; }
                 }
             }
 
-            completed = true;
         }
         finally
         {
-            // v62 P3：计数入 finally（对齐二十一轮 metrics-finally 三姊妹——中途失败/取消时
-            // 已成功投影数仍进指标，运维可回答"失败前推进到哪里"）
-            if (!completed)
-            {
-                activity?.SetTag("pal.projection.replayed", processed);
-                PalMetrics.ProjectionReplayed.Add(processed);
-            }
+            // v62 P3 / R13：Activity 标签在此落一次（失败/取消也记录推进到哪）；指标由处理器
+            // 逐次记账（ProcessAsync 每条 +1，ProcessBatchAsync 按实际成功条数 +batch.Count），
+            // 重建器不再重复累加 ProjectionReplayed（修前批宽 1 单事件被计 2 次）。
+            activity?.SetTag("pal.projection.replayed", processed);
         }
-        activity?.SetTag("pal.projection.replayed", processed);
-        PalMetrics.ProjectionReplayed.Add(processed);
         return (processed, stoppedForLease);
     }
 }

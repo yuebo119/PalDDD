@@ -19,6 +19,9 @@ public sealed class ProjectionLeaseRenewalSessionTests
     private const string Ddl =
         "CREATE TABLE projection_checkpoints (projection_name TEXT NOT NULL, source_name TEXT NOT NULL, position TEXT NOT NULL, status INTEGER NOT NULL, updated_at TEXT NOT NULL, lease_until TEXT NOT NULL, revision INTEGER NOT NULL DEFAULT 0, error TEXT, PRIMARY KEY (projection_name, source_name, position))";
 
+    private const string EpochDdl =
+        "CREATE TABLE projection_checkpoint_epochs (projection_name TEXT NOT NULL, source_name TEXT NOT NULL, generation INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (projection_name, source_name))";
+
     /// <summary>注入会话工厂：续租必须经 RentAsync 的独立会话执行。</summary>
     [Test]
     public async Task RenewLease_WithFactory_UsesIndependentSession()
@@ -26,7 +29,7 @@ public sealed class ProjectionLeaseRenewalSessionTests
         var options = DbOptions.Development("Data Source=file:pal108a?mode=memory&cache=shared");
         await using var session = await DataSession<SqliteProvider>.CreateAsync(options, CancellationToken.None);
         await EnsureOpenAsync(session);
-        await MultiDialectFixture.ApplySchemaAsync(session, [Ddl], CancellationToken.None);
+        await MultiDialectFixture.ApplySchemaAsync(session, [Ddl, EpochDdl], CancellationToken.None);
 
         var factory = new CountingFactory(options);
         var store = new SqliteProjectionCheckpointStore(session, factory);
@@ -50,7 +53,7 @@ public sealed class ProjectionLeaseRenewalSessionTests
         var options = DbOptions.Development("Data Source=file:pal108b?mode=memory&cache=shared");
         await using var session = await DataSession<SqliteProvider>.CreateAsync(options, CancellationToken.None);
         await EnsureOpenAsync(session);
-        await MultiDialectFixture.ApplySchemaAsync(session, [Ddl], CancellationToken.None);
+        await MultiDialectFixture.ApplySchemaAsync(session, [Ddl, EpochDdl], CancellationToken.None);
 
         var factory = new CountingFactory(options);
         var store = new SqliteProjectionCheckpointStore(session);

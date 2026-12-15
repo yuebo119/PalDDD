@@ -50,8 +50,16 @@ public sealed class InMemoryOutboxStore : IPalOutboxStore, IImmediateWriteOutbox
     // 主存储：Id → 当前实例（successor 替换即改写此表，旧引用自此不再是持有者）。
     private readonly Dictionary<PalUlid, OutboxMessage> _byId = [];
     // 到期优先队列：键 (到期时刻, 创建时刻, 序号)；序号保证同键 FIFO（原 OrderBy 稳定序等价）。
-    private readonly PriorityQueue<OutboxMessage, (DateTimeOffset Due, DateTimeOffset Created, long Seq)> _dueQueue = new();
+    // R17（2026-12-15 评审）：队列项携带调度代号（每次入队分配新 token = ++_seq），出队时
+    // 对照当前代号——重排/释放/死信重入后旧队列项失效（修前旧项与同一实例重排后仍可被租出）。
+    private readonly PriorityQueue<QueueItem, (DateTimeOffset Due, DateTimeOffset Created, long Seq)> _dueQueue = new();
+    private readonly Dictionary<PalUlid, long> _scheduleTokens = [];
+    // R18（2026-12-15 评审）：因重试上限当前不满足而跳过的 Pending 消息单独索引——配置
+    // 调高后重新入队（修前弹出的队列项永久丢失，只能靠队列压缩恢复）。
+    private readonly HashSet<PalUlid> _limitBlocked = [];
     private long _seq;
+
+    private readonly record struct QueueItem(OutboxMessage Message, long Token);
     private readonly TimeProvider _timeProvider;
     private readonly IOutboxWakeUpSignal? _wakeUpSignal;
 
@@ -122,20 +130,40 @@ public sealed class InMemoryOutboxStore : IPalOutboxStore, IImmediateWriteOutbox
             var now = _timeProvider.GetUtcNow();
             var leasedUntil = now.Add(leaseDuration);
 
+            // R18：重试上限解除后重排之前被上限挡下的消息（配置调高即恢复）。
+            RequeueLimitBlockedLocked(maxRetryCount);
+
             var leased = new List<OutboxMessage>(Math.Min(batchSize, _byId.Count));
-            while (leased.Count < batchSize && _dueQueue.TryPeek(out var peeked, out var key))
+            while (leased.Count < batchSize && _dueQueue.TryPeek(out var peekedItem, out var key))
             {
                 if (key.Due > now)
                     break; // 最早到期项尚未到期：本轮没有可租消息
 
                 _dueQueue.Dequeue();
+                var peeked = peekedItem.Message;
 
                 // 残留项判定（零副作用丢弃）：实例已被 successor 替换 / 已移除 / 已终态 /
-                // 达到重试上限。旧实现用全表索引表 + LINQ 谓词达成同一语义。
+                // 调度代号过期（R17：释放/重排/重新入队后旧队列项失效）。旧实现用全表索引表 +
+                // LINQ 谓词达成同一语义。
                 if (!_byId.TryGetValue(peeked.Id, out var current) || !ReferenceEquals(current, peeked))
                     continue;
-                if (peeked.Status != OutboxStatus.Pending || peeked.RetryCount >= maxRetryCount)
+                if (!_scheduleTokens.TryGetValue(peeked.Id, out var currentToken) || currentToken != peekedItem.Token)
                     continue;
+                if (current.Status != OutboxStatus.Pending)
+                    continue;
+                if (current.RetryCount >= maxRetryCount)
+                {
+                    // R18：受配置限制的消息单独索引（不丢弃）——配置调高后由
+                    // RequeueLimitBlockedLocked 重新入队。
+                    _limitBlocked.Add(current.Id);
+                    continue;
+                }
+                // R17：实际到期时间复核——字段与实际调度不一致时按实际到期时刻重排。
+                if (current.NextAttemptAt is { } actualDue && actualDue > now)
+                {
+                    EnqueueLocked(current);
+                    continue;
+                }
 
                 // ITM-174 修复（二十九轮）：successor 替换——对齐 InMemoryInboxStore/
                 // InMemoryIdempotencyStore 模式（ITM-105）。原实现原地改写并返回同一实例：
@@ -255,6 +283,8 @@ public sealed class InMemoryOutboxStore : IPalOutboxStore, IImmediateWriteOutbox
             // Dead），移除安全；Dead 保留（运维重排入口依赖）。
             // 2026-11-26：主存储改 Id 字典后移除为 O(1)；队列残留项由出队校验丢弃。
             _byId.Remove(message.Id);
+            _scheduleTokens.Remove(message.Id);
+            _limitBlocked.Remove(message.Id);
         }
         return ValueTask.CompletedTask;
     }
@@ -324,7 +354,11 @@ public sealed class InMemoryOutboxStore : IPalOutboxStore, IImmediateWriteOutbox
             if (marked is not null)
             {
                 foreach (var message in marked)
+                {
                     _byId.Remove(message.Id);
+                    _scheduleTokens.Remove(message.Id);
+                    _limitBlocked.Remove(message.Id);
+                }
             }
         }
         return ValueTask.FromResult(affected);
@@ -443,11 +477,49 @@ public sealed class InMemoryOutboxStore : IPalOutboxStore, IImmediateWriteOutbox
             && _byId.TryGetValue(message.Id, out var current)
             && ReferenceEquals(current, message);
 
-    /// <summary>入队一项（须在 <see cref="_lock"/> 内）：键 = (到期, 创建, 序号)。</summary>
+    /// <summary>入队一项（须在 <see cref="_lock"/> 内）：键 = (到期, 创建, 序号)；token 换代。</summary>
     private void EnqueueLocked(OutboxMessage message)
     {
         var due = message.NextAttemptAt ?? message.CreatedAt;
-        _dueQueue.Enqueue(message, (due, message.CreatedAt, ++_seq));
+        var token = ++_seq;
+        _scheduleTokens[message.Id] = token;
+        _limitBlocked.Remove(message.Id);
+        _dueQueue.Enqueue(new QueueItem(message, token), (due, message.CreatedAt, token));
+    }
+
+    /// <summary>
+    /// R18：重排受重试上限限制的消息（须在 lock 内）——仍在库且 Pending 但当前配置允许
+    /// （RetryCount &lt; maxRetryCount）时重新入队；已终态/已移除的清理出索引。
+    /// </summary>
+    private void RequeueLimitBlockedLocked(int maxRetryCount)
+    {
+        if (_limitBlocked.Count == 0)
+            return;
+        List<PalUlid>? toEnqueue = null;
+        List<PalUlid>? toRemove = null;
+        foreach (var id in _limitBlocked)
+        {
+            if (!_byId.TryGetValue(id, out var msg) || msg.Status != OutboxStatus.Pending)
+            {
+                (toRemove ??= []).Add(id);
+                continue;
+            }
+            if (msg.RetryCount < maxRetryCount)
+                (toEnqueue ??= []).Add(id);
+        }
+        if (toRemove is not null)
+        {
+            foreach (var id in toRemove)
+                _limitBlocked.Remove(id);
+        }
+        if (toEnqueue is not null)
+        {
+            foreach (var id in toEnqueue)
+            {
+                if (_byId.TryGetValue(id, out var msg))
+                    EnqueueLocked(msg);
+            }
+        }
     }
 
     /// <summary>
@@ -465,6 +537,7 @@ public sealed class InMemoryOutboxStore : IPalOutboxStore, IImmediateWriteOutbox
             return;
 
         _dueQueue.Clear();
+        _scheduleTokens.Clear();
         foreach (var message in _byId.Values)
         {
             if (message.Status == OutboxStatus.Pending)

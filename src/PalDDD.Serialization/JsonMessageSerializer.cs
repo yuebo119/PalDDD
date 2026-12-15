@@ -242,6 +242,7 @@ public sealed class JsonMessageSerializer : IMessageSerializer
                 $"The descriptor is registered for CLR type '{descriptor.ClrType.FullName}' but the message runtime type is '{message.GetType().FullName}'. Pass a descriptor registered for the message type.",
                 nameof(message));
 
+        using var poolScope = new PoolScope();
         var writer = _tlsWriter;
         if (writer is null)
         {
@@ -253,8 +254,24 @@ public sealed class JsonMessageSerializer : IMessageSerializer
             writer.Reset(destination);
         }
 
-        System.Text.Json.JsonSerializer.Serialize(writer, message, descriptor.JsonTypeInfo);
-        writer.Flush();
+        try
+        {
+            System.Text.Json.JsonSerializer.Serialize(writer, message, descriptor.JsonTypeInfo);
+            writer.Flush();
+        }
+        finally
+        {
+            // R23（2026-12-15 评审）：解除对外部 destination 的引用——线程静态 writer 不得
+            // 延长调用方缓冲的存活（修前 Return 后到下次调用前一直持有 1MiB 外部缓冲）。
+            // 重置回线程自有小缓冲（复用 _tlsBufferWriter 池）；异常路径同样解除引用。
+            var tlsBuffer = _tlsBufferWriter;
+            if (tlsBuffer is null || tlsBuffer.Capacity > MaxResidentBufferBytes)
+            {
+                tlsBuffer = new ArrayBufferWriter<byte>(256);
+                _tlsBufferWriter = tlsBuffer;
+            }
+            writer.Reset(tlsBuffer);
+        }
     }
 
     /// <inheritdoc />

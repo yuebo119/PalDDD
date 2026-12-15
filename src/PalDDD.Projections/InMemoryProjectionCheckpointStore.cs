@@ -11,6 +11,12 @@ public sealed class InMemoryProjectionCheckpointStore : IProjectionCheckpointSto
 {
     private readonly Lock _lock = new();
     private readonly Dictionary<Key, ProjectionCheckpoint> _checkpoints = [];
+    // R10（2026-12-15 评审）：每个 (投影, 源) 的持久代号——Reset 递增；旧代租约对象
+    // 的完成/失败/续租请求被 IsCurrentLeaseHolder 的代号比较拒绝。
+    private readonly Dictionary<GenerationKey, long> _generations = [];
+
+    private long CurrentGeneration(string projectionName, string sourceName)
+        => _generations.TryGetValue(new GenerationKey(projectionName, sourceName), out var generation) ? generation : 0;
 
     public ValueTask<ProjectionCheckpoint?> GetAsync(
         string projectionName,
@@ -60,6 +66,7 @@ public sealed class InMemoryProjectionCheckpointStore : IProjectionCheckpointSto
         lock (_lock)
         {
             var key = new Key(projectionName, sourceName, position);
+            var generation = CurrentGeneration(projectionName, sourceName);
             if (_checkpoints.TryGetValue(key, out var existing))
             {
                 // 已完成的位置不再重复处理。
@@ -92,7 +99,8 @@ public sealed class InMemoryProjectionCheckpointStore : IProjectionCheckpointSto
                     existing.UpdatedAt,
                     existing.LeaseUntil,
                     existing.Revision,
-                    existing.Error);
+                    existing.Error,
+                    generation);
                 successor.MarkProcessing(startedAt, processingTimeout);
                 _checkpoints[key] = successor;
                 return ValueTask.FromResult(new ProjectionStartResult(ProjectionStartOutcome.Started, successor));
@@ -103,7 +111,10 @@ public sealed class InMemoryProjectionCheckpointStore : IProjectionCheckpointSto
                 sourceName,
                 position,
                 ProjectionCheckpointStatus.Processing,
-                startedAt);
+                startedAt)
+            {
+                Generation = generation
+            };
             checkpoint.MarkProcessing(startedAt, processingTimeout); // 设置 LeaseUntil + Revision
             _checkpoints.Add(key, checkpoint);
             return ValueTask.FromResult(new ProjectionStartResult(ProjectionStartOutcome.Started, checkpoint));
@@ -187,7 +198,9 @@ public sealed class InMemoryProjectionCheckpointStore : IProjectionCheckpointSto
         var key = new Key(checkpoint.ProjectionName, checkpoint.SourceName, checkpoint.Position);
         return _checkpoints.TryGetValue(key, out var current)
             && ReferenceEquals(current, checkpoint)
-            && current.Status == ProjectionCheckpointStatus.Processing;
+            && current.Status == ProjectionCheckpointStatus.Processing
+            // R10：代号同时比较——Reset 后旧代对象即使引用/字段巧合匹配也不得生效。
+            && checkpoint.Generation == CurrentGeneration(checkpoint.ProjectionName, checkpoint.SourceName);
     }
 
     public ValueTask ResetAsync(
@@ -210,6 +223,10 @@ public sealed class InMemoryProjectionCheckpointStore : IProjectionCheckpointSto
 
             foreach (var key in keysToRemove)
                 _checkpoints.Remove(key);
+
+            // R10：重置即新一代——旧代遗留的租约对象不能再确认新代工作。
+            var generationKey = new GenerationKey(projectionName, sourceName);
+            _generations[generationKey] = CurrentGeneration(projectionName, sourceName) + 1;
         }
 
         return ValueTask.CompletedTask;
@@ -262,4 +279,7 @@ public sealed class InMemoryProjectionCheckpointStore : IProjectionCheckpointSto
     }
 
     private readonly record struct Key(string ProjectionName, string SourceName, string Position);
+
+    /// <summary>R10：投影+源的代号键。</summary>
+    private readonly record struct GenerationKey(string ProjectionName, string SourceName);
 }

@@ -532,7 +532,12 @@ public static class EndpointExtensions
                 {
                     // T3-21：取消后的 Dispose 同样可能被无视令牌的迭代器挂起；给有限宽限。
                     var dispose = enumerator.DisposeAsync();
-                    if (!dispose.IsCompletedSuccessfully)
+                    if (dispose.IsCompletedSuccessfully)
+                    {
+                        // R21（2026-12-15 评审）：同步成功也须消费一次结果（IValueTaskSource 归还租约）。
+                        await dispose.ConfigureAwait(false);
+                    }
+                    else
                     {
                         var disposeTask = dispose.AsTask();
                         try
@@ -586,7 +591,12 @@ public static class EndpointExtensions
                 {
                     // T3-21：取消后的 Dispose 同样可能被无视令牌的迭代器挂起；给有限宽限。
                     var dispose = enumerator.DisposeAsync();
-                    if (!dispose.IsCompletedSuccessfully)
+                    if (dispose.IsCompletedSuccessfully)
+                    {
+                        // R21（2026-12-15 评审）：同步成功也须消费一次结果（IValueTaskSource 归还租约）。
+                        await dispose.ConfigureAwait(false);
+                    }
+                    else
                     {
                         var disposeTask = dispose.AsTask();
                         try

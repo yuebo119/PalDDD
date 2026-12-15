@@ -169,7 +169,8 @@ public class PalOrmProjectionCheckpointStoreTests
             cmd.CommandText = """
                 CREATE TABLE projection_checkpoints (projection_name TEXT NOT NULL, source_name TEXT NOT NULL, position TEXT NOT NULL,
                     status INTEGER NOT NULL, updated_at TEXT NOT NULL, lease_until TEXT, revision INTEGER NOT NULL DEFAULT 0, error TEXT,
-                    PRIMARY KEY (projection_name, source_name, position))
+                    PRIMARY KEY (projection_name, source_name, position));
+                CREATE TABLE projection_checkpoint_epochs (projection_name TEXT NOT NULL, source_name TEXT NOT NULL, generation INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (projection_name, source_name))
                 """;
             await cmd.ExecuteNonQueryAsync();
         }

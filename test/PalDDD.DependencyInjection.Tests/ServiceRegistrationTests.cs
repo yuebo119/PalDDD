@@ -184,7 +184,9 @@ public sealed class ServiceRegistrationTests
 
         // 十七轮契约变更：同上——两接口各自经实现类型描述符解析（同类型不同实例）
         await Assert.That(genericHandler).IsTypeOf<TestDomainEventHandler>();
-        await Assert.That(nonGenericHandler).IsTypeOf<TestDomainEventHandler>();
+        // R22（2026-12-15 评审）：非泛型聚合项为显式注册适配器——EventType 固定为显式 TEvent
+        //（修前直接注册 THandler，逆变实现会让 EventType 暴露实现形参而非订阅类型）。
+        await Assert.That(nonGenericHandler.EventType).IsEqualTo(typeof(TestDomainEvent));
     }
 
     /// <summary>AddPalCommandHandler 注册 Handler + 接口（作用域）</summary>
@@ -438,7 +440,8 @@ public sealed class ServiceRegistrationTests
         var nonGenericHandlers = scope.ServiceProvider.GetServices<IEventHandler>().ToList();
 
         await Assert.That(genericHandlers.Count).IsEqualTo(2);
-        await Assert.That(nonGenericHandlers.Count(h => h is IEventHandler<TestDomainEvent>)).IsEqualTo(2);
+        await Assert.That(nonGenericHandlers.Count(h => h.EventType == typeof(TestDomainEvent))).IsEqualTo(2)
+            .Because("R22：显式注册适配器以显式 TEvent 作为 EventType（逆变实现不再暴露实现形参类型）");
         // 具体类型双调防重
         await Assert.That(scope.ServiceProvider.GetServices<TestDomainEventHandler>().Count()).IsEqualTo(1);
     }

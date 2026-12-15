@@ -105,13 +105,16 @@ public sealed class DapperProjectionCheckpointStore : IProjectionCheckpointStore
             throw new ArgumentOutOfRangeException(nameof(processingTimeout), "processingTimeout must not be negative.");
         var leaseUntil = startedAt + processingTimeout;
         var connection = await EnsureOpenAsync(ct).ConfigureAwait(false);
+        // R10（2026-12-15 评审）：读取当前代号——新租约对象携带此代号，后续完成/失败/续期
+        // 都以「当前代号 == checkpoint.Generation」守卫，重置前的旧租约请求不得确认新代工作。
+        var generation = await ReadGenerationAsync(connection, projectionName, sourceName, ct).ConfigureAwait(false);
 
         // 2026-10-21：PG/SQLite 走单语句 UPSERT + RETURNING。新建、失败重试、租约过期接管
         // 三种“取得执行权”的情形由一条语句判定并落库，零行即 Completed 或租约未过期。
         // 原路径为 INSERT（冲突后）+ 回读 + CAS 更新，冲突侧 3 次往返。
         if (_dbType is DapperDbType.PostgreSql or DapperDbType.Sqlite)
             return await TryStartAtomicAsync(
-                projectionName, sourceName, position, startedAt, leaseUntil, ct).ConfigureAwait(false);
+                projectionName, sourceName, position, startedAt, leaseUntil, generation, ct).ConfigureAwait(false);
 
         // 三十八轮 P1 回归修复：MySQL 路径 InsertMySql 为普通 INSERT——唯一约束冲突抛
         // MySqlException(1062)，捕获后 inserted=0 转下方 existing 回查分支（Completed 判断/
@@ -144,7 +147,10 @@ public sealed class DapperProjectionCheckpointStore : IProjectionCheckpointStore
                 sourceName,
                 position,
                 ProjectionCheckpointStatus.Processing,
-                startedAt);
+                startedAt)
+            {
+                Generation = generation
+            };
             checkpoint.MarkProcessing(startedAt, processingTimeout);
             return checkpoint;
         }
@@ -173,8 +179,19 @@ public sealed class DapperProjectionCheckpointStore : IProjectionCheckpointStore
         if (rows == 0)
             return null;
 
-        existing.MarkProcessing(startedAt, processingTimeout);
-        return existing;
+        // R10：接管后的租约对象携带当前代号（Rehydrate 拷贝现有字段 + 代号后 MarkProcessing）。
+        var successor = ProjectionCheckpoint.Rehydrate(
+            existing.ProjectionName,
+            existing.SourceName,
+            existing.Position,
+            existing.Status,
+            existing.UpdatedAt,
+            existing.LeaseUntil,
+            existing.Revision,
+            existing.Error,
+            generation);
+        successor.MarkProcessing(startedAt, processingTimeout);
+        return successor;
     }
 
     /// <summary>
@@ -188,6 +205,7 @@ public sealed class DapperProjectionCheckpointStore : IProjectionCheckpointStore
         string position,
         DateTimeOffset startedAt,
         DateTimeOffset leaseUntil,
+        long generation,
         CancellationToken ct)
     {
         var connection = await EnsureOpenAsync(ct).ConfigureAwait(false);
@@ -214,7 +232,8 @@ public sealed class DapperProjectionCheckpointStore : IProjectionCheckpointStore
                 startedAt,
                 leaseUntil,
                 startedRevision,
-                error: null)
+                error: null,
+                generation)
             : null;
     }
 
@@ -252,7 +271,8 @@ public sealed class DapperProjectionCheckpointStore : IProjectionCheckpointStore
                     checkpoint.SourceName,
                     checkpoint.Position,
                     completedAt = ToTimeParam(completedAt),
-                    checkpoint.Revision
+                    checkpoint.Revision,
+                    checkpoint.Generation
                 },
                 Tx).ConfigureAwait(false);
         // P2 修复：乐观并发（WHERE revision=@revision）冲突时 rows=0，DB 状态未变——
@@ -289,7 +309,8 @@ public sealed class DapperProjectionCheckpointStore : IProjectionCheckpointStore
                     checkpoint.Position,
                     failedAt = ToTimeParam(failedAt),
                     error = failureReason,
-                    checkpoint.Revision
+                    checkpoint.Revision,
+                    checkpoint.Generation
                 },
                 Tx).ConfigureAwait(false);
         // P2 修复：同 MarkCompletedAsync——并发冲突（rows=0）时不变更本地对象
@@ -306,11 +327,48 @@ public sealed class DapperProjectionCheckpointStore : IProjectionCheckpointStore
         ArgumentException.ThrowIfNullOrWhiteSpace(sourceName);
 
         var connection = await EnsureOpenAsync(ct).ConfigureAwait(false);
-        await connection.ExecuteAsync(
-
+        // R10（2026-12-15 评审）：重置 = 删除旧检查点 + 代号递增（同一事务）。旧代遗留的
+        // 租约凭证（Revision/Generation）在新代不再匹配任何条件更新。
+        var tx = Tx;
+        DbTransaction? ownTx = null;
+        if (tx is null)
+        {
+            ownTx = await connection.BeginTransactionAsync(ct).ConfigureAwait(false);
+            tx = ownTx;
+        }
+        try
+        {
+            await connection.ExecuteAsync(
                 Reset,
                 new { projectionName, sourceName },
-                Tx).ConfigureAwait(false);
+                tx).ConfigureAwait(false);
+            var bumpSql = _dbType == DapperDbType.MySql ? BumpEpochMySql : BumpEpochUpsert;
+            await connection.ExecuteAsync(
+                bumpSql,
+                new { projectionName, sourceName },
+                tx).ConfigureAwait(false);
+            if (ownTx is not null)
+                await ownTx.CommitAsync(ct).ConfigureAwait(false);
+        }
+        finally
+        {
+            if (ownTx is not null)
+                await ownTx.DisposeAsync().ConfigureAwait(false);
+        }
+    }
+
+    /// <summary>R10：读取 (投影, 源) 当前代号；无行时 0。</summary>
+    private async ValueTask<long> ReadGenerationAsync(
+        DbConnection connection,
+        string projectionName,
+        string sourceName,
+        CancellationToken ct)
+    {
+        var value = await connection.QueryFirstOrDefaultAsync<long?>(
+            ReadGeneration,
+            new { projectionName, sourceName },
+            Tx).ConfigureAwait(false);
+        return value ?? 0;
     }
 
     /// <summary>增量回放续读位置（R6/P0-3，ADR-028）——单语句聚合（方言 CAST position 为数值）：
@@ -394,6 +452,7 @@ public sealed class DapperProjectionCheckpointStore : IProjectionCheckpointStore
             SET lease_until = @leaseUntil, updated_at = @now
             WHERE projection_name = @projectionName AND source_name = @sourceName AND position = @position
               AND revision = @revision AND status = @processing
+              AND COALESCE((SELECT generation FROM projection_checkpoint_epochs WHERE projection_name = @projectionName AND source_name = @sourceName), 0) = @generation
             """,
             new
             {
@@ -403,6 +462,7 @@ public sealed class DapperProjectionCheckpointStore : IProjectionCheckpointStore
                 sourceName = checkpoint.SourceName,
                 position = checkpoint.Position,
                 revision = checkpoint.Revision,
+                generation = checkpoint.Generation,
                 processing = (int)ProjectionCheckpointStatus.Processing,
             },
             Tx).ConfigureAwait(false);
@@ -466,7 +526,8 @@ public sealed class DapperProjectionCheckpointStore : IProjectionCheckpointStore
                updated_at AS UpdatedAt,
                lease_until AS LeaseUntil,
                revision AS Revision,
-               error AS Error
+               error AS Error,
+               COALESCE((SELECT generation FROM projection_checkpoint_epochs e WHERE e.projection_name = projection_checkpoints.projection_name AND e.source_name = projection_checkpoints.source_name), 0) AS Generation
         FROM projection_checkpoints
         WHERE projection_name = @projectionName
           AND source_name = @sourceName
@@ -515,6 +576,7 @@ public sealed class DapperProjectionCheckpointStore : IProjectionCheckpointStore
           AND position = @Position
           AND revision = @Revision
           AND status = 0
+          AND COALESCE((SELECT generation FROM projection_checkpoint_epochs WHERE projection_name = @ProjectionName AND source_name = @SourceName), 0) = @Generation
         """;
 
     private const string MarkFailed = """
@@ -528,12 +590,34 @@ public sealed class DapperProjectionCheckpointStore : IProjectionCheckpointStore
           AND position = @Position
           AND revision = @Revision
           AND status <> 1
+          AND COALESCE((SELECT generation FROM projection_checkpoint_epochs WHERE projection_name = @ProjectionName AND source_name = @SourceName), 0) = @Generation
         """;
 
     private const string Reset = """
         DELETE FROM projection_checkpoints
         WHERE projection_name = @projectionName
           AND source_name = @sourceName
+        """;
+
+    /// <summary>R10：读取 (投影, 源) 当前代号。</summary>
+    private const string ReadGeneration = """
+        SELECT generation FROM projection_checkpoint_epochs
+        WHERE projection_name = @projectionName AND source_name = @sourceName
+        """;
+
+    /// <summary>R10：代号递增（SQLite/PG）。</summary>
+    private const string BumpEpochUpsert = """
+        INSERT INTO projection_checkpoint_epochs (projection_name, source_name, generation)
+        VALUES (@projectionName, @sourceName, 1)
+        ON CONFLICT (projection_name, source_name)
+        DO UPDATE SET generation = projection_checkpoint_epochs.generation + 1
+        """;
+
+    /// <summary>R10：代号递增（MySQL）。</summary>
+    private const string BumpEpochMySql = """
+        INSERT INTO projection_checkpoint_epochs (projection_name, source_name, generation)
+        VALUES (@projectionName, @sourceName, 1)
+        ON DUPLICATE KEY UPDATE generation = generation + 1
         """;
 
     [SuppressMessage("Performance", "CA1812:Avoid uninstantiated internal classes",
@@ -551,6 +635,7 @@ public sealed class DapperProjectionCheckpointStore : IProjectionCheckpointStore
         public DateTimeOffset? LeaseUntil { get; set; }
         public long Revision { get; set; }
         public string? Error { get; set; }
+        public long Generation { get; set; }
 
         public ProjectionCheckpoint ToCheckpoint()
             => ProjectionCheckpoint.Rehydrate(
@@ -561,7 +646,8 @@ public sealed class DapperProjectionCheckpointStore : IProjectionCheckpointStore
                 UpdatedAt,
                 LeaseUntil ?? default,
                 Revision,
-                Error);
+                Error,
+                Generation);
     }
 
 }

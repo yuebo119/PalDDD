@@ -19,6 +19,12 @@ public sealed class ProjectionProcessor<TMessage>
     // InboxProcessor/OutboxBatchProcessor 同口径）——checkpoint.error
     // 列上限 2048，超长 ex.Message 会让 MarkFailedAsync 的持久化本身失败，掩盖原始投影失败。
 
+    /// <summary>
+    /// R13（2026-12-15 评审）：处理器已为 handler 失败计过 ProjectionFailed 时在异常
+    /// <see cref="Exception.Data"/> 上留下的标记键——重建器据此避免二次计数。
+    /// </summary>
+    internal const string HandlerFailedDataKey = "pal.projection.handler-failed";
+
     private readonly IProjectionHandler<TMessage> _handler;
 
     /// <summary>投影显示名称 — handler 契约成员的透传（Rebuilder 名称一致性守卫的比对源）。</summary>
@@ -138,6 +144,7 @@ public sealed class ProjectionProcessor<TMessage>
             // v4 批 D（S5）：失败计数 + 当前 span 状态（复用既有 ProjectionFailed 计数器）
             System.Diagnostics.Activity.Current?.SetStatus(System.Diagnostics.ActivityStatusCode.Error, ex.Message);
             PalMetrics.ProjectionFailed.Add(1);
+            ex.Data[HandlerFailedDataKey] = true; // R13：重建器据此避免重复计数
             // ITM-092 修复：MarkFailedAsync 本身失败不得掩盖主异常——内层捕获挂 Data 后仍以主异常优先。
             try
             {
@@ -307,6 +314,9 @@ public sealed class ProjectionProcessor<TMessage>
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             StopLeaseHeartbeat(heartbeat);
+            // R13：批处理 handler 失败由处理器计数（重建器见 HandlerFailedDataKey 不重复计）。
+            PalMetrics.ProjectionFailed.Add(1);
+            ex.Data[HandlerFailedDataKey] = true;
             var failureReason = PalDDD.Core.FailureReason.Normalize(ex.Message);
             // 组首锚点先标 Failed（它是续读位置的唯一保证），组末 Failed 仅作诊断。
             if (anchor is not null)
@@ -350,6 +360,8 @@ public sealed class ProjectionProcessor<TMessage>
             _logger?.Warning(
                 $"Projection '{_handler.ProjectionName}' batch handler succeeded but checkpoint completion could not be persisted (pending confirmation); error: {markEx.Message}");
         }
+        // R13：批量成功按实际条数计一次（重建器不再累加，批宽 1/2/1000 总量同口径）。
+        PalMetrics.ProjectionReplayed.Add(batch.Count);
         return batch.Count;
     }
 

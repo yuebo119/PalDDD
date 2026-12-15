@@ -107,27 +107,34 @@ public sealed class ProjectionTests
     [Test]
     public async Task RebuildAsync_RecordsProjectionReplayedMetric(CancellationToken cancellationToken)
     {
+        // R13（2026-12-15 评审）：处理器是唯一记账点（逐事件 +1 / 批量按成功条数 +N），
+        // 重建器不再重复累加；对隔离监听区间求和，批宽 1/2/1000 总量相同（修前批宽 1
+        // 单事件被计 2 次，Contains(2) 弱断言掩盖双计数）。
         using var listener = new RecordingMeterListener("paldd.projection.replayed");
-        var store = new InMemoryProjectionCheckpointStore();
-        var handler = new CountingProjectionHandler();
-        var processor = new ProjectionProcessor<OrderPlaced>(handler, store) { CheckpointBatchSize = 1 };
-        var source = new InMemoryReplaySource<OrderPlaced>(
-        [
-            new ReplayEvent<OrderPlaced>("orders", "1", DateTimeOffset.UnixEpoch.AddSeconds(1), new OrderPlaced(Guid.NewGuid())),
-            new ReplayEvent<OrderPlaced>("orders", "2", DateTimeOffset.UnixEpoch.AddSeconds(2), new OrderPlaced(Guid.NewGuid()))
-        ]);
-        var rebuilder = new ProjectionRebuilder<OrderPlaced>(
-            handler.ProjectionName,
-            "orders",
-            source,
-            store,
-            processor);
+        foreach (var width in new[] { 1, 2, 1000 })
+        {
+            var store = new InMemoryProjectionCheckpointStore();
+            var handler = new CountingProjectionHandler();
+            var processor = new ProjectionProcessor<OrderPlaced>(handler, store) { CheckpointBatchSize = width };
+            var source = new InMemoryReplaySource<OrderPlaced>(
+            [
+                new ReplayEvent<OrderPlaced>("orders", "1", DateTimeOffset.UnixEpoch.AddSeconds(1), new OrderPlaced(Guid.NewGuid())),
+                new ReplayEvent<OrderPlaced>("orders", "2", DateTimeOffset.UnixEpoch.AddSeconds(2), new OrderPlaced(Guid.NewGuid()))
+            ]);
+            var rebuilder = new ProjectionRebuilder<OrderPlaced>(
+                handler.ProjectionName,
+                "orders",
+                source,
+                store,
+                processor);
 
-        await rebuilder.RebuildAsync(cancellationToken);
+            var before = listener.Measurements.Sum();
+            await rebuilder.RebuildAsync(cancellationToken);
+            var delta = listener.Measurements.Sum() - before;
 
-        // ITM-285（R45 勘回）：原 Contains(2) 语义是"测量值列表含 2"（replayed 计数指标值），
-        // 非计数断言——Count==2 会误断测量次数。指标次数锁定由该类 [NotInParallel] 隔离承载
-        await Assert.That(listener.Measurements).Contains(2);
+            await Assert.That(delta).IsEqualTo(2)
+                .Because($"批宽 {width} 成功回放 2 条事件的总量必须为 2（R13：处理器单次记账，重建器不重复累加）");
+        }
     }
 
     [Test]

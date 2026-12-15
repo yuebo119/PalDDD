@@ -34,6 +34,7 @@ public static class MultiDialectSchema
         // stream_version 直接插入成功，DuplicateEventId_ThrowsOriginal 断言红）
         "CREATE UNIQUE INDEX idx_events_event_id ON events(event_id)",
         "CREATE TABLE projection_checkpoints (projection_name TEXT NOT NULL, source_name TEXT NOT NULL, position TEXT NOT NULL, status INTEGER NOT NULL, updated_at TEXT NOT NULL, lease_until TEXT NOT NULL, revision INTEGER NOT NULL DEFAULT 0, error TEXT, PRIMARY KEY (projection_name, source_name, position))",
+        "CREATE TABLE projection_checkpoint_epochs (projection_name TEXT NOT NULL, source_name TEXT NOT NULL, generation INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (projection_name, source_name))",
         "CREATE TABLE idempotency_records (operation_name TEXT NOT NULL, idempotency_key TEXT NOT NULL, status INTEGER NOT NULL, locked_until TEXT NOT NULL, expires_at TEXT NOT NULL, updated_at TEXT NOT NULL, response_payload BLOB, error TEXT, revision INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (operation_name, idempotency_key))",
     ];
 
@@ -51,6 +52,7 @@ public static class MultiDialectSchema
         // 同 SQLite 段注：event_id 唯一索引补齐（2026-10-11 CI 实证，对齐 Dapper 侧）
         """CREATE UNIQUE INDEX idx_events_event_id ON events(event_id)""",
         """CREATE TABLE projection_checkpoints (projection_name TEXT NOT NULL, source_name TEXT NOT NULL, position TEXT NOT NULL, status INTEGER NOT NULL, updated_at TIMESTAMPTZ NOT NULL, lease_until TIMESTAMPTZ NOT NULL, revision BIGINT NOT NULL DEFAULT 0, error TEXT, PRIMARY KEY (projection_name, source_name, position))""",
+        """CREATE TABLE projection_checkpoint_epochs (projection_name TEXT NOT NULL, source_name TEXT NOT NULL, generation BIGINT NOT NULL DEFAULT 0, PRIMARY KEY (projection_name, source_name))""",
         """CREATE TABLE idempotency_records (operation_name TEXT NOT NULL, idempotency_key TEXT NOT NULL, status INTEGER NOT NULL, locked_until TIMESTAMPTZ NOT NULL, expires_at TIMESTAMPTZ NOT NULL, updated_at TIMESTAMPTZ NOT NULL, response_payload BYTEA, error TEXT, revision BIGINT NOT NULL DEFAULT 0, PRIMARY KEY (operation_name, idempotency_key))""",
     ];
 
@@ -66,6 +68,7 @@ public static class MultiDialectSchema
         // 同 SQLite 段注：event_id 唯一索引补齐（2026-10-11 CI 实证，对齐 Dapper 侧）
         "CREATE UNIQUE INDEX idx_events_event_id ON events(event_id)",
         "CREATE TABLE projection_checkpoints (projection_name VARCHAR(128) NOT NULL, source_name VARCHAR(128) NOT NULL, position VARCHAR(255) NOT NULL, status INT NOT NULL, updated_at DATETIME(6) NOT NULL, lease_until DATETIME(6) NOT NULL, revision BIGINT NOT NULL DEFAULT 0, error TEXT NULL, PRIMARY KEY (projection_name, source_name, position))",
+        "CREATE TABLE projection_checkpoint_epochs (projection_name VARCHAR(128) NOT NULL, source_name VARCHAR(128) NOT NULL, generation BIGINT NOT NULL DEFAULT 0, PRIMARY KEY (projection_name, source_name))",
         "CREATE TABLE idempotency_records (operation_name VARCHAR(128) NOT NULL, idempotency_key VARCHAR(255) NOT NULL, status INT NOT NULL, locked_until DATETIME(6) NOT NULL, expires_at DATETIME(6) NOT NULL, updated_at DATETIME(6) NOT NULL, response_payload LONGBLOB NULL, error TEXT NULL, revision BIGINT NOT NULL DEFAULT 0, PRIMARY KEY (operation_name, idempotency_key))",
     ];
 

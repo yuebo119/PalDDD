@@ -411,6 +411,46 @@ public sealed class MessageAckTests
     }
 
     /// <summary>
+    /// R19（2026-12-15 评审）：组批等待中关停——已从通道取出的当前批与通道余项都必须由泵
+    /// 统一结算（requeue:false），不得静默丢失（修前宽度 8 单条输入处理 0/确认 0/拒绝 0）。
+    /// </summary>
+    [Test]
+    public async Task SubscribeBatchAsync_ShutdownWhileWindowWaiting_RejectsTakenAndBufferedItems(
+        CancellationToken cancellationToken)
+    {
+        foreach (var delayMs in new[] { 0, 150 })
+        {
+            var broker = new AckProbeBroker<string>();
+            IMessageBroker iface = broker;
+            var log = new List<string>();
+            var handlerCalls = 0;
+            using var cts = new CancellationTokenSource();
+            var subscription = await iface.SubscribeBatchAsync<string>(
+                (batch, ack, token) =>
+                {
+                    _ = batch;
+                    _ = ack;
+                    _ = token;
+                    Interlocked.Increment(ref handlerCalls);
+                    return ValueTask.CompletedTask;
+                },
+                maxBatchSize: 8,
+                maxDelay: TimeSpan.FromMinutes(1),
+                cts.Token);
+
+            await broker.PushAsync("m0", new RecordingAck(0, log), cancellationToken);
+            if (delayMs > 0)
+                await Task.Delay(delayMs, cancellationToken);
+            await cts.CancelAsync();
+            await subscription.DisposeAsync();
+
+            await Assert.That(handlerCalls).IsEqualTo(0);
+            await Assert.That(string.Join(",", log)).IsEqualTo("reject-0-False")
+                .Because($"delay={delayMs}ms：无论条目仍在通道还是在组批窗口中，关停都必须结算一次");
+        }
+    }
+
+    /// <summary>
     /// 聚合路由的零副作用回退（2026-11-23 性能轮）：聚合器返回 false 时必须走逐条路径
     /// 且未结算任何成员（IBatchAckAggregator 契约：false = 零副作用）。
     /// </summary>

@@ -503,7 +503,10 @@ public sealed class ProjectionResumeSqliteTests
         "projection_name TEXT NOT NULL, source_name TEXT NOT NULL, position TEXT NOT NULL, " +
         "status INTEGER NOT NULL, updated_at TEXT NOT NULL, lease_until TEXT NOT NULL, " +
         "revision INTEGER NOT NULL, error TEXT, " +
-        "PRIMARY KEY (projection_name, source_name, position))";
+        "PRIMARY KEY (projection_name, source_name, position));" +
+        "CREATE TABLE projection_checkpoint_epochs (" +
+        "projection_name TEXT NOT NULL, source_name TEXT NOT NULL, generation INTEGER NOT NULL DEFAULT 0, " +
+        "PRIMARY KEY (projection_name, source_name))";
 
     private SqliteConnection _conn = null!;
     private static bool s_previousUnderscoreSetting;
@@ -755,6 +758,11 @@ public sealed class ProjectionResumeSqliteTests
         private void Record(DbCommand command)
         {
             var text = command.CommandText;
+            // R10（2026-12-15）：读取投影代号表（ProjectionCheckpointEpochs）是代号守卫的
+            // 独立路径，不属于「新位路径是否预查 ProjectionCheckpoints」的计数口径——排除之
+            //（对齐 EventLogStatementCountTests 排除水位语句先例）。
+            if (text.Contains("ProjectionCheckpointEpochs", StringComparison.OrdinalIgnoreCase))
+                return;
             if (text.Contains("SELECT", StringComparison.OrdinalIgnoreCase))
                 Interlocked.Increment(ref _select);
             else if (text.Contains("INSERT", StringComparison.OrdinalIgnoreCase))

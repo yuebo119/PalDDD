@@ -8,16 +8,13 @@ using PalUlid = ByteAether.Ulid.Ulid;
 namespace PalDDD.EventLog.Tests;
 
 // ═══════════════════════════════════════════════════════════════
-// 📊 S1（A3+A4，2026-10-15 性能实施轮）：EF EventLog append 路径语句/事务计数锁定
-// ①A3：单事件 append 不创建显式事务——EF Core 7+ 默认
-//   AutoTransactionBehavior.WhenNeeded 对单语句不开显式事务（微软官方文档实证省
-//   2 往返；收益在 PG/MySQL/SQL Server 等远程库成立，本地 SQLite 的 BEGIN/COMMIT
-//   不经 DbCommand 拦截点，故以 DbTransactionInterceptor.TransactionStarted 作
-//   本地可观测判别信号）；旧码显式 BeginTransactionAsync + CommitAsync 触发一次。
+// 📊 EF EventLog append 路径语句/事务计数锁定
+// ①R01（2026-12-15 评审）：关系型 append 必须在显式事务内原子完成「序号行分配 +
+//   事件插入」——A3 曾以不建显式事务省 2 往返，但 Hi/Lo 预分配导致「分配序 ≠ 提交序」
+//   的倒挂漏读（P0）。现在单事件 append 也创建一次事务（事务创建计数 = 1）。
 // ②A4：NoStream 期望无 MAX 预查——空流约定版本即 -1，插入版本 1 撞唯一索引即
 //   证明流已存在（版本自 1 连续分配是不变量）；旧码 1 条 MAX 预查。
 // 对照腿：Exact 期望仍走 MAX（版本验证 + 防版本间隙），证明跳过只作用于 NoStream。
-// 红证明：还原旧形态后①②分别判红（事务创建 1→0 / MAX 1→0），对照腿不变绿。
 // ═══════════════════════════════════════════════════════════════
 
 // [NotInParallel]：SQLite 共享缓存内存库 + 计数器为进程级共享面（对齐
@@ -26,7 +23,7 @@ namespace PalDDD.EventLog.Tests;
 public sealed class EventLogStatementCountTests
 {
     [Test]
-    public async Task AppendAsync_SingleEvent_OnRelationalProvider_NoBeginCommitStatements()
+    public async Task AppendAsync_SingleEvent_OnRelationalProvider_RunsInExplicitTransaction()
     {
         var statements = new StatementCounter();
         var transactions = new TransactionCounter();
@@ -37,9 +34,9 @@ public sealed class EventLogStatementCountTests
             ExpectedStreamVersion.NoStream,
             [CreateEvent(PalUlid.New(), "orders.order-submitted.v1", "p")]);
 
-        // 旧码：显式 BeginTransactionAsync 触发一次事务创建（新码 0——单语句自身原子，
-        // EF7+ 不开显式事务）。SQLite 的命令级 BEGIN/COMMIT 不经拦截点，以事务创建计数判别。
-        await Assert.That(transactions.StartedCount).IsEqualTo(0);
+        // R01：序号行分配与事件插入必须同事务提交（提交序 == 位置序），单事件也需
+        // 显式事务；SQLite 的命令级 BEGIN/COMMIT 不经拦截点，以事务创建计数判别。
+        await Assert.That(transactions.StartedCount).IsEqualTo(1);
     }
 
     [Test]

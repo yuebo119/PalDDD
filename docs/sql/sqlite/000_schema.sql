@@ -116,3 +116,11 @@ CREATE TABLE projection_checkpoints (
     PRIMARY KEY (projection_name, source_name, position)
 );
 CREATE INDEX idx_checkpoint_status ON projection_checkpoints(projection_name, source_name, status);
+
+-- R10（2026-12-15 评审）：投影与源的持久代号（重置递增，旧代租约请求不得确认新代工作）
+CREATE TABLE projection_checkpoint_epochs (
+    projection_name   TEXT    NOT NULL,
+    source_name       TEXT    NOT NULL,
+    generation        INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (projection_name, source_name)
+);

@@ -200,6 +200,13 @@ public sealed class DapperStoreTests
             );
             CREATE INDEX idx_projection_checkpoints_status
                 ON projection_checkpoints(projection_name, source_name, status);
+
+            CREATE TABLE projection_checkpoint_epochs (
+                projection_name TEXT NOT NULL,
+                source_name     TEXT NOT NULL,
+                generation      INTEGER NOT NULL DEFAULT 0,
+                PRIMARY KEY (projection_name, source_name)
+            );
             """;
         await cmd.ExecuteNonQueryAsync();
     }

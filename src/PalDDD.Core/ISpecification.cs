@@ -113,20 +113,19 @@ internal sealed class AndSpecification<T> : ISpecification<T>
         _right = right ?? throw new ArgumentNullException(nameof(right));
     }
 
+    internal ISpecification<T> Left => _left;
+    internal ISpecification<T> Right => _right;
+
     public bool IsSatisfiedBy(T entity)
         => _left.IsSatisfiedBy(entity) && _right.IsSatisfiedBy(entity);
 
     public Expression<Func<T, bool>> ToExpression()
     {
-        var leftExpr = _left.ToExpression();
-        var rightExpr = _right.ToExpression();
+        // B（2026-12-15 评审）：一次创建根参数，内置组合树展开一次——每个叶子只调一次
+        // ToExpression 且仅替换自由参数（原逐层重建导致参数访问 O(n²)，64 条件 191KB/次）。
         var parameter = Expression.Parameter(typeof(T));
-
-        var leftBody = new ParameterReplacer(leftExpr.Parameters[0], parameter).Visit(leftExpr.Body);
-        var rightBody = new ParameterReplacer(rightExpr.Parameters[0], parameter).Visit(rightExpr.Body);
-
-        return Expression.Lambda<Func<T, bool>>(
-            Expression.AndAlso(leftBody, rightBody), parameter);
+        var body = SpecificationExpressionBuilder<T>.Build(this, parameter);
+        return Expression.Lambda<Func<T, bool>>(body, parameter);
     }
 }
 
@@ -141,20 +140,17 @@ internal sealed class OrSpecification<T> : ISpecification<T>
         _right = right ?? throw new ArgumentNullException(nameof(right));
     }
 
+    internal ISpecification<T> Left => _left;
+    internal ISpecification<T> Right => _right;
+
     public bool IsSatisfiedBy(T entity)
         => _left.IsSatisfiedBy(entity) || _right.IsSatisfiedBy(entity);
 
     public Expression<Func<T, bool>> ToExpression()
     {
-        var leftExpr = _left.ToExpression();
-        var rightExpr = _right.ToExpression();
         var parameter = Expression.Parameter(typeof(T));
-
-        var leftBody = new ParameterReplacer(leftExpr.Parameters[0], parameter).Visit(leftExpr.Body);
-        var rightBody = new ParameterReplacer(rightExpr.Parameters[0], parameter).Visit(rightExpr.Body);
-
-        return Expression.Lambda<Func<T, bool>>(
-            Expression.OrElse(leftBody, rightBody), parameter);
+        var body = SpecificationExpressionBuilder<T>.Build(this, parameter);
+        return Expression.Lambda<Func<T, bool>>(body, parameter);
     }
 }
 
@@ -167,18 +163,96 @@ internal sealed class NotSpecification<T> : ISpecification<T>
         _inner = inner ?? throw new ArgumentNullException(nameof(inner));
     }
 
+    internal ISpecification<T> Inner => _inner;
+
     public bool IsSatisfiedBy(T entity)
         => !_inner.IsSatisfiedBy(entity);
 
     public Expression<Func<T, bool>> ToExpression()
     {
-        var innerExpr = _inner.ToExpression();
         var parameter = Expression.Parameter(typeof(T));
+        var body = SpecificationExpressionBuilder<T>.Build(this, parameter);
+        return Expression.Lambda<Func<T, bool>>(body, parameter);
+    }
+}
 
-        var innerBody = new ParameterReplacer(innerExpr.Parameters[0], parameter).Visit(innerExpr.Body);
+/// <summary>
+/// B（2026-12-15 评审）：内置 And/Or/Not 组合树的单次构树器——显式栈迭代（高深度不栈溢出），
+/// 保持原短路顺序与嵌套 Lambda 作用域（仅替换叶子顶层参数，嵌套 lambda 的私有参数不动）。
+/// 第三方 <see cref="ISpecification{T}"/> 走叶子路径（只调用一次其 <see cref="ISpecification{T}.ToExpression"/>，
+/// 不缓存捕获可变状态的表达式）。
+/// </summary>
+internal static class SpecificationExpressionBuilder<T>
+{
+    public static Expression Build(ISpecification<T> root, ParameterExpression rootParameter)
+    {
+        // 常见 1–2 条件路径：无嵌套内置组合时直接路径（避免栈帧/列表分配）
+        if (root is not AndSpecification<T> and not OrSpecification<T> and not NotSpecification<T>)
+            return Leaf(root, rootParameter);
 
-        return Expression.Lambda<Func<T, bool>>(
-            Expression.Not(innerBody), parameter);
+        var results = new Stack<Expression>();
+        var pending = new Stack<(ISpecification<T> Spec, bool Expand)>();
+        pending.Push((root, true));
+        while (pending.Count > 0)
+        {
+            var (spec, expand) = pending.Pop();
+            switch (spec)
+            {
+                case AndSpecification<T> and:
+                    if (!expand)
+                    {
+                        var rightBody = results.Pop();
+                        var leftBody = results.Pop();
+                        results.Push(Expression.AndAlso(leftBody, rightBody));
+                    }
+                    else
+                    {
+                        // 先访问右后访问左（栈逆序），出栈合并时左在右前——保持原短路顺序
+                        pending.Push((spec, false));
+                        pending.Push((and.Right, true));
+                        pending.Push((and.Left, true));
+                    }
+                    break;
+                case OrSpecification<T> or:
+                    if (!expand)
+                    {
+                        var rightBody = results.Pop();
+                        var leftBody = results.Pop();
+                        results.Push(Expression.OrElse(leftBody, rightBody));
+                    }
+                    else
+                    {
+                        pending.Push((spec, false));
+                        pending.Push((or.Right, true));
+                        pending.Push((or.Left, true));
+                    }
+                    break;
+                case NotSpecification<T> not:
+                    if (!expand)
+                    {
+                        results.Push(Expression.Not(results.Pop()));
+                    }
+                    else
+                    {
+                        pending.Push((spec, false));
+                        pending.Push((not.Inner, true));
+                    }
+                    break;
+                default:
+                    results.Push(Leaf(spec, rootParameter));
+                    break;
+            }
+        }
+        return results.Pop();
+    }
+
+    private static Expression Leaf(ISpecification<T> spec, ParameterExpression rootParameter)
+    {
+        var expression = spec.ToExpression();
+        var oldParameter = expression.Parameters[0];
+        return ReferenceEquals(oldParameter, rootParameter)
+            ? expression.Body
+            : new ParameterReplacer(oldParameter, rootParameter).Visit(expression.Body);
     }
 }
 

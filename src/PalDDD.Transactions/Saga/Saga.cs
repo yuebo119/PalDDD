@@ -362,7 +362,22 @@ public abstract class Saga<TState> where TState : SagaState, new()
         try
         {
             var result = await ProcessEventAsync(leased, @event, ct).ConfigureAwait(false);
-            var saved = await store.SaveChangesAsync(result, ct).ConfigureAwait(false);
+            // R06（2026-12-15 评审）：步骤可替换业务快照（返回新实例），但必须保留租约凭证
+            // 的 ID 与预期版本——否则新实例的默认 SagaId/Version=0 会被存储层当作新建插入，
+            // 库中同时存在原行与新行。替换实例统一归一为租约身份与预期版本；ID 不一致是
+            // 步骤契约错误，显式拒绝。
+            if (!ReferenceEquals(result, leased))
+            {
+                if (result.SagaId != leased.SagaId)
+                    throw new InvalidOperationException(
+                        $"Saga step returned a state with SagaId '{result.SagaId}' but the leased saga id is '{leased.SagaId}'. "
+                        + "A step may replace the state instance but must preserve the leased SagaId.");
+                result.Version = leased.Version;
+            }
+            // R08（2026-12-15 评审）：业务已完成后的保存不再受调用方取消令牌影响——步骤已
+            // 产生副作用，必须确定提交结果（取消不能把已完成业务的结果丢弃）。步骤执行前
+            // 或执行中的外部取消仍由 ProcessEventAsync 内的 OCE 路径上抛（不保存、不释放）。
+            var saved = await store.SaveChangesAsync(result, CancellationToken.None).ConfigureAwait(false);
             // 保存已发生（含 0 行）：释放；0 行时 owner 守卫自然拒绝（租约已换代）。
             release = true;
             if (saved == 0)
@@ -520,14 +535,15 @@ public abstract class Saga<TState> where TState : SagaState, new()
     // ITM-212：Observer best-effort 安全调用——Sink 异常不影响业务结果
     // ─────────────────────────────────────────────────────────────
 
-    // ── SafeObserve 族边界声明（v17 补文，四方法共用）──
-    // catch 过滤 `when (obsEx is not OCE)`：Sink 抛 OCE 时会传播（与普通异常不同）。
-    // 理由：OCE 视为"调用方取消意图的镜像"应透传；已知副作用是 Failed 观察点在 catch 块内
-    // 调用时 Sink 的 OCE 会替换原步骤异常——ITM-212 家族共有语义，触发需 Sink 自身抛出
-    // 未关联外部取消的 OCE，窗口窄。派生 saga 的 RetryBackoffPolicy（protected set）同理
-    // 无守卫——置 null 属程序化配置错误，框架不防（v34 P3 勘正：null 策略经
-    // ComputeRetryDelaySafely 降级守卫静默 1s，无异常暴露——配置错误检测靠调用方
-    // 启动期校验（ValidateOnStart 模式）与步骤异常复现，非 NRE）。
+    // ── SafeObserve 族边界声明（v17 补文，四方法共用；R08 修订）──
+    // R08（2026-12-15 评审）：此前 catch 过滤 `when (obsEx is not OCE)` 让 Sink 的 OCE 传播，
+    // 被 RunRetryLaneAsync 误判为业务步骤失败（重试一次并补偿，步骤执行两次）。现全部隔离
+    // （含 OCE）——观察者是 best-effort 通道，任何观察异常都不得重放业务步骤或改变结果。
+    // 外部取消仍由步骤自身响应取消令牌（ct）传播 OCE，与观察者无关。
+    // 派生 saga 的 RetryBackoffPolicy（protected set）同理无守卫——置 null 属程序化配置错误，
+    // 框架不防（v34 P3 勘正：null 策略经 ComputeRetryDelaySafely 降级守卫静默 1s，无异常
+    // 暴露——配置错误检测靠调用方启动期校验（ValidateOnStart 模式）与步骤异常复现，非 NRE）。
+    [System.Diagnostics.CodeAnalysis.SuppressMessage("Design", "CA1031:Do not catch general exception types", Justification = "R08：观察者 best-effort 通道，任何异常（含 OCE）都必须隔离，不得重放业务步骤或替换原始异常。")]
     private static async ValueTask SafeObserveCompletedAsync(
         SagaExecutionObserver? observer, PalUlid sagaId, string stepKey, TimeSpan elapsed, CancellationToken ct)
     {
@@ -536,8 +552,11 @@ public abstract class Saga<TState> where TState : SagaState, new()
         {
             await observer.OnStepCompleted(sagaId, stepKey, elapsed, ct).ConfigureAwait(false);
         }
-        catch (Exception obsEx) when (obsEx is not OperationCanceledException)
+        catch (Exception obsEx)
         {
+            // R08（2026-12-15 评审）：观察者异常全部隔离（含 OCE）。修前放过 OCE，Sink 抛
+            // TaskCanceledException 会被 RunRetryLaneAsync 当成业务失败重试并补偿——业务已
+            // 成功执行两次。观察者是 best-effort 通道，任何异常都不得重放业务步骤。
             System.Diagnostics.Activity.Current?.AddEvent(new(
                 "saga.observer.step-completed-failed",
                 tags: new System.Diagnostics.ActivityTagsCollection { ["error"] = obsEx.Message, ["step"] = stepKey }));
@@ -548,6 +567,7 @@ public abstract class Saga<TState> where TState : SagaState, new()
     // 会使步骤未执行即失败 / 替换遮蔽原始步骤异常，与 ISagaEventSink "尽力语义"不符。
     // 对齐 SafeObserveCompletedAsync 同款隔离。
 
+    [System.Diagnostics.CodeAnalysis.SuppressMessage("Design", "CA1031:Do not catch general exception types", Justification = "R08：观察者 best-effort 通道，任何异常（含 OCE）都必须隔离，不得重放业务步骤或替换原始异常。")]
     private static async ValueTask SafeObserveStartedAsync(
         SagaExecutionObserver? observer, PalUlid sagaId, string stepKey, CancellationToken ct)
     {
@@ -556,7 +576,7 @@ public abstract class Saga<TState> where TState : SagaState, new()
         {
             await observer.OnStepStarted(sagaId, stepKey, ct).ConfigureAwait(false);
         }
-        catch (Exception obsEx) when (obsEx is not OperationCanceledException)
+        catch (Exception obsEx)
         {
             System.Diagnostics.Activity.Current?.AddEvent(new(
                 "saga.observer.step-started-failed",
@@ -566,6 +586,7 @@ public abstract class Saga<TState> where TState : SagaState, new()
 
     /// <summary>必须在原步骤异常继续向上传播的调用点调用（catch 块内，或抛出前——
     /// v43 P3 Dynamic 路由拒绝路径）——观察者异常被吞，原始异常继续向上传播。</summary>
+    [System.Diagnostics.CodeAnalysis.SuppressMessage("Design", "CA1031:Do not catch general exception types", Justification = "R08：观察者 best-effort 通道，任何异常（含 OCE）都必须隔离，不得重放业务步骤或替换原始异常。")]
     private static async ValueTask SafeObserveFailedAsync(
         SagaExecutionObserver? observer, PalUlid sagaId, string stepKey, Exception stepError, CancellationToken ct)
     {
@@ -574,7 +595,7 @@ public abstract class Saga<TState> where TState : SagaState, new()
         {
             await observer.OnStepFailed(sagaId, stepKey, stepError, ct).ConfigureAwait(false);
         }
-        catch (Exception obsEx) when (obsEx is not OperationCanceledException)
+        catch (Exception obsEx)
         {
             System.Diagnostics.Activity.Current?.AddEvent(new(
                 "saga.observer.step-failed-notify-error",
@@ -857,6 +878,7 @@ public abstract class Saga<TState> where TState : SagaState, new()
     // Interrupt 步骤执行
     // ═══════════════════════════════════════════════════════════════
 
+    [System.Diagnostics.CodeAnalysis.SuppressMessage("Design", "CA1031:Do not catch general exception types", Justification = "R08：观察者 best-effort 通道，任何异常（含 OCE）都必须隔离，不得重放业务步骤或替换原始异常。")]
     private TState ExecuteInterruptStep(
         TState current, string stepKey, InterruptStep step,
         DateTimeOffset startedAt,
@@ -908,7 +930,7 @@ public abstract class Saga<TState> where TState : SagaState, new()
                         TaskContinuationOptions.OnlyOnFaulted,
                         TaskScheduler.Default); // v14 修正：漏传 OnlyOnFaulted——原版每次正常完成也执行延续，t.Exception 为 null 时延续内 NRE 被静默吞掉
             }
-            catch (Exception obsEx) when (obsEx is not OperationCanceledException)
+            catch (Exception obsEx)
             {
                 RecordObserverFault(obsEx);
             }
@@ -1067,6 +1089,12 @@ public abstract class Saga<TState> where TState : SagaState, new()
     /// <summary>查找匹配步骤（不执行）：先精确匹配 (state, eventType)，再通配 (state, null)。</summary>
     private SagaStepRegistration? FindStep(TState current, Type eventType)
     {
+        // R09（2026-12-15 评审）：终态不重开——补偿流程只迁移 Status 不覆写 CurrentState
+        //（补偿后 CurrentState 可能仍为失败前的状态名），普通事件再次送达会命中同一步骤
+        // 重放业务并重复补偿。终态 Saga 的新一轮业务须由调用方显式创建新 Saga（带新操作号）。
+        if (current.Status is SagaStatus.Completed or SagaStatus.Compensated or SagaStatus.CompensationFailed)
+            return null;
+
         var dict = GetFrozen();
 
         if (dict.TryGetValue((current.CurrentState, eventType.Name), out var exact))
@@ -1094,6 +1122,7 @@ public abstract class Saga<TState> where TState : SagaState, new()
     }
 
     /// <summary>补偿开始观察的隔离版（v9 P2-1）——Sink 异常不得阻断真实补偿（ISagaEventSink 尽力语义）。</summary>
+    [System.Diagnostics.CodeAnalysis.SuppressMessage("Design", "CA1031:Do not catch general exception types", Justification = "R08：观察者 best-effort 通道，任何异常（含 OCE）都必须隔离，不得重放业务步骤或替换原始异常。")]
     private static async ValueTask SafeObserveCompensationStartedAsync(
         SagaExecutionObserver? observer, PalUlid sagaId, string stepKey, CancellationToken ct)
     {
@@ -1102,7 +1131,7 @@ public abstract class Saga<TState> where TState : SagaState, new()
         {
             await observer.OnCompensationStarted(sagaId, stepKey, ct).ConfigureAwait(false);
         }
-        catch (Exception obsEx) when (obsEx is not OperationCanceledException)
+        catch (Exception obsEx)
         {
             System.Diagnostics.Activity.Current?.AddEvent(new(
                 "saga.observer.compensation-started-failed",

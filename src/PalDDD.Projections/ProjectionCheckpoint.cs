@@ -39,7 +39,8 @@ public sealed class ProjectionCheckpoint
         DateTimeOffset updatedAt,
         DateTimeOffset leaseUntil,
         long revision,
-        string? error)
+        string? error,
+        long generation = 0)
     {
         if (revision < 0)
             throw new ArgumentOutOfRangeException(nameof(revision), "Revision 不能小于 0。");
@@ -48,7 +49,8 @@ public sealed class ProjectionCheckpoint
         {
             LeaseUntil = leaseUntil,
             Revision = revision,
-            Error = error
+            Error = error,
+            Generation = generation
         };
     }
 
@@ -74,6 +76,13 @@ public sealed class ProjectionCheckpoint
     public long Revision { get; private set; }
 
     public string? Error { get; private set; }
+
+    /// <summary>
+    /// R10（2026-12-15 评审）：投影与源的持久代号（代）。Reset 递增代号；租用、续期、
+    /// 完成、失败的条件更新同时比较代号与 <see cref="Revision"/>，重置前的旧租约请求
+    /// 不得确认重置后的新工作。0 为未启用代号（旧库/未建代号表）的缺省值。
+    /// </summary>
+    public long Generation { get; init; }
 
     public void MarkProcessing(DateTimeOffset startedAt, TimeSpan processingTimeout)
     {

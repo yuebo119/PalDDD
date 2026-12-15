@@ -235,7 +235,14 @@ public class PalOrmSagaStateStore<TProvider, TState> : ISagaStateStore<TState>, 
         AddParam(cmd, "@p2", sagaId.ToString(null, System.Globalization.CultureInfo.InvariantCulture));
         AddParam(cmd, "@p3", now);
         var affected = await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
-        return affected == 0 ? null : await GetByIdAsync(sagaId, ct).ConfigureAwait(false);
+        if (affected == 0)
+            return null;
+        // 跨组件条件（2026-12-15 评审）：回读必须核对仍归本 owner 持有（UPDATE 与回读
+        // 之间租约可能到期被他人接管）。
+        var leased = await GetByIdAsync(sagaId, ct).ConfigureAwait(false);
+        return leased is not null && string.Equals(leased.LeasedBy, owner, StringComparison.Ordinal)
+            ? leased
+            : null;
     }
 
     /// <summary>ADR-041（T1-02）：释放本 owner 持有的租约（owner 守卫，换代 +1 并清租约列）。</summary>
@@ -306,6 +313,11 @@ public class PalOrmSagaStateStore<TProvider, TState> : ISagaStateStore<TState>, 
             state.Error = truncatedError; // v65 P3：rows>0（DB 已更新）才回写调用方对象
             return affected;
         }
+
+        // R06（2026-12-15 评审）：创建与推进分开——Version > 0 是既有行的乐观锁推进，
+        // UPDATE 0 行即冲突/行不存在，直接返回 0（不再回退 INSERT 造成重复行）。
+        if (state.Version > 0)
+            return 0;
 
         // 2026-10-19 性能实施轮：UPDATE 0 行后直接尝试 INSERT，唯一冲突即行已存在
         //（版本冲突或并发创建），返回 0 走乐观冲突契约。原实现先发 COUNT 探测再 INSERT，
@@ -543,18 +555,35 @@ public class PalOrmSagaStateStore<TProvider, TState> : ISagaStateStore<TState>, 
             for (var start = 0; start < pending.Count; start += chunkRows)
             {
                 var count = Math.Min(chunkRows, pending.Count - start);
-                await using var cmd = CreateRawCommand();
-                cmd.CommandText = BuildSaveManyBatch(cmd, pending, start, count);
-                var rows = await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
-
-                // 全命中才回写内存；部分冲突返回 0（已落库的子集不谎报成功，下次重载后重试）。
-                if (rows != count) continue;
+                // R07（2026-12-15 评审）：部分命中按行给结果——用保存点隔离该块；全命中
+                // 直接提交并回写全部内存；部分命中回滚整块后逐行重试（UPDATE 版本守卫），
+                // 按实际成功主键写出 [1,0] 并在成功后才更新内存版本。修前部分命中整块
+                // 报 0 而 DB 已落库子集。
+                var savepoint = "palddd_saga_save_many_" + start.ToString(System.Globalization.CultureInfo.InvariantCulture);
+                await ExecuteSavepointAsync("SAVEPOINT " + savepoint, ct).ConfigureAwait(false);
+                await using (var cmd = CreateRawCommand())
+                {
+                    cmd.CommandText = BuildSaveManyBatch(cmd, pending, start, count);
+                    var rows = await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+                    if (rows == count)
+                    {
+                        await ExecuteSavepointAsync("RELEASE SAVEPOINT " + savepoint, ct).ConfigureAwait(false);
+                        for (var i = 0; i < count; i++)
+                        {
+                            var (index, state) = pending[start + i];
+                            state.Version++;
+                            state.Error = FailureReason.Truncate(state.Error, 2040);
+                            results[index] = 1;
+                        }
+                        continue;
+                    }
+                }
+                await ExecuteSavepointAsync("ROLLBACK TO SAVEPOINT " + savepoint, ct).ConfigureAwait(false);
+                await ExecuteSavepointAsync("RELEASE SAVEPOINT " + savepoint, ct).ConfigureAwait(false);
                 for (var i = 0; i < count; i++)
                 {
                     var (index, state) = pending[start + i];
-                    state.Version++;
-                    state.Error = FailureReason.Truncate(state.Error, 2040);
-                    results[index] = 1;
+                    results[index] = await SaveChangesAsync(state, ct).ConfigureAwait(false);
                 }
             }
 
@@ -715,6 +744,15 @@ public class PalOrmSagaStateStore<TProvider, TState> : ISagaStateStore<TState>, 
         var tx = PalOrmAmbientTransaction.TryGet(Session);
         if (tx is not null) cmd.Transaction = tx;
         return cmd;
+    }
+
+    /// <summary>R07：保存点控制语句执行（SQL 为内部常量 + 轮次序号，无外部输入）。</summary>
+    private async Task ExecuteSavepointAsync(string sql, CancellationToken ct)
+    {
+        await using var cmd = CreateRawCommand();
+        // nosemgrep: csharp.lang.security.sqli.csharp-sqli.csharp-sqli -- SQL 仅由内部常量保存点名与循环序号拼接
+        cmd.CommandText = sql;
+        await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
     }
 
     /// <summary>SagaStateRow → TState（JSON 反序列化 + 元数据覆盖）。

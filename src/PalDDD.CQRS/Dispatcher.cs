@@ -318,7 +318,12 @@ public sealed class Dispatcher
         if (!entry.NeedsScope)
             return await entry.Executor(_rootProvider!, request, ct).ConfigureAwait(false);
 
-        using var scope = _scopeFactory.CreateScope();
+        // R20（2026-12-15 评审）：自建作用域必须异步释放——仅实现 IAsyncDisposable 的
+        // Scoped handler 在同步 Dispose 时抛 InvalidOperationException（handler 已执行但
+        // 释放失败）。CreateAsyncScope 的释放对 IDisposable/IAsyncDisposable 均正确。
+        // 超时语义（ADR-038/040）：超时只放弃等待，仍在运行的处理器与作用域由被放弃任务
+        // 持有至其自行完成（框架不强制中断，也不等待其收尾再释放）。
+        await using var scope = _scopeFactory.CreateAsyncScope();
         var services = scope.ServiceProvider;
         // ITM-218 修复（三十二轮）：补 ConfigureAwait(false)（见 SendAsync）
         return await entry.Executor(services, request, ct).ConfigureAwait(false);

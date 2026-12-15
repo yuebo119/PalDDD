@@ -577,19 +577,36 @@ SET t.{ids.LeasedBy} = {{0}}, t.{ids.LeasedUntil} = {{1}}, t.{ids.Version} = t.{
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(owner);
         var ids = ResolveLeaseIdentifiers(mySql: IsMySqlProvider());
+        var leasedUntil = now.Add(leaseDuration);
 #pragma warning disable S2077 // 表/列名来自编译期物理名映射，值全部经参数数组绑定
         var sql = $"UPDATE {ids.Table} "
             + $"SET {ids.LeasedBy} = {{0}}, {ids.LeasedUntil} = {{1}}, {ids.Version} = {ids.Version} + 1 "
             + $"WHERE {ids.SagaId} = {{2}} AND ({ids.LeasedUntil} IS NULL OR {ids.LeasedUntil} <= {{3}} OR {ids.LeasedBy} = {{0}})";
         var affected = await Database.ExecuteSqlRawAsync(
             sql,
-            [owner, now.Add(leaseDuration), sagaId.ToString(null, System.Globalization.CultureInfo.InvariantCulture), now],
+            [owner, leasedUntil, sagaId.ToString(null, System.Globalization.CultureInfo.InvariantCulture), now],
             ct).ConfigureAwait(false);
 #pragma warning restore S2077
         if (affected == 0)
             return null;
-        return await SagaStates.AsNoTracking()
+        // R05（2026-12-15 评审）：租约回读必须保持跟踪——ExecuteLeasedAsync 在返回实例上
+        // 推进业务状态，再经 ISagaStateStore.SaveChangesAsync(state) 落库；修前 AsNoTracking
+        // 返回 Detached，SaveChangesAsync 的 Detached 守卫恒返回 0 → 业务已执行却抛
+        // SagaFenceLostException 且状态未保存。已跟踪的陈旧实例由 RefreshStaleLeaseStatesAsync
+        // Reload 对齐本次租约标识（与批量租约路径同一修正手法）。
+        var state = await SagaStates
             .SingleOrDefaultAsync(s => s.SagaId == sagaId, ct).ConfigureAwait(false);
+        if (state is null)
+            return null;
+        await RefreshStaleLeaseStatesAsync([state], owner, leasedUntil, ct).ConfigureAwait(false);
+        // 跨组件条件（2026-12-15 评审）：回读仍须归本 owner 持有——UPDATE 与回读之间
+        // 租约可能到期被他人接管（否则原持有者拿继任者版本执行业务）。
+        if (!string.Equals(state.LeasedBy, owner, StringComparison.Ordinal))
+        {
+            Entry(state).State = EntityState.Detached;
+            return null;
+        }
+        return state;
     }
 
     /// <summary>ADR-041（T1-02）：释放本 owner 持有的租约（owner 守卫，换代 +1 并清租约列）。</summary>
@@ -606,6 +623,17 @@ SET t.{ids.LeasedBy} = {{0}}, t.{ids.LeasedUntil} = {{1}}, t.{ids.Version} = t.{
             [sagaId.ToString(null, System.Globalization.CultureInfo.InvariantCulture), owner],
             ct).ConfigureAwait(false);
 #pragma warning restore S2077
+        // R05 连带：TryLeaseAsync 现返回跟踪实体；释放后 DB 已清租约列，若上下文仍跟踪
+        // 同一 Saga 的租约视图会被后续查询（identity resolution）返回陈旧 LeasedBy。
+        // 释放成功即分离该键的跟踪条目，回读走 DB 真值。
+        if (affected > 0)
+        {
+            foreach (var entry in ChangeTracker.Entries<TState>())
+            {
+                if (entry.Entity.SagaId == sagaId)
+                    entry.State = EntityState.Detached;
+            }
+        }
         return affected > 0;
     }
 
@@ -642,8 +670,25 @@ SET t.{ids.LeasedBy} = {{0}}, t.{ids.LeasedUntil} = {{1}}, t.{ids.Version} = t.{
         // ISagaStateStore :44-46 契约「1=写入生效；0=目标行不存在」）。对齐契约：Detached
         // 状态直接返回 0（Dapper/PalORM 的自查 UPSERT 对新行真 INSERT，等价语义是
         // 「未见跟踪中的行 = 未写入」——正常管线 SagaProcessor 只保存已加载实体不受影响）
-        if (Entry(state).State == EntityState.Detached)
-            return 0;
+        //
+        // R06（2026-12-15 评审）：步骤替换业务快照（返回新实例）时，实例携带租约预期版本
+        // （Version > 0）。此前一律按 Detached 返回 0 使替换实例无法保存；现在 Version > 0
+        // 的未跟踪实体按「推进既有行」附着（Modified + 并发令牌守卫 WHERE Version=原值），
+        // Version == 0 的未跟踪新实体仍返回 0（F3 契约保持）。
+        var entry = Entry(state);
+        if (entry.State == EntityState.Detached)
+        {
+            if (state.Version == 0)
+                return 0;
+            // 同键已有跟踪实例（如被替换的租约对象）先分离，避免 EF 双实例同键冲突。
+            foreach (var tracked in ChangeTracker.Entries<TState>())
+            {
+                if (tracked.Entity.SagaId == state.SagaId)
+                    tracked.State = EntityState.Detached;
+            }
+            entry = Entry(state);
+            entry.State = EntityState.Modified;
+        }
 
         try
         {
