@@ -1,6 +1,6 @@
 # scripts/ 索引
 
-> 50 个 file-based C# 脚本（零 package 依赖，`dotnet run scripts/<name>.cs` 运行；计数以 `gate-audit --inventory` 为准，2026-12-14）。
+> 51 个 file-based C# 脚本（零 package 依赖，`dotnet run scripts/<name>.cs` 运行；计数以 `gate-audit --inventory` 为准，2026-12-16）。
 > **权威分类与可信度**：`dotnet run scripts/gate-audit.cs -- --inventory` 的矩阵（WIRED/SELFTEST/PROBED/退出码/五态判定）——本索引只给「分组 + 一句话职责」，用法与退出码语义以各脚本头部注释为准。新增脚本必须在 gate-audit 矩阵归入 TOOL 或 UNWIRED-GATE（REVIEW 桶非空即 CI 红）。
 
 ## 提交/推送守卫（.githooks/pre-commit、pre-push 自动调用）
@@ -65,5 +65,6 @@
 | `osc-check` | OSC 翻转检测（test-gate 调用） |
 | `probe-template` | 探针模板生成 |
 | `template-gate` | .pal/prompts 模板编译探针（.ai 独立裁决，人工运行） |
+| `bench-compare` | 外部对比基准按需运行：临时目录生成独立项目 + NuGet 拉取 MediatR 12.5.0 / DotNetCore.CAP 10.1.0（仓库零 PackageReference；结果落 gitignored `bench/logs/compare-*`） |
 
 维护纪律：新增脚本 → 脚本头部声明用法与退出码 → gate-audit 归类 → 本表同步一行。

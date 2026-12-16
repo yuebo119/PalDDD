@@ -6,7 +6,7 @@
 
 ## 当前结论（2026-10-08 首轮；2026-10-18 口径校正见下）
 
-**2026-12-12 当前口径**：**36 个基准类**（Framework 5 + App 2 + Feature 5 + Infra 7 + Persistence 4 + SagaLane 1 + Concurrency 2 + Remote 5 + Delivery 4 + Stream 1；原 Comparison 2 类随外来对比基准移除），入口以 `bench/PalDDD.Benchmarks/Program.cs` 为单一真源；`--smoke` 6/6 分配预算已接入 CI `perf-smoke`（每次提交）；BDN 0.16.0-preview.2 已恢复默认 Switcher 入口（2026-10-17），显式 InProcess 路径保留；EPSL v1.6 系统对账与修复见 `docs/review/review-2026-10-18-epsl-system.md`（当前系统版本 v1.7，2026-10-19 全局升位）。**2026-10-23 增**：车道、profile 与每类采样档的单一真源是 `bench/bench-registry.json`；`--profile standard|full|remote-smoke|remote-full` 的命令与预算见 `perf-budgets.md` §2.1，优化归因与前后对照见 `docs/review/perf-system-optimization-2026-10-23.md`。下面 2026-10-08 段保留首轮口径（22 类），不回溯改写。
+**2026-12-16 当前口径**：**36 个基准类**（Framework 5 + App 2 + Feature 5 + Infra 7 + Persistence 4 + SagaLane 1 + Concurrency 2 + Remote 5 + Delivery 4 + Stream 1；外部对比 2 类由 scripts/bench-compare.cs 临时项目按需运行，不计入本工程 36 类），入口以 `bench/PalDDD.Benchmarks/Program.cs` 为单一真源；`--smoke` 6/6 分配预算已接入 CI `perf-smoke`（每次提交）；BDN 0.16.0-preview.2 已恢复默认 Switcher 入口（2026-10-17），显式 InProcess 路径保留；EPSL v1.6 系统对账与修复见 `docs/review/review-2026-10-18-epsl-system.md`（当前系统版本 v1.7，2026-10-19 全局升位）。**2026-10-23 增**：车道、profile 与每类采样档的单一真源是 `bench/bench-registry.json`；`--profile standard|full|remote-smoke|remote-full` 的命令与预算见 `perf-budgets.md` §2.1，优化归因与前后对照见 `docs/review/perf-system-optimization-2026-10-23.md`。下面 2026-10-08 段保留首轮口径（22 类），不回溯改写。
 
 ## T0-00 基线（2026-12-14，HEAD fff2e20）
 
@@ -125,8 +125,8 @@ Inbox 口径注：三方法为 1-op / 3-op / 2-op 捆绑（重复拒绝必然含
 
 > 新维度背景：此前四轮评估的覆盖面结论不包含「多线程聚合吞吐」——BDN 单线程 ns/op
 > 不可直接外推多线程聚合（锁竞争/分配压力/GC 并发）。本轮专门量具补齐。
-> 2026-12-12：外来对比基准（MediatR 12.5.0 / DotNetCore.CAP 10.1.0）连同 bench 车道移除，
-> 原 `--compare` 读数留 git 历史（本文件此前版本）。
+> 2026-12-12：外来对比基准（MediatR 12.5.0 / DotNetCore.CAP 10.1.0）连同 bench 车道移除；
+> 2026-12-16 起恢复为按需临时项目形态，见下节「外部对比（按需临时 NuGet）」。
 
 ### 绝对 QPS（`--qps` harness，非 BDN：1/4/8 线程 × 3s 实测聚合）
 
@@ -142,6 +142,53 @@ Inbox 口径注：三方法为 1-op / 3-op / 2-op 捆绑（重复拒绝必然含
 > 场景瓶颈在数据库不在框架（见并发车道）。③ 与单线程 BDN 数字互验：dispatch 205 ns/op
 > ≈ BDN 184~196ns（harness 含循环与 Stopwatch 开销差，量级一致）；chain 941 ns/op ≈
 > BDN 470ns 的 2×——ThreadLocal 访问+逐 op store 重建的并行形态差，口径各自注明。
+
+## 外部对比（按需临时 NuGet：`scripts/bench-compare.cs`）
+
+> 2026-12-16 按用户裁决恢复对比能力，但第三方对比库不写入仓库 PackageReference：
+> `dotnet run scripts/bench-compare.cs` 在系统临时目录生成独立项目，从 NuGet 临时拉取
+> MediatR 12.5.0（13.x 起转商业许可，12.x 是最后 Apache-2.0 开源线）与 DotNetCore.CAP ×3
+> 10.1.0（MIT），运行结束清理临时项目，BDN 报告落 gitignored `bench/logs/compare-<timestamp>/`。
+> 仓库侧零对比依赖（`--selftest` 14 项含「仓库无第三方对比 PackageReference」不变量）。
+> CAP 对比需环境变量 opt-in：`PALDDD_BENCH_CAP_MYSQL` + `PALDDD_BENCH_CAP_RABBIT`
+> （host:port:user:pass）；未设置时只跑 MediatR。`--strict` 把 MediatR 采样档 auto→strict；
+> CAP 固定 medium 档。
+
+### MediatR 对比（同进程同 harness 四点；2026-12-16 实跑，auto 档）
+
+> 环境：.NET 11.0.1 / Win10 x64 / AMD Ryzen 9 8945HX；趋势级单轮。公平性口径同旧节：同 handler
+> 形态（同步完成、每次 new 结果含 Guid）、同管道形态（零行为 + 单直通行为）、同 InProcess 同轮执行。
+> ⚠️ 引用须带完整口径：MediatR 是纯进程内分发器（无 Outbox/Saga/EventLog），此对比只回答
+> 「分发层开销」——PalDDD 的增量价值在分发之外。
+
+| 基准 | Mean | Allocated |
+|---|---:|---:|
+| PalDDD_NoBehavior | 183.3 ns（E 34.78 ns） | 160 B |
+| PalDDD_OneBehavior | 252.9 ns（E 6.14 ns） | 360 B |
+| MediatR_NoBehavior | 157.0 ns（E 13.38 ns） | 224 B |
+| MediatR_OneBehavior | 273.6 ns（E 5.00 ns） | 528 B |
+
+> 本轮结论：MediatR 零行为分发快 ~14%（157.0 vs 183.3 ns；PalDDD 侧含 1 个离群点故 Error
+> 偏高），单行为 PalDDD 快 ~8%（252.9 vs 273.6 ns）；PalDDD 分配更少（160/360 B vs
+> 224/528 B，少 29%/32%）。与 2026-12-12 实跑同向（MediatR 零行为快 8~19%、单行为基本持平、
+> PalDDD 分配少 29~32%）；绝对值随进程 JIT/环境漂移，同轮比值与分配列可引。
+
+### CAP 对比（DotNetCore.CAP 10.1.0；2026-12-16 实跑，medium 档）
+
+> 公平口径：两侧同为「同步写本地消息表 + 后台异步送 broker」——CAP.PublishAsync 内联写
+> cap.published 行并入队后台 sender（RabbitMQ 传输）；PalDDD 侧为序列化 + outbox_messages
+> 写行（MySQL 真库同容器；broker 投递由 OutboxProcessor 后台负责，语义对位 CAP sender）。
+> 一次性容器：rabbitmq + mysql 8.4（wslc 路径，库名 palddd_bench_cap）。
+
+| 基准 | Mean | Allocated |
+|---|---:|---:|
+| Cap_PublishAsync | 10.549 ms（E 0.925 ms） | 19.31 KB |
+| PalDDD_SerializeAndOutboxAdd | 4.761 ms（E 1.218 ms） | 6.18 KB |
+
+> 本轮结论：PalDDD 同语义路径耗时约为 CAP 的 46%（快 ~55%）、分配少 68%（Ratio 0.46 /
+> Alloc Ratio 0.32）。PalDDD 侧带 MultimodalDistribution 警告（mValue 3.14）与毫秒级单 op 的
+> MinIterationTime 警告，属真库网络往返形态（引用带环境标签）；与 2026-12-12 实跑
+> （CAP 10.04 ms/19.76 KB vs PalDDD 4.31 ms/6.13 KB）同带。
 
 ## PG/MySQL 网络真库基线（2026-10-08 首轮，wslc 一次性容器 + `PALDDD_BENCH_*_CONN` 外部实例路径）
 

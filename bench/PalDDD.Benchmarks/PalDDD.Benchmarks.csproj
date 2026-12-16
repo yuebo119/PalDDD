@@ -63,7 +63,8 @@
     <PackageReference Include="Testcontainers.MySql" />
     <PackageReference Include="Npgsql" />
     <PackageReference Include="MySqlConnector" />
-    <!-- 2026-12-12：MediatR / DotNetCore.CAP ×3 随「去除外来对比基准」裁决移除（原横向对比车道专用） -->
+    <!-- 2026-12-12：MediatR / DotNetCore.CAP ×3 移出本工程；2026-12-16 起外部对比基准由
+         scripts/bench-compare.cs 在临时目录按需拉取 NuGet 包运行，本工程保持零对比依赖 -->
     <!-- 2026-10-08 缺口清单第⑥项：Hosting 每请求开销车道需要 ASP.NET Core 抽象面
          （DefaultHttpContext/ApplicationBuilder/RouteEndpoint，FrameworkReference 零包新增） -->
     <FrameworkReference Include="Microsoft.AspNetCore.App" />

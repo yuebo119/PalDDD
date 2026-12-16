@@ -262,8 +262,10 @@
     <PackageVersion Include="SQLitePCLRaw.bundle_e_sqlite3" Version="3.0.5" />
     <PackageVersion Include="SQLitePCLRaw.core" Version="3.0.5" />
     <PackageVersion Include="Npgsql" Version="11.0.0" />
-    <!-- 2026-12-12：MediatR 12.5.0 与 DotNetCore.CAP ×3 随「去除外来对比基准」裁决移除
-         （原为 bench 横向对比车道专用；MediatR 12.x 是最后 Apache-2.0 开源线） -->
+    <!-- 2026-12-12：MediatR 12.5.0 与 DotNetCore.CAP ×3 随「去除外来对比基准」裁决从 CPM 移除；
+         2026-12-16：对比基准恢复为按需运行，由 scripts/bench-compare.cs 在系统临时目录生成独立项目
+         并从 NuGet 拉包（版本钉扎在脚本内，不写入仓库 PackageReference）；MediatR 12.x 是最后
+         Apache-2.0 开源线 -->
     <PackageVersion Include="MySqlConnector" Version="3.0.0" />
     <PackageVersion Include="Microsoft.Extensions.Options" Version="11.0.1" />
     <!-- 消息代理适配器（可选） -->

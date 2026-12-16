@@ -64,7 +64,8 @@ if (flat.Count == 0)
 var caseCounts = ParseCaseCounts(root, flat);
 var skipCases = args.Contains("--skip-cases", StringComparer.Ordinal);
 // 2026-12-12：173 → 167。MediatR 对比 4 方法 + CAP 对比 2 方法随外来对比基准移除。
-var errors = Validate(registry, flat, caseCounts, expectedCases: skipCases ? -1 : 167);
+// 2026-12-16：167 → 168。补记 e7a7899 新增的 DapperRemoteOutboxThroughputBenchmarks.Outbox_MarkProcessedBatch100（上轮加方法未同步期望值）。
+var errors = Validate(registry, flat, caseCounts, expectedCases: skipCases ? -1 : 168);
 if (args.Contains("--inventory", StringComparer.Ordinal))
     PrintInventory(registry, flat, caseCounts);
 

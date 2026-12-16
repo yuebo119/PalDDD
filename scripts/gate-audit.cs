@@ -152,6 +152,7 @@ var manualTools = new Dictionary<string, string>(StringComparer.Ordinal)
     ["template-gate"] = "AI 模板编译探针门禁（2026-10-08 自 .ai/scripts/template-gate.sh C# 化迁入；.pal/prompts 模板改动后人工运行——.ai 独立裁决不进 CI）",
     ["eps-run"] = "EPSL 快速/全量编排器（2026-10-19 增；--full 为独占长跑，--quick 为核心门禁，按设计人工调用）",
     ["nuget-freshness"] = "依赖核新一站式工具（2026-12-11 增，PalORM 7.6.0 当日漏报实证立法）：CPM/csproj/tools/SDK 全量盘点 → flatcontainer 最新版对比 → nupkg Last-Modified 判「今日上架」→ 策略挡板（major/预发布/ignore）下升级写入 + restore + build 验证。TOOL 类暂不接 CI schedule（定时接线属人为裁决）；自证由 --selftest 22 例承担（版本比较/升级类型/策略挡板/选项解析）；**不覆盖**：release notes 的 API 级 diff（只输出包页与 Release 链接）、适配代码修改（只输出编译错误清单作为破坏面证据）、registration/CLI 滞后端点（刻意不用，flatcontainer 是判据）",
+    ["bench-compare"] = "外部对比基准按需运行器（2026-12-16 增）：在系统临时目录生成独立项目，从 NuGet 拉取 MediatR 12.5.0 / DotNetCore.CAP 10.1.0 执行横向对比——仓库零 PackageReference（第三方对比库不随源码入库），结果落 gitignored bench/logs/compare-*；TOOL 类按需人工运行；自证由 --selftest 14 例承担（含「仓库无第三方对比 PackageReference」不变量）",
 };
 
 // 应接线而未接线的（真缺口）——逐条登记原因与解锁条件
