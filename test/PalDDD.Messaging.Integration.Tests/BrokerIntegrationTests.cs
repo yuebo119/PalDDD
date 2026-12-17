@@ -103,70 +103,81 @@ public sealed class BrokerFixture : IAsyncDisposable
             finally { _initializeLock.Release(); }
         }
 
-        // 远程配置（非 localhost）→ 直接用配置的连接串
-        _remoteKafkaBootstrap = kafkaBootstrap;
-        _remoteRabbitHost = rabbitHost;
-        _remoteRabbitPort = TestEnvironment.RabbitMqPort;
-        DockerAvailable = true;
-
-        // 三十轮重设计：远程 Kafka 预检——AdminClient 元数据探测（8s 超时）。
-        // 服务器断连型故障（TCP 通但建连 1ms 被 RST）时 GetMetadata 也会失败，
-        // 此时标记不可用让 Kafka 测试显式 Skip 而非 120s 假失败。
-        // TST-206：预检结果缓存——Fixture 每测试共享（PerTestSession），首次探测后
-        // 跳过重复预检（每测试重付 8s+5s 探测开销是纯浪费；环境状态会话内视为稳定）。
-        if (!_kafkaProbed)
+        // 远程配置（非 localhost）→ 直接用配置的连接串。
+        // 2026-12-17：预检串行化——此前 `_kafkaProbed` 先置位、结果后写，并发进入 Setup 的测试
+        // 读到 `_kafkaProbed == true` 且 `KafkaAvailable` 仍为默认 true 就推进到用例发起连接，
+        // 远程 broker 不可达时随机产生 1 个失败（本地 3 连跑 2 次复现）；与 Testcontainers 分支
+        // 共用 `_initializeLock` 后，后续调用者等到探测完成再读结果。
+        await _initializeLock.WaitAsync();
+        try
         {
-            _kafkaProbed = true;
-            try
-            {
-                using var admin = new Confluent.Kafka.AdminClientBuilder(
-                    new Confluent.Kafka.AdminClientConfig { BootstrapServers = _remoteKafkaBootstrap }).Build();
-                var metadata = admin.GetMetadata(TimeSpan.FromSeconds(8));
-                KafkaAvailable = metadata.Brokers.Count > 0;
-            }
-#pragma warning disable CA1031 // Intentionally broad: 环境探测任意失败均视为不可用
-            catch
-#pragma warning restore CA1031
-            {
-                KafkaAvailable = false;
-            }
-        }
+            if (_kafkaProbed && _rabbitProbed) return;
 
-        // unified v2.0（2026-08-20）：RabbitMQ 预检，对称 Kafka 预检。
-        // broker 不可达时显式 Skip 而非假失败（本地实测 41s 假失败签名；T-DDD-6 四层防线在 Rabbit 轴的补全）。
-        // ITM-676（2026-09-14 升级）：原实现只做 TCP 探活，对"TCP 通、AMQP 死"故障模式误判为
-        // 可用——实测某内网测试主机 AMQP 端口 12ms 可达但 connection.start 帧永不到达，预检
-        // 判 true 致 5 测试各 18.9s 假失败（D2 记录该故障模式两度出现）。升级为 AMQP 协议级
-        // 探测：完整走一次握手（含凭据），与 Kafka 轴 GetMetadata 深度对称——半坏环境同样
-        // 落入 Skip 而非假失败。
-        // 审计 2026-09-20 S2：原注释含真实内网 IP 与端口（拓扑泄露面），已按
-        // verify-conventions V12 建议泛化为 <INTERNAL_TEST_HOST> 形态。
-        if (!_rabbitProbed)
-        {
-            _rabbitProbed = true;
-            try
+            _remoteKafkaBootstrap = kafkaBootstrap;
+            _remoteRabbitHost = rabbitHost;
+            _remoteRabbitPort = TestEnvironment.RabbitMqPort;
+            DockerAvailable = true;
+
+            // 三十轮重设计：远程 Kafka 预检——AdminClient 元数据探测（8s 超时）。
+            // 服务器断连型故障（TCP 通但建连 1ms 被 RST）时 GetMetadata 也会失败，
+            // 此时标记不可用让 Kafka 测试显式 Skip 而非 120s 假失败。
+            // TST-206：预检结果缓存——Fixture 每测试共享（PerTestSession），首次探测后
+            // 跳过重复预检（每测试重付 8s+5s 探测开销是纯浪费；环境状态会话内视为稳定）。
+            if (!_kafkaProbed)
             {
-                var probeFactory = new ConnectionFactory
+                _kafkaProbed = true;
+                try
                 {
-                    HostName = _remoteRabbitHost!,
-                    Port = _remoteRabbitPort,
-                    UserName = _rabbitUser,
-                    Password = _rabbitPassword,
-                    AutomaticRecoveryEnabled = false,
-                    RequestedConnectionTimeout = TimeSpan.FromSeconds(5)
-                };
-                // 双层超时：RequestedConnectionTimeout 管 socket 层；CTS 兜住握手阶段的等待
-                using var probeCts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
-                await using var probe = await probeFactory.CreateConnectionAsync(probeCts.Token);
-                RabbitAvailable = probe.IsOpen;
-            }
+                    using var admin = new Confluent.Kafka.AdminClientBuilder(
+                        new Confluent.Kafka.AdminClientConfig { BootstrapServers = _remoteKafkaBootstrap }).Build();
+                    var metadata = admin.GetMetadata(TimeSpan.FromSeconds(8));
+                    KafkaAvailable = metadata.Brokers.Count > 0;
+                }
 #pragma warning disable CA1031 // Intentionally broad: 环境探测任意失败均视为不可用
-            catch
+                catch
 #pragma warning restore CA1031
+                {
+                    KafkaAvailable = false;
+                }
+            }
+
+            // unified v2.0（2026-08-20）：RabbitMQ 预检，对称 Kafka 预检。
+            // broker 不可达时显式 Skip 而非假失败（本地实测 41s 假失败签名；T-DDD-6 四层防线在 Rabbit 轴的补全）。
+            // ITM-676（2026-09-14 升级）：原实现只做 TCP 探活，对"TCP 通、AMQP 死"故障模式误判为
+            // 可用——实测某内网测试主机 AMQP 端口 12ms 可达但 connection.start 帧永不到达，预检
+            // 判 true 致 5 测试各 18.9s 假失败（D2 记录该故障模式两度出现）。升级为 AMQP 协议级
+            // 探测：完整走一次握手（含凭据），与 Kafka 轴 GetMetadata 深度对称——半坏环境同样
+            // 落入 Skip 而非假失败。
+            // 审计 2026-09-20 S2：原注释含真实内网 IP 与端口（拓扑泄露面），已按
+            // verify-conventions V12 建议泛化为 <INTERNAL_TEST_HOST> 形态。
+            if (!_rabbitProbed)
             {
-                RabbitAvailable = false;
+                _rabbitProbed = true;
+                try
+                {
+                    var probeFactory = new ConnectionFactory
+                    {
+                        HostName = _remoteRabbitHost!,
+                        Port = _remoteRabbitPort,
+                        UserName = _rabbitUser,
+                        Password = _rabbitPassword,
+                        AutomaticRecoveryEnabled = false,
+                        RequestedConnectionTimeout = TimeSpan.FromSeconds(5)
+                    };
+                    // 双层超时：RequestedConnectionTimeout 管 socket 层；CTS 兜住握手阶段的等待
+                    using var probeCts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+                    await using var probe = await probeFactory.CreateConnectionAsync(probeCts.Token);
+                    RabbitAvailable = probe.IsOpen;
+                }
+#pragma warning disable CA1031 // Intentionally broad: 环境探测任意失败均视为不可用
+                catch
+#pragma warning restore CA1031
+                {
+                    RabbitAvailable = false;
+                }
             }
         }
+        finally { _initializeLock.Release(); }
     }
 
     // TST-206：预检缓存标志——false 表示尚未探测（KafkaAvailable/RabbitAvailable 默认 true

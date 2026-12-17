@@ -8,8 +8,10 @@ namespace PalDDD.PalORM.Tests;
 /// <summary>
 /// PalORM 5.4 弹性层 DI 接线测试 —— configureResilience 回调三态验证。
 /// <para>
-/// 覆盖面依据 PalORM 5.4 XML doc：WithRetry/WithCircuitBreaker 作用于连接建立 +
+/// 覆盖面依据 PalORM 5.4 XML doc：WithRetry 作用于连接建立 +
 /// 只读查询内置管线，写入路径与事务内查询维持直连（非幂等写不重试）。
+/// 2026-12-17 升 7.8.0：上游移除熔断（<c>WithCircuitBreaker</c>）与查询结果缓存，
+/// 本测试只保留重试回调接线；需要熔断请在应用层使用 Polly。
 /// 本测试验证接线与行为正常性（瞬时故障注入需 Provider 判定配合，属 PalORM 库内测试职责）。
 /// </para>
 /// <para>v53 P3 代表性声明：仅覆盖 Sqlite——PG/MySql 的 configureResilience 工厂实现与
@@ -36,13 +38,12 @@ public class PalOrmResilienceWiringTests
     }
 
     [Test]
-    public async Task ConfigureResilience_WithRetryAndCircuitBreaker_ReadsStillWork()
+    public async Task ConfigureResilience_WithRetry_ReadsStillWork()
     {
         var applied = false;
         await using var sp = BuildProvider(s =>
         {
             s.WithRetry(3, attempt => TimeSpan.FromMilliseconds(10 * attempt));
-            s.WithCircuitBreaker(5, TimeSpan.FromSeconds(30));
             applied = true;
         });
         var session = sp.GetRequiredService<DataSession<SqliteProvider>>();
@@ -59,7 +60,6 @@ public class PalOrmResilienceWiringTests
         await using var sp = BuildProvider(s =>
         {
             s.WithRetry(3, attempt => TimeSpan.FromMilliseconds(10 * attempt));
-            s.WithCircuitBreaker(5, TimeSpan.FromSeconds(30));
         });
         var session = sp.GetRequiredService<DataSession<SqliteProvider>>();
 

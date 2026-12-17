@@ -175,19 +175,54 @@
        唯一实质变更为迁移锁（DbOptions.EnableMigrationLock 默认开启 + MigrationLockTimeout
        默认 30 秒），仅作用于 MigrateAsync/MigrateWithResultAsync 的 DDL 段与迁移后漂移
        检测——本仓迁移 API 零调用，运行时零触及；IDbProvider 新扩展点均有默认实现、
-       DbOptions 新属性有默认值，第三方 Provider 与本仓适配层均无需改动。 -->
+       DbOptions 新属性有默认值，第三方 Provider 与本仓适配层均无需改动。
+       2026-12-17 全量核新（用户令「升级当前项目引用的包或者库，到最新版，并适配」，NuGet
+       flatcontainer 实测 2026-12-17 22:33 +08:00）：PalORM ×5 7.6.0 → 7.7.0，随后同日晚用户令
+       「PalORM 升级7.8.0，并适配」定向再升 7.7.0 → 7.8.0（合计 7.6.0 → 7.8.0）。7.7.0 破坏面
+       逐条核查：①JOIN 默认过滤按表限定并注入 ON / RIGHT JOIN 带过滤抛错——本仓 PalORM 栈全为
+       手写 SQL + DataSession 原语，零 QueryBuilder/JOIN 调用；②MySQL BulkCopy 默认连接串
+       不再自动 AllowLocalInfile，默认走多值 INSERT，需 LOAD DATA 显式 AllowLocalInfile=true
+       ——本仓连接串未开启，行为回落多值 INSERT；③回滚超时归一 30 秒 / 熔断作用域默认
+       Process——本仓零 RollbackPreserving 调用；④生成器契约 ApiVersion 4——全量重建实证编译
+       通过。7.8.0 破坏面逐条核查：①移除熔断（DbOptions.CircuitBreaker* / DataSession.
+       WithCircuitBreaker / CircuitBreakerOpenException / 环境变量与预设字段）与查询结果缓存
+       （DbOptions.QueryCache / IQueryCache / BoundedQueryCache / QueryBuilder<T>.WithCache /
+       DataSession.EvictQueryCache / 4 个 palorm.cache.* 指标）——本仓源码零实调，适配面=三方言
+       扩展 XML 文档删去熔断示例与作用域段、PalOrmResilienceWiringTests 去掉 WithCircuitBreaker
+       调用（仅保留 WithRetry 三态）、docs/palorm-adapter.md 同步；②Where/Having 关键字前缀拒绝 /
+       IgnoreFilters 仅影响之后 builder / 列序校验扩面 / QueryPipeline 拒绝 Take/Skip/Lock /
+       枚举与转换器列按存储值查询 / WithTransactionRetry 不重放已确认提交 / 自增整数主键越界抛
+       OverflowException——本仓只用 Session 的 Scalar/Execute/Query 与手写 SQL，逐条 grep 与
+       读码零触及；其余事务/保存点/拦截器终态/MySQL 回填修复由全量测试面板与 AOT 实证。
+       PalORM 7.8.0 官方 globalcdn 2026-12-17 13:47 UTC 已上架，本机 api.nuget.org 重定向的
+       nuget.azure.cn 镜像滞后，经 www.nuget.org 官方包下载入本地缓存完成 restore；
+       TUnit + TUnit.FsCheck 1.91.0 → 1.95.2（1.95.1 今日上架、1.95.2 次日补丁，测试框架/断言消息修复）；RabbitMQ.Client
+       7.3.0 → 7.3.1（null 参数异常与 64KiB 大消息分帧修复，无 API 变更）；
+       NativeCompressions 1.3.4 → 1.3.5（LZ4 1.11.1 / Zstd 1.6.0 原生库更新）；
+       Roslynator.Analyzers 5.0.1 → 5.1.0；Meziantou.Analyzer 3.0.353 → 3.0.357；
+       Microsoft.CodeAnalysis.Analyzers 5.12.0 → 5.13.0；Microsoft.CodeAnalysis.CSharp /
+       Workspaces 5.13.0 因当前 SDK 11.0.101 自带编译器为 Roslyn 5.12.0（引用 5.13 的分析器/
+       源生成器报 CS9057，PalORM 上游同款约束）维持 5.12.0；维持既有裁决（Verify.TUnit
+       32.0.1 商业许可禁令，33.9.4 为 major）；dotnet tools（reportgenerator 5.6.3 /
+       Stryker 5.2.0）与 SDK 11.0.101 均最新；GitHub Actions 两项升位（codeql-action
+       v4.39.6 → v4.39.7 / softprops/action-gh-release v3.0.5 → v3.0.6，40 位 commit SHA
+       经 annotated tag 解引用核验）。备注：TUnit 1.95.2 的 GitHub Release 资料早于 NuGet
+       上架（2026-12-17 22:33 实测 flatcontainer 尚无），未入线。 -->
   <PropertyGroup>
     <ManagePackageVersionsCentrally>true</ManagePackageVersionsCentrally>
     <CentralPackageTransitivePinningEnabled>true</CentralPackageTransitivePinningEnabled>
   </PropertyGroup>
   <ItemGroup>
-    <!-- 源码生成器（仅编译时，不传递到用户项目） -->
+    <!-- 源码生成器（仅编译时，不传递到用户项目）
+         2026-12-17：CSharp/Workspaces 5.13.0 需要 Roslyn 5.13 编译器宿主，当前 SDK 11.0.101
+         自带 5.12.0，引用 5.13 的源生成器/分析器会触发 CS9057（PalORM 同款约束）；
+         Analyzers 5.13.0 向后兼容已升，待 SDK 自带编译器升级后三包同移。 -->
     <PackageVersion Include="Microsoft.CodeAnalysis.CSharp" Version="5.12.0" />
     <PackageVersion Include="Microsoft.CodeAnalysis.CSharp.Workspaces" Version="5.12.0" />
-    <PackageVersion Include="Microsoft.CodeAnalysis.Analyzers" Version="5.12.0" />
+    <PackageVersion Include="Microsoft.CodeAnalysis.Analyzers" Version="5.13.0" />
     <!-- 第三方代码质量分析器（2026-10-18 接入，PrivateAssets=all，不进包依赖） -->
-    <PackageVersion Include="Roslynator.Analyzers" Version="5.0.1" />
-    <PackageVersion Include="Meziantou.Analyzer" Version="3.0.353" />
+    <PackageVersion Include="Roslynator.Analyzers" Version="5.1.0" />
+    <PackageVersion Include="Meziantou.Analyzer" Version="3.0.357" />
     <PackageVersion Include="SonarAnalyzer.CSharp" Version="10.38.0.16364" />
     <!-- 仓储层依赖 (EF Core 11 rc.3 线) — 多数据库 Provider -->
     <!-- 2026-09-13 版本核实:EF Core 11 线最新即 rc.1.26425.128(rc.2 未发,GA 预计 2026-11),
@@ -243,12 +278,15 @@
          语义与 Reconnected 事件见文件头 2026-12-11 条目；7.6.0（同日二次升位）：迁移锁
          默认开启，仅作用于 MigrateAsync/MigrateWithResultAsync 的 DDL 段——本仓迁移 API
          零调用（grep 零命中），DbOptions 新属性有默认值、IDbProvider 新扩展点有默认实现，
-         编译 + 面板 + AOT 实证零适配面 -->
-    <PackageVersion Include="PalORM.Core" Version="7.6.0" />
-    <PackageVersion Include="PalORM.SourceGen" Version="7.6.0" />
-    <PackageVersion Include="PalORM.Sqlite" Version="7.6.0" />
-    <PackageVersion Include="PalORM.PostgreSql" Version="7.6.0" />
-    <PackageVersion Include="PalORM.MySql" Version="7.6.0" />
+         编译 + 面板 + AOT 实证零适配面；7.7.0/7.8.0（2026-12-17，7.6.0 → 7.8.0）：7.7.0
+         JOIN 过滤修复 / MySQL BulkCopy 默认走多值 INSERT / 生成器契约 ApiVersion 4 零触及
+         （手写 SQL、无 QueryBuilder/JOIN、全量重建）；7.8.0 移除熔断与查询结果缓存（测试与
+         XML 文档适配，源码零实调），其余破坏面逐条核查零触及，详见文件头 2026-12-17 条目 -->
+    <PackageVersion Include="PalORM.Core" Version="7.8.0" />
+    <PackageVersion Include="PalORM.SourceGen" Version="7.8.0" />
+    <PackageVersion Include="PalORM.Sqlite" Version="7.8.0" />
+    <PackageVersion Include="PalORM.PostgreSql" Version="7.8.0" />
+    <PackageVersion Include="PalORM.MySql" Version="7.8.0" />
     <!-- MemoryPack 二进制序列化（AOT 兼容） -->
     <PackageVersion Include="MemoryPack" Version="1.22.0" />
     <!-- Dapper.FluentMap 已移除 — 改用 Dapper.DefaultTypeMap.MatchNamesWithUnderscores -->
@@ -269,10 +307,10 @@
     <PackageVersion Include="MySqlConnector" Version="3.0.0" />
     <PackageVersion Include="Microsoft.Extensions.Options" Version="11.0.1" />
     <!-- 消息代理适配器（可选） -->
-    <PackageVersion Include="RabbitMQ.Client" Version="7.3.0" />
+    <PackageVersion Include="RabbitMQ.Client" Version="7.3.1" />
     <PackageVersion Include="Confluent.Kafka" Version="2.16.0" />
     <!-- 测试基础设施 — TUnit（源生成器测试框架 · MTP） -->
-    <PackageVersion Include="TUnit" Version="1.91.0" />
+    <PackageVersion Include="TUnit" Version="1.95.2" />
     <!-- BDN 0.16.0-preview.2（2026-10-17 用户裁决预发布可入包线升位）：0.15.8 起本仓
          因 net11-rc moniker 不识别走 InProcess 显式模式（Program.cs 头注+testing.md §4.1
          实录），0.16 线为 BDN 对 .NET 11 的适配版——默认入口是否恢复实测后定，未恢复则
@@ -281,7 +319,7 @@
     <!-- 属性测试 — FsCheck + TUnit 集成（3.6.0：2026-10-23 升位，新增 Index/Range、Memory 系、
          ValueTask 与 Half/Int128/DateOnly 等生成器；测试项目目标 net11.0，不涉及上游 TFM 缩减面） -->
     <PackageVersion Include="FsCheck" Version="3.6.0" />
-    <PackageVersion Include="TUnit.FsCheck" Version="1.91.0" />
+    <PackageVersion Include="TUnit.FsCheck" Version="1.95.2" />
     <!-- 快照测试 — Verify + TUnit 集成 -->
     <PackageVersion Include="Verify.TUnit" Version="32.0.1" />
     <!-- 集成测试 — Testcontainers -->
@@ -331,6 +369,6 @@
     <PackageVersion Include="System.Security.Cryptography.ProtectedData" Version="11.0.1" />
     <!-- 原生压缩绑定 — LZ4 / ZStandard (Cysharp)。NativeCompressions.OpenZL 已移除（八轮评审：零使用的死依赖）；
          1.2.0（2026-10-15 升位）：1.x 线内次版本，破坏面由编译+往返测试实证（NativeCompressionTests） -->
-    <PackageVersion Include="NativeCompressions" Version="1.3.4" />
+    <PackageVersion Include="NativeCompressions" Version="1.3.5" />
   </ItemGroup>
 </Project>

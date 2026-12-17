@@ -126,11 +126,11 @@ DDD 项目分层（对照 conventions §4.2 解决方案分层）：
 
 | 包 ID | NuGet 版本 | 说明 |
 |-------|:--:|------|
-| `PalORM.Core` | 7.6.0 | PalORM 引擎核心 |
-| `PalORM.SourceGen` | 7.6.0 | PalORM 源生成器 |
-| `PalORM.PostgreSql` | 7.6.0 | PG 方言 Provider |
-| `PalORM.MySql` | 7.6.0 | MySQL 方言 Provider |
-| `PalORM.Sqlite` | 7.6.0 | SQLite 方言 Provider |
+| `PalORM.Core` | 7.8.0 | PalORM 引擎核心 |
+| `PalORM.SourceGen` | 7.8.0 | PalORM 源生成器 |
+| `PalORM.PostgreSql` | 7.8.0 | PG 方言 Provider |
+| `PalORM.MySql` | 7.8.0 | MySQL 方言 Provider |
+| `PalORM.Sqlite` | 7.8.0 | SQLite 方言 Provider |
 
 #### Infra-Messaging 层（非 AOT 适配器）
 
