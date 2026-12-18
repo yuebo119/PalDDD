@@ -100,6 +100,8 @@
 <!-- doc-truth:end package-table -->
 
 > 上表为 6.0.0 当前发布面（27 个可打包包）。5.x 的 Dapper 4 包与 EF Core 5 包已按 [ADR-043](decisions/043-persistence-single-stack.md) 退役删除，旧包保持 NuGet 可安装并标 Deprecated；迁移见 [6.0.0 迁移指南](migration/6.0.0-single-stack-palorm.md)。
+>
+> **旧包 Deprecated 标注说明**：nuget.org 的 `PUT /api/v2/package/{id}/deprecations`（全部版本、Legacy、alternate `PalDDD.PalORM`）要求 API key 带 `package:unlist` scope。Trusted Publishing 临时 key 的 scope 由策略的「Select Scopes」决定；策略只勾选 push scope 时该接口返回 403。无该 scope 时在 nuget.org **Manage packages → Deprecation** 页面逐包选择全部版本、Legacy、替代包 `PalDDD.PalORM`，并填写 `Pal.DDD 6.0.0 起仅保留 PalORM 持久化栈；请迁移至 PalDDD.PalORM.* 并参考 docs/migration/6.0.0-single-stack-palorm.md（ADR-043）`。
 
 ### 2.2 禁止打包的项目（❌ 永不发布到 NuGet）
 
