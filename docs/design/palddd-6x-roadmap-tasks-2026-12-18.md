@@ -15,7 +15,7 @@
 | 波次 | 范围 | 任务数 | 状态 |
 |---|---|---:|---|
 | M0 | 决策与关键探针 | 12 | 已完成（12/12，待评审） |
-| M1 | 6.0.0 单栈收敛 + 可信地基 | 13 | 已完成（13/13） |
+| M1 | 6.0.0 单栈收敛 + 可信地基 | 13 | 已完成（13/13，CI `50294518283` 7/7 绿） |
 | M2 | 6.1.0 Hosting 生产化 + 可观测性 | 10 | 未开始 |
 | M3 | 6.2.0 运维管理面 + 模板 | 12 | 未开始 |
 | M4 | 6.3.0 Messaging 2.0 + AOT | 12 | 未开始 |
@@ -583,9 +583,9 @@
 - 2026-12-18 · M0-10 · M0 交付批（见 git log） · 验证：`docs/design/m0-probes/nats-probe` 与 `otel-probe` win-x64 PublishAot 实跑通过；NATS 对真实 nats-server 2.11-alpine Core+JetStream 往返通过 · 通过；记录禁用 NATS.Net 元包（Serializers.Json trim 警告）与 OTel 未接真实 collector 边界
 - 2026-12-18 · M0-11 · M0 交付批（见 git log） · 验证：`docs/design/m0-probes/saga-probe` JIT 输出 3 项 OK（新编排器/重构状态重入） · 通过
 - 2026-12-18 · M0-12 · M0 交付批（见 git log） · 验证：Release build 0 警告/0 错误；16 测试项目 2185 通过/115 跳过/0 失败；bench --smoke 6/6；encoding/doc-consistency/verify-conventions --quick/count-audit 全 PASS · 基线已记录于 `docs/design/m0-probe-results-2026-12-18.md`
-- 2026-12-18 · M1-01～M1-08 · M1 交付批（见 git log） · 验证：Release build 0 警告/0 错误；15 测试项目 1751 总计/1658 通过/93 跳过/0 失败；pack 27 包（6.0.0）；PalOrmAotProbe/AotSample/AotMetapackageSample/PalOrmSample win-x64 PublishAot 发布并实跑通过；doc-truth 7 区块、count-audit 16 项/92 声明、aot-matrix 29 项、perf-registry-check 22 类/90 方法/17 车道、template-gate 13/13 全 PASS · 通过；PalOrmAotProbe 的 PG/MySQL 真库实跑由 CI `palorm-aot-probe` 在推送后确认
+- 2026-12-18 · M1-01～M1-08 · M1 交付批（见 git log） · 验证：Release build 0 警告/0 错误；15 测试项目 1751 总计/1658 通过/93 跳过/0 失败；pack 27 包（6.0.0）；PalOrmAotProbe/AotSample/AotMetapackageSample/PalOrmSample win-x64 PublishAot 发布并实跑通过；doc-truth 7 区块、count-audit 16 项/92 声明、aot-matrix 29 项、perf-registry-check 22 类/90 方法/17 车道、template-gate 13/13 全 PASS · 通过；PalOrmAotProbe 的 PG/MySQL 真库实跑已由 CI run `50294518283` 的 `palorm-aot-probe` 通过（提交 `21c917b`；SQLite/PostgreSQL 18.6/MySQL 8.4.11）
 - 2026-12-18 · M1-09 · M1 交付批（见 git log） · 验证：DispatchActivityTests 2/2 + SagaActivityWiringTests 2/2；AotSample win-x64 PublishAot 实跑断言 Command Dispatch/Saga Transition span；bench --smoke 6/6（无监听器 0.002/0.000 B/op）；CQRS 59/59、Transactions 350/350 · 通过
 - 2026-12-18 · M1-10 · M1 交付批（见 git log） · 验证：`dotnet run scripts/doc-truth.cs -- --check` PASS（7 区块与真源一致）；doc-truth selftest 7 项；gate-audit 59/59 探针（含 2 条 doc-truth 隔离探针）· 通过
 - 2026-12-18 · M1-11 · M1 交付批（见 git log） · 验证：doc-truth --check、doc-consistency、verify-conventions --quick、count-audit、verify-ai 30/30、encoding-gate 全 PASS · 通过
 - 2026-12-18 · M1-12 · M1 交付批（见 git log） · 验证：changelog-check 10 通过/0 警告/0 失败；release-notes -- 6.0.0 --check PASS（1451 字符）；docs/migration/6.0.0-single-stack-palorm.md 落盘与 NuGet 弃用文案；pack 27 包 6.0.0 · 通过（NuGet Deprecated 标注执行待发布窗口人工授权）
-- 2026-12-18 · M1-13 · M1 交付批（见 git log） · 验证：Release build 0 警告；15 测试项目 1658 通过/93 跳过/0 失败；标准基准档 `--profile standard` 退出码 0（9 车道/20 个基准运行，日志跨度约 471 秒，10 分钟预算内）；bench --smoke 6/6；pack 27 包；gate-audit 59/59；license-policy selftest 59/59；hook-pre-commit selftest；bench-compare selftest 14 项；四样本 win-x64 PublishAot 实跑通过；CI `palorm-aot-probe`（PG/MySQL）与 coverage 待推送确认 · 通过（本地验收；6.0.0 未合 main/未打 tag/未发布 NuGet）
+- 2026-12-18 · M1-13 · M1 交付批（见 git log） · 验证：Release build 0 警告；15 测试项目 1658 通过/93 跳过/0 失败；标准基准档 `--profile standard` 退出码 0（9 车道/20 个基准运行，日志跨度约 471 秒，10 分钟预算内）；bench --smoke 6/6；pack 27 包；gate-audit 59/59；license-policy selftest 59/59；hook-pre-commit selftest；bench-compare selftest 14 项；四样本 win-x64 PublishAot 实跑通过；CI run `50294518283` 7/7 job 全绿（build-and-test / palorm-aot-probe / coverage 77.45% / quality-analyzers / semgrep / aot-verify / dialect-probe）+ CodeQL run `50294518331` success（提交 `21c917b`；CI 修复链 `9f590e1`→`f21d63c`→`eb9357e`→`21c917b`）· 通过（6.0.0 发行前准备；未合 main/未打 tag/未发布 NuGet）
