@@ -1,0 +1,21 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net11.0</TargetFramework>
+    <IsPackable>false</IsPackable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <IsAotCompatible>true</IsAotCompatible>
+    <IsTrimmable>true</IsTrimmable>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <JsonSerializerIsReflectionEnabledByDefault>false</JsonSerializerIsReflectionEnabledByDefault>
+    <InvariantGlobalization>true</InvariantGlobalization>
+    <NoWarn>$(NoWarn);CA1050;CA1515</NoWarn>
+    <VerifyReferenceAotCompatibility>false</VerifyReferenceAotCompatibility>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../../../src/PalDDD.PalORM.PostgreSql/PalDDD.PalORM.PostgreSql.csproj" />
+    <ProjectReference Include="../../../../src/PalDDD.PalORM.MySql/PalDDD.PalORM.MySql.csproj" />
+    <ProjectReference Include="../../../../src/PalDDD.PalORM.Sqlite/PalDDD.PalORM.Sqlite.csproj" />
+  </ItemGroup>
+</Project>
