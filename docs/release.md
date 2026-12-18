@@ -3,7 +3,7 @@
 > 本规范定义 Pal.DDD 项目从代码变更到 NuGet 发布的标准流程。
 > 所有版本发布（含补丁版/小版本/大版本/Preview）必须遵守。
 >
-> **当前状态**：`VersionPrefix=6.0.0` / `VersionSuffix=`（空——见 `Directory.Build.props`）。6.0.0 为发行前准备版本（单持久化栈 PalORM 收敛，tag 与 NuGet 发布待显式授权）；最近已发布版本为 5.0.0（2026-11-25，tag `v5.0.0`）。tag 之后的变更累积在 `[Unreleased]`，下个版本发布前需将 `VersionPrefix` 升位。
+> **当前状态**：`VersionPrefix=6.0.0` / `VersionSuffix=`（空——见 `Directory.Build.props`）。6.0.0 发布版（2026-12-18 用户授权合并 `main`、tag `v6.0.0` 与 NuGet 发布；单持久化栈 PalORM 收敛）；最近已发布版本为 6.0.0（2026-12-18，tag `v6.0.0`），上一已发布版本为 5.0.0（2026-11-25，tag `v5.0.0`）。tag 之后的变更累积在 `[Unreleased]`，下个版本发布前需将 `VersionPrefix` 升位。
 
 ---
 

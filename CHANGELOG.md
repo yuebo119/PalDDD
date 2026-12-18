@@ -4,8 +4,8 @@
 日志格式遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 规范（完整规则见 [`docs/release.md`](docs/release.md) §十一）：
 **消费者可见变更在上**（Added/Changed/Deprecated/Removed/Fixed/Security + 本项目扩展 Dependencies/Documentation/Tests），**工程过程叙事入附录**；数字必须可验证；`[Unreleased]` 与发布段**同次提交转正、先于 tag**。
 
-> **当前版本**：`VersionPrefix=6.0.0` / `VersionSuffix=`（6.0.0 单持久化栈收敛发行前准备；tag 与 NuGet 发布待显式授权；上一已发布版本为 5.0.0，2026-11-25 发行，tag `v5.0.0`——见 [`docs/release.md`](docs/release.md) 与 `Directory.Build.props`）
-> **发布状态**：6.0.0 为发行前准备版本（单持久化栈 PalORM 收敛、命令/Saga 可观测接线、文档单源门禁与三方言 NativeAOT 探针；tag 与 NuGet 发布待用户显式授权）；5.0.0 已发布（2026-11-25，tag `v5.0.0`，Apache-2.0）；更早发布史保留在 Git 历史与旧版本文档。
+> **当前版本**：`VersionPrefix=6.0.0` / `VersionSuffix=`（6.0.0 正式发布版；2026-12-18 用户授权合并 `main`、打 tag `v6.0.0` 与 NuGet 发布；上一已发布版本为 5.0.0，2026-11-25 发行，tag `v5.0.0`——见 [`docs/release.md`](docs/release.md) 与 `Directory.Build.props`）
+> **发布状态**：6.0.0 发布（2026-12-18，tag `v6.0.0`，Apache-2.0；单持久化栈 PalORM 收敛、命令/Saga 可观测接线、文档单源门禁与三方言 NativeAOT 探针）；5.0.0 已发布（2026-11-25，tag `v5.0.0`，Apache-2.0）；更早发布史保留在 Git 历史与旧版本文档。
 > **发布规范**：见 [`docs/release.md`](docs/release.md)
 
 ---
