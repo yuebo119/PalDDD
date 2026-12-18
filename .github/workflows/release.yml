@@ -302,6 +302,24 @@ jobs:
         with:
           user: ${{ secrets.NUGET_USER }}
 
+      - name: Diagnostic scope probe (idempotent relist)
+        if: ${{ env.HAS_NUGET_USER == 'true' }}
+        env:
+          NUGET_DEPRECATION_API_KEY: ${{ steps.nuget-login.outputs.NUGET_API_KEY }}
+        run: |
+          set -euo pipefail
+          for pkg in "PalDDD.Core/6.0.0" "PalDDD.Dapper/5.0.0"; do
+            id=${pkg%/*}; ver=${pkg#*/}
+            status=$(curl -sS --max-time 30 -o probe.txt -w '%{http_code}' -X POST \
+              "https://www.nuget.org/api/v2/package/$id/$ver" \
+              -H "X-NuGet-ApiKey: $NUGET_DEPRECATION_API_KEY" \
+              -H "User-Agent: PalDDD-release-workflow/1.0")
+            echo "$pkg relist: HTTP $status"
+            cat probe.txt || true
+            echo
+          done
+          rm -f probe.txt
+
       - name: Deprecate legacy Dapper / EF Core packages (ADR-043)
         if: ${{ env.HAS_NUGET_USER == 'true' }}
         env:
