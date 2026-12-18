@@ -312,6 +312,7 @@ jobs:
             id=${pkg%/*}; ver=${pkg#*/}
             status=$(curl -sS --max-time 30 -o probe.txt -w '%{http_code}' -X POST \
               "https://www.nuget.org/api/v2/package/$id/$ver" \
+              -H "Content-Length: 0" \
               -H "X-NuGet-ApiKey: $NUGET_DEPRECATION_API_KEY" \
               -H "User-Agent: PalDDD-release-workflow/1.0")
             echo "$pkg relist: HTTP $status"
