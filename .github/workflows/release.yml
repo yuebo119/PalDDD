@@ -244,7 +244,7 @@ jobs:
         # Legacy 原因、alternate=PalDDD.PalORM、迁移文案），复用上一步 OIDC 临时
         # API key（需 PackageUnlist scope；若可信发布策略未授予该 scope，另走
         # nuget.org Manage packages → Deprecation 页面人工补标）。步骤不阻断发布。
-        if: ${{ github.event_name == 'push' && env.HAS_NUGET_USER == 'true' && inputs.skip-nuget != true }}
+        if: ${{ env.HAS_NUGET_USER == 'true' && inputs.skip-nuget != true }}
         continue-on-error: true
         env:
           NUGET_DEPRECATION_API_KEY: ${{ steps.nuget-login.outputs.NUGET_API_KEY }}
@@ -276,6 +276,7 @@ jobs:
             done < <(printf '%s' "$versions" | jq -r '.versions[]')
             url="https://www.nuget.org/api/v2/package/${id}/deprecations?${query}isLegacy=true&alternatePackageId=PalDDD.PalORM&message=${MSG_ENC}"
             status=$(curl -sS --max-time 60 -o deprecation-response.txt -w '%{http_code}' -X PUT "$url" \
+              -H "Content-Length: 0" \
               -H "X-NuGet-ApiKey: ${NUGET_DEPRECATION_API_KEY}" \
               -H "User-Agent: PalDDD-release-workflow/1.0")
             echo "$id: HTTP $status (versions=$idx)"
