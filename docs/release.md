@@ -101,7 +101,7 @@
 
 > 上表为 6.0.0 当前发布面（27 个可打包包）。5.x 的 Dapper 4 包与 EF Core 5 包已按 [ADR-043](decisions/043-persistence-single-stack.md) 退役删除，旧包保持 NuGet 可安装并标 Deprecated；迁移见 [6.0.0 迁移指南](migration/6.0.0-single-stack-palorm.md)。
 >
-> **旧包 Deprecated 标注说明**：nuget.org 的 `PUT /api/v2/package/{id}/deprecations`（全部版本、Legacy、alternate `PalDDD.PalORM`）要求 API key 带 `package:unlist` scope。Trusted Publishing 临时 key 的 scope 由策略的「Select Scopes」决定；策略只勾选 push scope 时该接口返回 403。无该 scope 时在 nuget.org **Manage packages → Deprecation** 页面逐包选择全部版本、Legacy、替代包 `PalDDD.PalORM`，并填写 `Pal.DDD 6.0.0 起仅保留 PalORM 持久化栈；请迁移至 PalDDD.PalORM.* 并参考 docs/migration/6.0.0-single-stack-palorm.md（ADR-043）`。
+> **旧包 Deprecated 标注说明**：nuget.org 的 `PUT /api/v2/package/{id}/deprecations`（全部版本、Legacy、alternate `PalDDD.PalORM`，须带 `Content-Length: 0`）要求 API key 带 `package:unlist` scope；Trusted Publishing 临时 key 的 scope 由策略的「Select Scopes」决定。2026-12-18 实测：即使策略已勾 Unlist/Deprecate 且同 key 的幂等 relist 对新旧包均返回 200（证明 scope 与包名 glob 已生效），弃用端点仍可能返回 403（`ApiKeyNotAuthorized`）；按 NuGetGallery 公开源码，通过 scope/所有权校验后剩余的 403 门控是服务端 `ManageDeprecationApi` 特性开关，当前未对该账户开放。因此现以 nuget.org **Manage packages → Deprecation** 页面逐包标注为准：全部版本、Legacy、替代包 `PalDDD.PalORM`，消息 `Pal.DDD 6.0.0 起仅保留 PalORM 持久化栈；请迁移至 PalDDD.PalORM.* 并参考 docs/migration/6.0.0-single-stack-palorm.md（ADR-043）`。
 
 ### 2.2 禁止打包的项目（❌ 永不发布到 NuGet）
 

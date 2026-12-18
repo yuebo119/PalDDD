@@ -13,11 +13,6 @@ on:
         required: false
         type: boolean
         default: false
-      deprecate-legacy:
-        description: 'Deprecate the 9 legacy Dapper/EF Core packages per ADR-043 (requires package:unlist scope)'
-        required: false
-        type: boolean
-        default: false
 
 env:
   DOTNET_NOLOGO: true
@@ -37,7 +32,6 @@ permissions:
 
 jobs:
   release:
-    if: ${{ github.event_name != 'workflow_dispatch' || inputs.deprecate-legacy != true }}
     runs-on: ubuntu-latest
     # 2026-10-26 对齐 Pal.ORM M1-2：发布审批门——在 GitHub Settings → Environments →
     # production 配置 required reviewers 后，推送 NuGet 前需人工批准（发布即不可逆，
@@ -285,84 +279,3 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
-  deprecate-legacy:
-    # 手动专用 job（workflow_dispatch + deprecate-legacy=true），不构建/不发布。
-    # 复用同一 production environment + OIDC 临时 key 调用 NuGet 弃用端点；要求策略含 package:unlist scope。
-    if: ${{ github.event_name == 'workflow_dispatch' && inputs.deprecate-legacy == true }}
-    runs-on: ubuntu-latest
-    environment: production
-    env:
-      HAS_NUGET_USER: ${{ secrets.NUGET_USER != '' }}
-    timeout-minutes: 10
-    steps:
-      - name: NuGet login (OIDC)
-        id: nuget-login
-        if: ${{ env.HAS_NUGET_USER == 'true' }}
-        uses: NuGet/login@8d196754b4036150537f80ac539e15c2f1028841 # v1.2.0
-        with:
-          user: ${{ secrets.NUGET_USER }}
-
-      - name: Diagnostic scope probe (idempotent relist)
-        if: ${{ env.HAS_NUGET_USER == 'true' }}
-        env:
-          NUGET_DEPRECATION_API_KEY: ${{ steps.nuget-login.outputs.NUGET_API_KEY }}
-        run: |
-          set -euo pipefail
-          for pkg in "PalDDD.Core/6.0.0" "PalDDD.Dapper/5.0.0"; do
-            id=${pkg%/*}; ver=${pkg#*/}
-            status=$(curl -sS --max-time 30 -o probe.txt -w '%{http_code}' -X POST \
-              "https://www.nuget.org/api/v2/package/$id/$ver" \
-              -H "Content-Length: 0" \
-              -H "X-NuGet-ApiKey: $NUGET_DEPRECATION_API_KEY" \
-              -H "User-Agent: PalDDD-release-workflow/1.0")
-            echo "$pkg relist: HTTP $status"
-            cat probe.txt || true
-            echo
-          done
-          rm -f probe.txt
-
-      - name: Deprecate legacy Dapper / EF Core packages (ADR-043)
-        if: ${{ env.HAS_NUGET_USER == 'true' }}
-        env:
-          NUGET_DEPRECATION_API_KEY: ${{ steps.nuget-login.outputs.NUGET_API_KEY }}
-        run: |
-          set -euo pipefail
-          PACKAGES=(
-            PalDDD.Dapper
-            PalDDD.Dapper.Sqlite
-            PalDDD.Dapper.PostgreSql
-            PalDDD.Dapper.MySql
-            PalDDD.Repository.EFCore
-            PalDDD.Transactions.EFCore
-            PalDDD.EventLog.EFCore
-            PalDDD.Idempotency.EFCore
-            PalDDD.Projections.EFCore
-          )
-          MESSAGE="Pal.DDD 6.0.0 起仅保留 PalORM 持久化栈；请迁移至 PalDDD.PalORM.* 并参考 docs/migration/6.0.0-single-stack-palorm.md（ADR-043）"
-          MSG_ENC=$(jq -rn --arg m "$MESSAGE" '$m|@uri')
-          for id in "${PACKAGES[@]}"; do
-            lower=$(echo "$id" | tr '[:upper:]' '[:lower:]')
-            versions=$(curl -fsSL --max-time 30 "https://api.nuget.org/v3-flatcontainer/${lower}/index.json")
-            query=""
-            idx=0
-            while IFS= read -r v; do
-              enc=$(jq -rn --arg v "$v" '$v|@uri')
-              query="${query}versions%5B${idx}%5D=${enc}&"
-              idx=$((idx+1))
-            done < <(printf '%s' "$versions" | jq -r '.versions[]')
-            url="https://www.nuget.org/api/v2/package/${id}/deprecations?${query}isLegacy=true&alternatePackageId=PalDDD.PalORM&message=${MSG_ENC}"
-            status=$(curl -sS --max-time 60 -D deprecation-headers.txt -o deprecation-response.txt -w '%{http_code}' -X PUT "$url" \
-              -H "Content-Length: 0" \
-              -H "X-NuGet-ApiKey: ${NUGET_DEPRECATION_API_KEY}" \
-              -H "User-Agent: PalDDD-release-workflow/1.0")
-            echo "$id: HTTP $status (versions=$idx)"
-            echo "--- response headers (selected) ---"
-            grep -iE '^(HTTP/|Server:|Content-Type:|Retry-After:|X-Powered-By:)' deprecation-headers.txt || true
-            if [ "$status" != "200" ]; then
-              echo "--- response body ---"
-              cat deprecation-response.txt || true
-              exit 1
-            fi
-          done
-          rm -f deprecation-response.txt deprecation-headers.txt
-          echo "Deprecated 9 legacy packages (all versions)."
