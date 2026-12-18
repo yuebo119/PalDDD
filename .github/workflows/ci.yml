@@ -204,9 +204,6 @@ jobs:
             exit 1
           fi
           rm -f ci-secret-scan.log
-            exit 1
-          fi
-          rm -f ci-dapper-param-guard.log
           # F-04：doc-consistency 是**主仓**脚本（scripts/doc-consistency.cs），不依赖 .ai——
           # 原实现在恒假的 .ai 分支内，CI 从未跑过。已提到分支外（2026-09-21）。
           if ! dotnet run scripts/doc-consistency.cs 2>&1 | tee ci-doc-consistency.log; then
