@@ -551,7 +551,7 @@ public sealed class RabbitMqBroker : MessageBrokerBase, IAsyncDisposable, IMessa
             OnBatchHandlerFailed,
             ct);
 
-    /// <summary>
+    /// <summary>反序列化消费消息；按 SchemaVersion 头选择直接读取或经演进升级，并校验内容类型。</summary>
     private TMessage? DeserializeConsumedMessage<TMessage>(
         ReadOnlySpan<byte> payload,
         IDictionary<string, object?>? headers,
@@ -640,8 +640,7 @@ public sealed class RabbitMqBroker : MessageBrokerBase, IAsyncDisposable, IMessa
         }
     }
 
-    /// 批量订阅的 prefetch：取配置值与批宽的较大者，上限 <see cref="ushort.MaxValue"/>。
-    /// </summary>
+    /// <summary>批量订阅的 prefetch：取配置值与批宽的较大者，上限 <see cref="ushort.MaxValue"/>。</summary>
     /// <remarks>
     /// 有界性不变（这是原声明「默认 10 防无界推送」的目的）：prefetch 仍是有限值，
     /// 只是把上界对齐到调用方声明的批宽——泵侧已校验批宽 ≤ 10000。

@@ -333,19 +333,10 @@ public sealed class InMemoryProjectionCheckpointStore : IProjectionCheckpointSto
         cursor.NextPosition = cursor.NextPosition is { } current && current >= next ? current : next;
     }
 
+    // 与 Start 同语义（记入未完成点）；保留独立命名以对齐状态分发（S4144 去重实现）。
     private void UpdateCursorAfterFailedLocked(
         string projectionName, string sourceName, string position, long generation)
-    {
-        var (cursor, initialized) = EnsureCursorLocked(projectionName, sourceName, generation);
-        if (initialized || cursor.Fallback)
-            return;
-        if (!TryParsePosition(position, out var numeric))
-        {
-            cursor.Fallback = true;
-            return;
-        }
-        AddIncompletePointLocked(cursor, projectionName, sourceName, generation, numeric);
-    }
+        => UpdateCursorAfterStartLocked(projectionName, sourceName, position, generation);
 
     private void AddIncompletePointLocked(
         CursorState cursor, string projectionName, string sourceName, long generation, long position)

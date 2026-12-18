@@ -435,4 +435,4 @@ public sealed class RebuilderResumeTests
             }
         }
     }
-}
+}

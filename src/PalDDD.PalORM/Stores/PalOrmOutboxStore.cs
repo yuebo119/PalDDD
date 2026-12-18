@@ -604,6 +604,7 @@ public class PalOrmOutboxStore<TProvider> : IPalOutboxStore, IImmediateWriteOutb
     {
         await using var cmd = CreateRawOutboxCommand();
 #pragma warning disable S2077 // SQL 仅由内部常量保存点名拼接
+        // nosemgrep: csharp.lang.security.sqli.csharp-sqli.csharp-sqli -- SQL 仅由内部常量 Savepoint（palddd_outbox_mark_batch）与固定前缀拼接，无外部输入
         cmd.CommandText = sql;
 #pragma warning restore S2077
         await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);

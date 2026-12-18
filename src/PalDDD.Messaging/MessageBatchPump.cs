@@ -161,7 +161,8 @@ internal static class MessageBatchPump
         // 取消/释放，带令牌的 Task.Run 会直接以 Canceled 结束而不执行 PumpAsync，其
         // finally 的通道余项结算永不运行（条目静默不确认）。PumpAsync 自身观察令牌。
         var pump = Task.Run(
-            () => PumpAsync(channel.Reader, handler, maxBatchSize, delay, onHandlerError, pumpCts.Token));
+            () => PumpAsync(channel.Reader, handler, maxBatchSize, delay, onHandlerError, pumpCts.Token),
+            CancellationToken.None);
         return new BatchSubscription(inner, () => channel.Writer.TryComplete(), pumpCts, pump);
     }
 

@@ -795,6 +795,7 @@ public sealed class OutboxBatchProcessor
     }
 
     /// <summary>R15：批量标记冲刷的逐类处置结果（Marked/Dead/Retried/PersistFailed 总和 = 待冲刷条数）。</summary>
+    [StructLayout(LayoutKind.Auto)]
     private readonly record struct BatchFlushOutcome(int Marked, int Dead, int Retried, int PersistFailed);
 
     /// <summary>T1-15：按 <see cref="OutboxOptions.PublishTimeout"/> 约束单条发布（null = 原样等待）。</summary>

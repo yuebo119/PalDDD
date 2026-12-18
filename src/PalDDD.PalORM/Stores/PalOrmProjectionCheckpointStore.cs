@@ -555,19 +555,10 @@ public class PalOrmProjectionCheckpointStore<TProvider> : IProjectionCheckpointS
         await AddIncompleteAsync(projectionName, sourceName, generation, value, cursor, ct).ConfigureAwait(false);
     }
 
-    private async ValueTask UpdateCursorAfterFailedAsync(
+    // 与 Start 同语义（记入未完成点）；保留独立命名以对齐状态分发（S4144 去重实现）。
+    private ValueTask UpdateCursorAfterFailedAsync(
         string projectionName, string sourceName, string position, long generation, CancellationToken ct)
-    {
-        var (cursor, initialized) = await EnsureCursorAsync(projectionName, sourceName, generation, ct).ConfigureAwait(false);
-        if (initialized || cursor.Fallback)
-            return;
-        if (!TryParsePosition(position, out var value))
-        {
-            await SetCursorFallbackAsync(projectionName, sourceName, generation, ct).ConfigureAwait(false);
-            return;
-        }
-        await AddIncompleteAsync(projectionName, sourceName, generation, value, cursor, ct).ConfigureAwait(false);
-    }
+        => UpdateCursorAfterStartAsync(projectionName, sourceName, position, generation, ct);
 
     private async ValueTask UpdateCursorAfterCompletedAsync(
         string projectionName, string sourceName, string position, long generation, CancellationToken ct)

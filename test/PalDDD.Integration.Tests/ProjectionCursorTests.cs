@@ -141,4 +141,4 @@ public sealed class ProjectionCursorTests
             => inner.ResetAsync(projectionName, sourceName, ct);
     }
 
-}
+}
