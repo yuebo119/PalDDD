@@ -15,7 +15,7 @@
    - [4.2 定义领域模型](#42-定义领域模型)
    - [4.3 CQRS：命令与查询](#43-cqrs命令与查询)
    - [4.4 消息序列化与可靠发布](#44-消息序列化与可靠发布)
-   - [4.5 持久化与 EF Core 集成](#45-持久化与-ef-core-集成)
+   - [4.5 持久化与 PalORM 集成](#45-持久化与-palorm-集成)
    - [4.6 Outbox：可靠的事件发布](#46-outbox可靠的事件发布)
    - [4.7 Inbox：幂等的消息消费](#47-inbox幂等的消息消费)
    - [4.8 Saga：跨步骤业务流程编排](#48-saga跨步骤业务流程编排)
@@ -107,10 +107,10 @@
 | **编译期诊断** | ❌ | ❌ | ❌ | **✅ 38 条诊断** |
 | **零 DateTime.UtcNow** | ❌（30+ 处） | ❌（100+ 处） | ❌（5+ 处） | **✅ 0 处** |
 | **并发模型** | Lease | Saga + Retry | 无状态 | **Hi/Lo + CAS + Lease + Revision** |
-| **EF Core 解耦** | ❌ 耦合 | ❌ 耦合 | ✅ 无 EF | **✅ 完全可选** |
+| **持久化解耦** | ❌ 耦合 | ❌ 耦合 | ✅ 无 ORM 绑定 | **✅ 仅 PalORM 栈（6.0.0）** |
 | **OpenTelemetry** | ⚠️ 部分 | ✅ | ⚠️ 部分 | **✅ 全链路 23 指标** |
 | **包大小** | ~50MB | ~120MB | ~500KB | **~2MB** |
-| **测试覆盖** | ⚠️ 部分 | ⚠️ 部分 | ✅ | **✅ 1502 实测（16 项目，2026-09-25：本机 1434 通过 + 68 跳过——60 项 Docker 依赖由 CI Testcontainers 执行，8 项本机 RabbitMQ 预检不可达）** |
+| **测试覆盖** | ⚠️ 部分 | ⚠️ 部分 | ✅ | **✅ 15 测试项目（口径见 docs/testing.md）** |
 
 ### 核心优势一句话
 
@@ -119,6 +119,8 @@
 ---
 
 ## 4. 教程：构建订单管理系统
+
+> **6.0.0 单持久化栈说明**：自 6.0.0 起 Pal.DDD 只保留 PalORM 持久化栈，Dapper/EF Core 适配层已删除（ADR-043）。本教程中出现的 `AppDbContext`/EF Core 仅作为宿主自有 ORM 的示意；与 Pal.DDD 持久化能力（Outbox/Inbox/Saga/EventLog/Projection/幂等）的集成分请使用 `PalDDD.PalORM` Store 与 `DomainEventOutboxBridge.PersistAsync`，迁移步骤见 `docs/migration/6.0.0-single-stack-palorm.md`。
 
 我们一步步构建一个完整的「**订单管理**」系统：用户下单 → 库存检查 → 支付 → 发货。
 
@@ -133,15 +135,16 @@ dotnet add reference ../Pal.DDD/src/PalDDD.CQRS/PalDDD.CQRS.csproj
 dotnet add reference ../Pal.DDD/src/PalDDD.Serialization/PalDDD.Serialization.csproj
 dotnet add reference ../Pal.DDD/src/PalDDD.DependencyInjection/PalDDD.DependencyInjection.csproj
 # 按需引用后续章节用到的适配包：
-#   PalDDD.Transactions / PalDDD.Repository.EFCore / PalDDD.Transactions.EFCore（Outbox/Inbox/Saga）
-#   PalDDD.EventLog / PalDDD.EventLog.EFCore（事件日志）
-#   PalDDD.Projections / PalDDD.Projections.EFCore / PalDDD.Projections.EventLog（投影）
-#   PalDDD.Idempotency / PalDDD.Idempotency.EFCore（API 幂等）
+#   PalDDD.Transactions（Outbox/Inbox/Saga 抽象与处理器）
+#   PalDDD.EventLog（事件日志抽象）
+#   PalDDD.Projections / PalDDD.Projections.EventLog（投影）
+#   PalDDD.Idempotency（API 幂等）
+#   PalDDD.PalORM + PalDDD.PalORM.PostgreSql（唯一持久化栈；SQLite/MySQL 换方言包）
 #   PalDDD.Serialization.Evolution（消息版本升级）
 #   PalDDD.Hosting.AspNetCore（异常中间件 + 健康检查 + 端点映射）
 #   PalDDD.Messaging（IEventHandler）
-# 教程数据库方言：PostgreSQL（已验证）——需 EF provider 包：
-dotnet add package Npgsql.EntityFrameworkCore.PostgreSQL
+# 教程数据库方言：PostgreSQL（PalORM provider 包；PalDDD.PalORM.PostgreSql 项目引用见上方适配包）：
+dotnet add package PalORM.PostgreSql
 ```
 
 **为什么用项目引用而不是 NuGet？** — 框架还在开发中，正式发布后会改成 NuGet 包。
@@ -368,30 +371,27 @@ builder.Services.AddPalJsonSerialization(catalog =>
 
 **为什么 wire name 不直接用 `typeof(T).Name`？** 因为重构时类名可能改，但消息在 Kafka/RabbitMQ 里的名字不能改（改了旧消息就消费不了了）。显式指定 wire name 让重构成为安全操作。
 
-**领域事件收集与自动派发**
+**领域事件收集与 Outbox 桥（PalORM 单栈）**
 
-Pal.DDD 的 `OutboxDomainEventInterceptor`（EF Core `SaveChangesInterceptor`）在 `SaveChanges` 成功后将聚合根上的领域事件自动写入 Outbox，同事务保证：
+6.0.0 起 PalORM 栈没有 `SaveChanges` 拦截器，领域事件通过 `DomainEventOutboxBridge.PersistAsync` 写入 Outbox：它在调用方提供的同一 `IUnitOfWork` 事务内，按 `MessageCatalog` 构造消息、序列化并清理聚合事件。
 
 ```csharp
-public class CreateOrderHandler : ICommandHandler<CreateOrderCommand, OrderId>
+public sealed class CreateOrderHandler(DomainEventOutboxBridge bridge, IPalOutboxStore outboxStore, IUnitOfWork uow)
+    : ICommandHandler<CreateOrderCommand, OrderId>
 {
     public async ValueTask<OrderId> HandleAsync(CreateOrderCommand command, CancellationToken ct)
     {
-        var id = new OrderId(Guid.NewGuid());
-        var order = new Order(id, command.CustomerName, command.Amount);
-        _db.Orders.Add(order);
-        await _db.SaveChangesAsync(ct); // 同事务写入：Order + OutboxMessage
-
-        return id;
+        var order = Order.Create(command.CustomerName, command.Amount);
+        await uow.BeginTransactionAsync(ct);
+        // ... 业务写入（PalORM Session/Store，与 Outbox 共享同一事务）...
+        await bridge.PersistAsync([order], outboxStore, ct); // 事件落 Outbox + 清理事件
+        await uow.CommitAsync(ct);
+        return order.Id;
     }
 }
 ```
 
-`SaveChangesAsync` 被 `OutboxDomainEventInterceptor` 拦截后自动执行：
-
-1. `DomainEventCollector` 遍历 EF Core `ChangeTracker` 中所有 `HasDomainEvents` 的实体
-2. `OutboxDomainEventInterceptor` 将收集到的事件通过 `IMessageSerializer` 序列化后写入 `IPalOutboxStore`（同一 EF Core 事务）
-3. `OutboxProcessor` 后台轮询 → 原子租约竞争 → 发布到 Broker → 标记已处理
+链路：1) 调用方业务写入与 `PersistAsync` 处于同一事务；2) 消息构造/序列化/清理由桥完成；3) `OutboxProcessor` 后台租约 → 发布到 Broker → 标记已处理。若业务写入与 Outbox 不在同一事务，事务回滚后仍会留下待发消息（双写问题）。
 
 **为什么不用进程内事件总线？** 之前版本包含一个基于 `Channel<T>` 的进程内事件总线（`EventBus`），但它存在几个问题：
 - `SingleReader=true` 限制整进程只能有一个消费者，不能支持多 Handler 广播
@@ -400,53 +400,49 @@ public class CreateOrderHandler : ICommandHandler<CreateOrderCommand, OrderId>
 
 因此 EventBus 已被移除，建议统一使用 Outbox 实现可靠事件发布。
 
-### 4.5 持久化与 EF Core 集成
+### 4.5 持久化与 PalORM 集成
 
-**框架解决的问题：** 事务边界应该由谁控制？Pal.DDD 的原则是——框架不替你决定。`IUnitOfWork` 只封装事务的基本操作，你用或不用完全自由。
+**框架解决的问题：** 事务边界应该由谁控制？Pal.DDD 的原则是——框架不替你决定。`IUnitOfWork` 只封装事务的基本操作，你用或不用完全自由。6.0.0 起唯一持久化栈为 PalORM（Dapper/EF Core 适配层已删除，旧项目升级见 `docs/migration/6.0.0-single-stack-palorm.md`）。
 
 ```csharp
-// Infrastructure/AppDbContext.cs
-public class AppDbContext : DbContext
-{
-    public DbSet<Order> Orders => Set<Order>();
-}
+using PalDDD.PalORM.PostgreSql;
+using PalORM.PostgreSql;
 
-// Program.cs
-builder.Services.AddDbContext<AppDbContext>(options =>
-    options.UseNpgsql(builder.Configuration.GetConnectionString("Default")));   // 教程统一用 PostgreSQL（已验证方言；SQL Server 当前实验性、未验证）
+// 注册 PalORM 方言（Sqlite/MySql 替换为 AddPalOrmSqlite/AddPalOrmMySql 与对应 provider 包）
+builder.Services.AddPalOrmPostgreSql(connectionString);
 
-// 注册工作单元（可选 —— 直接用 DbContext 也行）
-builder.Services.AddScoped<IUnitOfWork, UnitOfWork<AppDbContext>>();
+// 注册 Outbox 处理器与所需序列化/目录/Broker
+builder.Services.AddPalOutbox();
 ```
 
-**UnitOfWork 提供了两个使用方法：**
+**UnitOfWork 提供两种使用形态：**
 
 ```csharp
 // 方式一：精确控制（显式事务）
 public async ValueTask<OrderId> HandleAsync(CreateOrderCommand command, CancellationToken ct)
 {
     await _uow.BeginTransactionAsync(ct);
-    // ... 增删改
-    await _uow.SaveChangesAsync(ct);
+    // ... PalORM 业务写入
     await _uow.CommitAsync(ct);
+    return id;
 }
 
-// 方式二：ExecuteInTransactionAsync 一步到位
+// 方式二：ExecuteInTransactionAsync 一步到位（work 内不必再 Commit）
 public async ValueTask<OrderId> HandleAsync(CreateOrderCommand command, CancellationToken ct)
 {
     var id = new OrderId(Guid.NewGuid());
-    await _uow.ExecuteInTransactionAsync(async ct2 =>
+    await _uow.ExecuteInTransactionAsync(async (ct2) =>
     {
-        _db.Orders.Add(new Order(id, command.CustomerName, command.Amount));
-        await _uow.SaveChangesAsync(ct2);
+        // ... PalORM 业务写入 + DomainEventOutboxBridge.PersistAsync
+        return ValueTask.FromResult(id);
     }, ct);
     return id;
 }
 ```
 
-**事务已活动时禁止嵌套 `BeginTransactionAsync`**（3.0.0 起三栈统一 fail-fast，ADR-023）：内层 Commit 会提交外层事务、造成静默原子性破坏。需要在外层事务内做事的，直接执行工作委托，不要嵌套。
+**事务已活动时禁止嵌套 `BeginTransactionAsync`**（ADR-023，fail-fast）：内层 Commit 会提交外层事务、造成静默原子性破坏。需要在外层事务内做事的，直接执行工作委托，不要嵌套。
 
-**为什么不提供通用 IRepository<T>？** 通用 Repository 要么暴露 `IQueryable`（AOT 不兼容），要么提供的查询方法太少。实践中直接用 `DbContext` 最灵活。`IUnitOfWork` 只封装事务边界，不做查询。
+**为什么不提供通用 IRepository<T>？** 通用 Repository 要么暴露 `IQueryable`（AOT 不兼容），要么查询方法太少。应用直接使用 PalORM `DataSession<TProvider>`/Store 或面向业务语义的专用仓储；`IUnitOfWork` 只封装事务边界，不做查询。
 
 ### 4.6 Outbox：可靠的事件发布
 
@@ -463,73 +459,23 @@ await _eventBus.PublishAsync(new OrderCreated(...), ct);  // 这里崩溃 → �
 **Outbox 模式：**
 
 ```csharp
-// 1. 业务上下文直接继承已验证方言基类（此处 PostgreSQL）：它同时是 DbContext 与
-//    IPalOutboxStore，拦截器跟踪的 outbox 实体由同一个 SaveChanges 持久化。
-//    方言基类已实现抽象的 LeasePendingMessagesAsync（原子租约）；直接继承 OutboxDbContext
-//    则必须自行实现该抽象成员。
-public sealed class AppDbContext(DbContextOptions<AppDbContext> options)
-    : PostgreSqlOutboxDbContext(options)
-{
-    public DbSet<Order> Orders => Set<Order>();
-}
+// 1. 更新业务表与 Outbox 行处于同一 IUnitOfWork 事务
+await uow.BeginTransactionAsync(ct);
+await orderRepository.SaveAsync(order, ct);              // PalORM 业务写入
+await bridge.PersistAsync([order], outboxStore, ct);     // 事件落 Outbox + 清理事件
+await uow.CommitAsync(ct);
 
-// 2. 注册 DbContext，并把拦截器挂到它的 options（同一次配置调用）
-builder.Services.AddDbContext<AppDbContext>((sp, o) => o
-    .UseNpgsql(builder.Configuration.GetConnectionString("Default"))
-    .UsePalOutboxInterceptor(sp));
-
-// 3. 注册工作单元 + 拦截器；泛型约束要求 AppDbContext 实现 IPalOutboxStore
-builder.Services.AddPalOutboxUnitOfWorkForContext<AppDbContext>();
-// 4. 注册 Outbox 后台处理器（轮询 OutboxMessages 表 → 发布到 Broker）
+// 2. 注册 Outbox 处理器（后台租约领取 → 发布 → 标记）
 builder.Services.AddPalOutbox();
 ```
 
-> ⚠️ 不要为 outbox 单独建一个 `AppOutboxDbContext` 再注册成 `IPalOutboxStore`：拦截器的
-> `AddMessageAsync` 只是把消息跟踪到那个独立上下文，业务上下文的 `SaveChanges` 不会保存
-> 它，领域事件会静默丢失。`AddPalOutboxUnitOfWorkForContext` 在解析工作单元时会校验「同一实例 +
-> 拦截器已挂接」，错误装配直接抛异常。
-
-**发生了什么？** 当 `SaveChangesAsync` 被调用时：
-
-1. `OutboxDomainEventInterceptor` 在 `SavingChanges` 阶段收集实体的领域事件
-2. 把事件序列化为 `OutboxMessage` 写入同一数据库事务（`Events` 表 + `OutboxMessages` 表在同一个事务里）
-3. 事务提交后，DB 里既有业务数据、又有待发送的事件
-
-```sql
--- 最终写入 DB 的是什么：
-BEGIN TRANSACTION
-  INSERT INTO Orders ...                               -- 业务数据
-  INSERT INTO OutboxMessages (Type, Payload, Status)   -- 待发送的事件
-    VALUES ('ordering.order-created.v1', '{"orderId":"..."}', 'Pending')
-COMMIT
--- 即使在这之后进程崩溃，事件不会丢
-```
+最终写入 DB 的内容等价于同一事务中的业务行 + 一条待发送 Outbox 行（`docs/sql/{dialect}/000_schema.sql` 的表结构）；即使提交后进程崩溃，事件也不会丢。
 
 **后台 OutboxProcessor 自动运行：**
 
-```csharp
-// OutboxProcessor 继承 PeriodicBackgroundProcessor（后台轮询基类），自动轮询 OutboxMessages 表
-// 它做的事：
-while (true)
-{
-    // 1. 租约锁定一批待发送消息（UPDLOCK + READPAST，多实例竞争安全）
-    var messages = await _store.LeasePendingMessagesAsync(100, _leaseOwner, TimeSpan.FromMinutes(2), maxRetryCount: 10, ct);
-
-    foreach (var msg in messages)
-    {
-        // 2. 反序列化
-        var descriptor = _messageCatalog.Find(msg.Type);
-        var @event = _serializer.Deserialize(msg.Payload, descriptor);
-
-        // 3. 发布到 Kafka/RabbitMQ
-        await _broker.PublishAsync(@event, descriptor, msg.Id, ct);
-
-        // 4. 标记成功（v4.0 ③ 异步化）
-        await _store.MarkProcessedAsync(msg, now, ct);
-        await _store.SaveChangesAsync(ct);
-    }
-}
-```
+- 通过 `LeasePendingMessagesAsync` 原子领取一批待发消息（PalORM 三方言租约 SQL 保证多实例互斥）；
+- 逐条或按 Auto 窗口反序列化并发布到 Broker；
+- 成功带租约快照执行 `MarkProcessedAsync`（token fencing）；失败按退避重试，超过重试上限转 Dead。
 
 **重试机制：** 如果发布失败，`RetryCount++`，下次轮询时跳过还在租约内的，过期的重新尝试。超过 10 次失败 → 标记 Dead，不阻塞其他消息。
 
@@ -673,19 +619,9 @@ await sagaStateStore.SaveChangesAsync(newState, ct);
 **框架解决的问题：** 谁在什么时候做了什么？EventLog 提供追加写的事件流，每一条记录都带有审计元数据（ActorId、Reason、CorrelationId），适合审计合规、数据回放、跨系统诊断。
 
 ```csharp
-// 注册 EF Core EventLog 存储
-// ⚠️ 派生上下文必须显式接收并转发 reserver（否则 Hi/Lo chunk 缓存不跨请求共享，
-// 每次 append 都走 allocator 行且消耗整个 chunk 的位置）
-public sealed class AppEventLogDbContext(
-    DbContextOptions<AppEventLogDbContext> options,
-    EventLogPositionReserver reserver)
-    : EventLogDbContext(options, positionReserver: reserver);
-
-builder.Services.AddPalEventLogEfCore<AppEventLogDbContext>();   // reserver 注册为 Singleton
-builder.Services.AddDbContext<AppEventLogDbContext>(options =>
-    options.UseNpgsql(connectionString));
-builder.Services.AddScoped<IEventLog>(sp =>
-    sp.GetRequiredService<AppEventLogDbContext>());
+// 注册 PalORM EventLog 存储（以 PostgreSQL 方言为例；表结构见 docs/sql/postgresql/000_schema.sql）
+builder.Services.AddPalOrmPostgreSql(connectionString);
+// 从 DI 取用方言 EventLog Store（PostgreSqlEventLog / SqliteEventLog / MySqlEventLog）作为 IEventLog
 ```
 
 **写入事件流：**
@@ -716,13 +652,12 @@ public async ValueTask<OrderId> HandleAsync(CreateOrderCommand command, Cancella
 }
 ```
 
-**Hi/Lo 位置分配器：**
+**提交水位：**
 
 ```
-EventLog 的 GlobalPosition 是全局单调递增的位置号，用于全量回放时定位。
-过去用 Serializable 事务保护分配 → 全局串行化瓶颈。
-现在用 Hi/Lo 段分配器 → 进程内缓存 1000 个位置，仅 1/1000 触发 DB。
-CAS（Revision 令牌）替代 Serializable → 事务降为 ReadCommitted。
+PalORM EventLog 的 GlobalPosition 由数据库自增分配，按提交顺序可见。
+为保证 ReadAllAsync 不越过仍在事务中提交的位置，PalORM 维护 event_log_watermark 表；
+新库需同时应用 docs/sql/migration-2026-12-13-event-log-watermark.md 的建表 DDL。
 ```
 
 > SQLite 的 EventLog 全文检索与 JSON 查询见 [usage.md 的 SQLite FTS5/JSON1 一节](usage.md#使用-sqlite-fts5-与-json1)。
@@ -777,9 +712,8 @@ var replayed = await rebuilder.RebuildAsync(ct);     // 先清空再重建
 
 ```csharp
 // Program.cs — IdempotencyProcessor 通过手动注册（无便捷扩展方法）
-builder.Services.AddDbContext<AppIdempotencyDbContext>(o =>
-    o.UseNpgsql(builder.Configuration.GetConnectionString("Default")));
-builder.Services.AddScoped<IIdempotencyStore>(sp => sp.GetRequiredService<AppIdempotencyDbContext>());
+// PalORM 幂等 Store 通过 AddPalOrmPostgreSql（或 Sqlite/MySql 方言）注册 DataSession 与 Store
+builder.Services.AddPalOrmPostgreSql(connectionString);
 builder.Services.AddScoped<IdempotencyProcessor>();
 
 // 在 Minimal API 中使用
@@ -859,8 +793,7 @@ var builder = WebApplication.CreateBuilder(args);
 builder.Services.AddPalCoreStack();
 builder.Services.AddPalJsonSerialization(catalog => { ... });
 builder.Services.AddPalCommandHandler<...>();
-// AppDbContext 须按 §4.6 配置：继承 PostgreSqlOutboxDbContext + UsePalOutboxInterceptor(sp)
-builder.Services.AddPalOutboxUnitOfWorkForContext<AppDbContext>();
+builder.Services.AddPalOrmPostgreSql(connectionString);
 builder.Services.AddPalOutbox();
 builder.Services.AddPalHealthChecks();      // 注册 Broker + Outbox 健康检查（Build 前调用）
 
@@ -975,7 +908,7 @@ dotnet publish samples/PalDDD.AotSample -c Release -r win-x64 -p:PublishAot=true
 using PalDDD.CQRS;
 using PalDDD.DependencyInjection;
 using PalDDD.Hosting.AspNetCore;
-using PalDDD.Repository.EFCore;
+using PalDDD.PalORM.PostgreSql;
 using PalDDD.Serialization.Json;
 using PalDDD.Transactions;
 
@@ -998,13 +931,10 @@ builder.Services.AddPalCommandHandler<CreateOrderCommand, OrderId, CreateOrderHa
 builder.Services.AddPalQueryHandler<GetOrderQuery, OrderDto, GetOrderHandler>();
 builder.Services.AddPalEventHandler<OrderPaid, OrderPaidHandler>();
 
-// ── EF Core（业务上下文 = Outbox 上下文；拦截器挂到同一 options）──
-builder.Services.AddDbContext<AppDbContext>((sp, o) => o
-    .UseNpgsql(builder.Configuration.GetConnectionString("Default"))
-    .UsePalOutboxInterceptor(sp));
+// ── PalORM 持久化（唯一持久化栈）──
+builder.Services.AddPalOrmPostgreSql(builder.Configuration.GetConnectionString("Default"));
 
-// ── Outbox（可靠事件发布）──
-builder.Services.AddPalOutboxUnitOfWorkForContext<AppDbContext>();
+// ── Outbox（可靠事件发布；业务写入与 DomainEventOutboxBridge.PersistAsync 同事务）──
 builder.Services.AddPalOutbox();
 
 builder.Services.AddPalHealthChecks();

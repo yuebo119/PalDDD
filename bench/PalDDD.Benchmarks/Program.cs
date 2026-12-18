@@ -43,31 +43,17 @@ var runners = new Dictionary<string, Action<IConfig>>(StringComparer.Ordinal)
     ["InboxThroughputBenchmarks"] = c => BenchmarkRunner.Run<InboxThroughputBenchmarks>(c),
     ["EventLogBenchmarks"] = c => BenchmarkRunner.Run<EventLogBenchmarks>(c),
     ["SagaStateBenchmarks"] = c => BenchmarkRunner.Run<SagaStateBenchmarks>(c),
-    ["ConfigurationBenchmarks"] = c => BenchmarkRunner.Run<ConfigurationBenchmarks>(c),
     ["CompressionBenchmarks"] = c => BenchmarkRunner.Run<CompressionBenchmarks>(c),
-    ["SqlGenBenchmarks"] = c => BenchmarkRunner.Run<SqlGenBenchmarks>(c),
     ["ProjectionBenchmarks"] = c => BenchmarkRunner.Run<ProjectionBenchmarks>(c),
     ["MessageEvolutionBenchmarks"] = c => BenchmarkRunner.Run<MessageEvolutionBenchmarks>(c),
     ["SpecificationBenchmarks"] = c => BenchmarkRunner.Run<SpecificationBenchmarks>(c),
     ["EndToEndChainBenchmarks"] = c => BenchmarkRunner.Run<EndToEndChainBenchmarks>(c),
     ["HostingBenchmarks"] = c => BenchmarkRunner.Run<HostingBenchmarks>(c),
     ["OutboxConcurrencyInMemoryBenchmarks"] = c => BenchmarkRunner.Run<OutboxConcurrencyInMemoryBenchmarks>(c),
-    ["OutboxConcurrencyDapperSqliteBenchmarks"] = c => BenchmarkRunner.Run<OutboxConcurrencyDapperSqliteBenchmarks>(c),
     ["SagaLaneBenchmarks"] = c => BenchmarkRunner.Run<SagaLaneBenchmarks>(c),
     ["StreamReadBenchmarks"] = c => BenchmarkRunner.Run<StreamReadBenchmarks>(c),
-    ["DapperPersistenceBenchmarks"] = c => BenchmarkRunner.Run<DapperPersistenceBenchmarks>(c),
     ["PalOrmPersistenceBenchmarks"] = c => BenchmarkRunner.Run<PalOrmPersistenceBenchmarks>(c),
-    ["EfCorePersistenceBenchmarks"] = c => BenchmarkRunner.Run<EfCorePersistenceBenchmarks>(c),
-    ["OutboxMarkPathBenchmarks"] = c => BenchmarkRunner.Run<OutboxMarkPathBenchmarks>(c),
-    ["OutboxDeliveryDrainBenchmarks"] = c => BenchmarkRunner.Run<OutboxDeliveryDrainBenchmarks>(c),
-    ["OutboxDeliveryCadenceBenchmarks"] = c => BenchmarkRunner.Run<OutboxDeliveryCadenceBenchmarks>(c),
-    ["OutboxDeliveryRemoteDrainBenchmarks"] = c => BenchmarkRunner.Run<OutboxDeliveryRemoteDrainBenchmarks>(c),
-    ["OutboxDeliveryRemoteAutoDrainBenchmarks"] = c => BenchmarkRunner.Run<OutboxDeliveryRemoteAutoDrainBenchmarks>(c),
-    ["DapperRemoteOutboxThroughputBenchmarks"] = c => BenchmarkRunner.Run<DapperRemoteOutboxThroughputBenchmarks>(c),
-    ["DapperRemoteOutboxConcurrencyBenchmarks"] = c => BenchmarkRunner.Run<DapperRemoteOutboxConcurrencyBenchmarks>(c),
     ["PalOrmRemoteOutboxBenchmarks"] = c => BenchmarkRunner.Run<PalOrmRemoteOutboxBenchmarks>(c),
-    ["PgDialectFeaturesBenchmarks"] = c => BenchmarkRunner.Run<PgDialectFeaturesBenchmarks>(c),
-    ["MySqlSkipLockedShapeBenchmarks"] = c => BenchmarkRunner.Run<MySqlSkipLockedShapeBenchmarks>(c),
 };
 
 if (TryValue(args, "--profile", out var profile))
@@ -76,15 +62,9 @@ if (TryValue(args, "--profile", out var profile))
 if (TryValue(args, "--lane", out var laneName))
     return await RunLaneByNameAsync(laneName, args, registry, runners);
 
-if (args.Contains("--verify-persist", StringComparer.OrdinalIgnoreCase))
-    return await PersistenceVerifyRunner.RunAsync();
-
 // ─── 车道别名（保留旧旗标，内部统一走注册表采样档）───
 if (args.Contains("--persist-medium", StringComparer.OrdinalIgnoreCase))
     return await RunLaneByNameAsync("persist-medium", args, registry, runners);
-
-if (args.Contains("--persist-mark", StringComparer.OrdinalIgnoreCase))
-    return await RunLaneByNameAsync("persist-mark", args, registry, runners);
 
 if (args.Contains("--persist", StringComparer.OrdinalIgnoreCase))
     return await RunLaneByNameAsync("persist", args, registry, runners);
@@ -113,15 +93,6 @@ if (args.Contains("--compression", StringComparer.OrdinalIgnoreCase))
 if (args.Contains("--stream", StringComparer.OrdinalIgnoreCase))
     return await RunLaneByNameAsync("stream", args, registry, runners);
 
-if (args.Contains("--delivery", StringComparer.OrdinalIgnoreCase))
-    return await RunLaneByNameAsync("delivery", args, registry, runners);
-
-if (args.Contains("--sqlgen", StringComparer.OrdinalIgnoreCase))
-    return await RunLaneByNameAsync("sqlgen", args, registry, runners);
-
-// ─── 迁移/量具探针（保持原入口，不参与注册表采样）───
-// 迁移演练探针（2026-10-19）：真库上执行 M1/M4 expand + 回填 + 读切换校验。
-// M2/M3 量具（2026-10-19）：M2 内存 100k 回放检查点调用计数；M3 真 broker 订阅拓扑压测。
 if (args.Contains("--m2-probe", StringComparer.OrdinalIgnoreCase))
     return await ProjectionProbe.RunM2Async();
 
@@ -133,103 +104,12 @@ if (args.Contains("--wakeup-probe", StringComparer.OrdinalIgnoreCase))
 if (args.Contains("--m3-probe", StringComparer.OrdinalIgnoreCase))
     return await RabbitChannelProbe.RunM3Async();
 
-if (args.Contains("--m1-probe-pg", StringComparer.OrdinalIgnoreCase))
-    return await MigrationProbes.RunM1Async(postgreSql: true);
-
-if (args.Contains("--m1-probe-mysql", StringComparer.OrdinalIgnoreCase))
-    return await MigrationProbes.RunM1Async(postgreSql: false);
-
-// 产品性能轮（2026-10-24）：#45 批量 NextCheckAt 真库语句数/EXPLAIN；#46 10k 活跃轮转覆盖。
-if (args.Contains("--saga-advance-probe-pg", StringComparer.OrdinalIgnoreCase))
-    return await MigrationProbes.RunSagaAdvanceProbeAsync(postgreSql: true);
-
-if (args.Contains("--saga-advance-probe-mysql", StringComparer.OrdinalIgnoreCase))
-    return await MigrationProbes.RunSagaAdvanceProbeAsync(postgreSql: false);
-
-if (args.Contains("--saga-rotate-probe-pg", StringComparer.OrdinalIgnoreCase))
-    return await MigrationProbes.RunSagaRotateProbeAsync(postgreSql: true);
-
-if (args.Contains("--saga-rotate-probe-mysql", StringComparer.OrdinalIgnoreCase))
-    return await MigrationProbes.RunSagaRotateProbeAsync(postgreSql: false);
-
-// 产品性能轮 #43：幂等 StartOrGet 冲突路径基线/复测。
-if (args.Contains("--idempotency-startorq-probe-pg", StringComparer.OrdinalIgnoreCase))
-    return await MigrationProbes.RunIdempotencyStartOrGetProbeAsync(postgreSql: true);
-
-if (args.Contains("--idempotency-startorq-probe-mysql", StringComparer.OrdinalIgnoreCase))
-    return await MigrationProbes.RunIdempotencyStartOrGetProbeAsync(postgreSql: false);
-
-// T2-06（2026-12-13）：EventLog 批量 payload 预算真库用例——MySQL 4000×16KB 必须分块成功。
-if (args.Contains("--eventlog-payload-probe-pg", StringComparer.OrdinalIgnoreCase))
-    return await MigrationProbes.RunEventLogPayloadProbeAsync(postgreSql: true);
-
-if (args.Contains("--eventlog-payload-probe-mysql", StringComparer.OrdinalIgnoreCase))
-    return await MigrationProbes.RunEventLogPayloadProbeAsync(postgreSql: false);
-
-// 产品性能轮 #41：Saga 租约 payload（saga_data）传输/反序列化成本量化。
-if (args.Contains("--saga-payload-probe-pg", StringComparer.OrdinalIgnoreCase))
-    return await MigrationProbes.RunSagaPayloadProbeAsync(postgreSql: true);
-
-if (args.Contains("--saga-payload-probe-mysql", StringComparer.OrdinalIgnoreCase))
-    return await MigrationProbes.RunSagaPayloadProbeAsync(postgreSql: false);
-
-// 生产窗口规模演练（2026-10-20）：M1 10k 活跃 Saga 尾部延迟；M4 10 万行回填与索引体积。
-if (args.Contains("--m1-load-pg", StringComparer.OrdinalIgnoreCase))
-    return await MigrationProbes.RunM1LoadAsync(postgreSql: true);
-
-if (args.Contains("--m1-load-mysql", StringComparer.OrdinalIgnoreCase))
-    return await MigrationProbes.RunM1LoadAsync(postgreSql: false);
-
-if (args.Contains("--m4-scale-pg", StringComparer.OrdinalIgnoreCase))
-    return await MigrationProbes.RunM4ScaleAsync(postgreSql: true);
-
-if (args.Contains("--m4-scale-mysql", StringComparer.OrdinalIgnoreCase))
-    return await MigrationProbes.RunM4ScaleAsync(postgreSql: false);
-
-// PalORM PG 单事件追加快路径行为探针（2026-10-20 性能轮）。
-if (args.Contains("--palorm-append-pg", StringComparer.OrdinalIgnoreCase))
-    return await MigrationProbes.RunPalOrmAppendPgAsync();
-
-// Outbox 批量写入探针（2026-10-21）：PG 强类型 COPY / MySQL IDataReader BulkCopy，
-// 1000 行写入 + 抽样回读。
-if (args.Contains("--outbox-bulk-probe-pg", StringComparer.OrdinalIgnoreCase))
-    return await MigrationProbes.RunOutboxBulkProbeAsync(postgreSql: true);
-
-if (args.Contains("--outbox-bulk-probe-mysql", StringComparer.OrdinalIgnoreCase))
-    return await MigrationProbes.RunOutboxBulkProbeAsync(postgreSql: false);
-
-// Inbox 批量认领探针（2026-10-21）：100 条一次认领/完成/重复拒绝。
-if (args.Contains("--inbox-batch-probe-pg", StringComparer.OrdinalIgnoreCase))
-    return await MigrationProbes.RunInboxBatchProbeAsync(postgreSql: true);
-
-if (args.Contains("--inbox-batch-probe-mysql", StringComparer.OrdinalIgnoreCase))
-    return await MigrationProbes.RunInboxBatchProbeAsync(postgreSql: false);
-
-if (args.Contains("--m4-probe-pg", StringComparer.OrdinalIgnoreCase))
-    return await MigrationProbes.RunM4Async(postgreSql: true);
-
-if (args.Contains("--m4-probe-mysql", StringComparer.OrdinalIgnoreCase))
-    return await MigrationProbes.RunM4Async(postgreSql: false);
-
-// ADR-033 Auto 组合 A/B（2026-10-19）：只跑新车道，避开旧 BatchMark 矩阵的 5 分钟上限。
-if (args.Contains("--delivery-auto-pg", StringComparer.OrdinalIgnoreCase))
-    return await RunRemoteDeliveryAsync(isPostgreSql: true, autoOnly: true);
-
-if (args.Contains("--delivery-auto-mysql", StringComparer.OrdinalIgnoreCase))
-    return await RunRemoteDeliveryAsync(isPostgreSql: false, autoOnly: true);
-
 // 远程真库车道别名（采样档由注册表给出；--strict 叠加时走严格档）。
 if (args.Contains("--persist-pg", StringComparer.OrdinalIgnoreCase))
     return await RunLaneByNameAsync("persist-pg", args, registry, runners);
 
 if (args.Contains("--persist-mysql", StringComparer.OrdinalIgnoreCase))
     return await RunLaneByNameAsync("persist-mysql", args, registry, runners);
-
-if (args.Contains("--delivery-pg", StringComparer.OrdinalIgnoreCase))
-    return await RunLaneByNameAsync("delivery-pg", args, registry, runners);
-
-if (args.Contains("--delivery-mysql", StringComparer.OrdinalIgnoreCase))
-    return await RunLaneByNameAsync("delivery-mysql", args, registry, runners);
 
 if (args.Contains("--remote-smoke-pg", StringComparer.OrdinalIgnoreCase))
     return await RunLaneByNameAsync("remote-smoke-pg", args, registry, runners);
@@ -317,12 +197,9 @@ static async Task<int> RunLaneAsync(
     return lane.Name switch
     {
         "smoke" => SmokeBenchmarks.Run(),
-        "verify-persist" => await PersistenceVerifyRunner.RunAsync().ConfigureAwait(false),
         "qps" => QpsHarness.Run(),
         "persist-pg" => await RunRemoteDialectAsync(isPostgreSql: true, lane, strict).ConfigureAwait(false),
         "persist-mysql" => await RunRemoteDialectAsync(isPostgreSql: false, lane, strict).ConfigureAwait(false),
-        "delivery-pg" => await RunRemoteDeliveryAsync(isPostgreSql: true).ConfigureAwait(false),
-        "delivery-mysql" => await RunRemoteDeliveryAsync(isPostgreSql: false).ConfigureAwait(false),
         "remote-smoke-pg" => await RunRemoteSmokeAsync(isPostgreSql: true, lane, runners).ConfigureAwait(false),
         "remote-smoke-mysql" => await RunRemoteSmokeAsync(isPostgreSql: false, lane, runners).ConfigureAwait(false),
         _ => RunClasses(lane, strict, runners),
@@ -429,51 +306,8 @@ static async Task<int> RunRemoteDialectAsync(bool isPostgreSql, LaneDef lane, bo
     {
         RemoteDialectBenchState.Connection = session.Connection;
         RemoteDialectBenchState.ConnectionString = session.ConnectionString;
-        RemoteDialectBenchState.DbType = session.DbType;
-        BenchmarkRunner.Run<DapperRemoteOutboxThroughputBenchmarks>(For("DapperRemoteOutboxThroughputBenchmarks"));
-        BenchmarkRunner.Run<DapperRemoteOutboxConcurrencyBenchmarks>(For("DapperRemoteOutboxConcurrencyBenchmarks"));
+        RemoteDialectBenchState.IsPostgreSql = session.IsPostgreSql;
         BenchmarkRunner.Run<PalOrmRemoteOutboxBenchmarks>(For("PalOrmRemoteOutboxBenchmarks"));
-        // 方言专属车道：PG 跑方言特性（Pipeline/Router/LISTEN-NOTIFY）；MySQL 跑 EF 栈
-        // 租约 SQL 形态（SKIP LOCKED 派生表互斥验证——EF 栈级车道待上游 Provider 出
-        // EF 11 rc 配套版，2026-10-09 实证见类头注）
-        if (isPostgreSql)
-            BenchmarkRunner.Run<PgDialectFeaturesBenchmarks>(For("PgDialectFeaturesBenchmarks"));
-        else
-            BenchmarkRunner.Run<MySqlSkipLockedShapeBenchmarks>(For("MySqlSkipLockedShapeBenchmarks"));
-        RemoteDialectBenchState.Connection = null;
-        RemoteDialectBenchState.ConnectionString = null;
-    }
-    return 0;
-}
-
-static async Task<int> RunRemoteDeliveryAsync(bool isPostgreSql, bool autoOnly = false)
-{
-    RemoteDialectBenchSession session;
-    try
-    {
-        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
-        session = await RemoteDialectBenchSession.CreateAsync(isPostgreSql, cts.Token);
-    }
-#pragma warning disable CA1031 // 同 RunRemoteDialectAsync：容器不可达是环境态
-    catch (Exception ex)
-#pragma warning restore CA1031
-    {
-        ReportRemoteUnreachable(isPostgreSql, ex);
-        return 2;
-    }
-
-    await using (session)
-    {
-        RemoteDialectBenchState.Connection = session.Connection;
-        RemoteDialectBenchState.ConnectionString = session.ConnectionString;
-        RemoteDialectBenchState.DbType = session.DbType;
-        var deliveryRemote = ModeConfig("medium-lite");
-        // ADR-033：Serial（窗口 1/逐条标记/对象发布）vs Auto（窗口 16/批量标记 16/raw）组合 A/B。
-        // RttMs=20 的 Serial 基线约 33s/op；3 迭代 + 2 预热 = 5 op ≈ 165s，稳在 InProcess 5 分钟上限内。
-        var deliveryAuto = ModeConfig("tiny");
-        if (!autoOnly)
-            BenchmarkRunner.Run<OutboxDeliveryRemoteDrainBenchmarks>(deliveryRemote);
-        BenchmarkRunner.Run<OutboxDeliveryRemoteAutoDrainBenchmarks>(deliveryAuto);
         RemoteDialectBenchState.Connection = null;
         RemoteDialectBenchState.ConnectionString = null;
     }
@@ -503,7 +337,7 @@ static async Task<int> RunRemoteSmokeAsync(
     {
         RemoteDialectBenchState.Connection = session.Connection;
         RemoteDialectBenchState.ConnectionString = session.ConnectionString;
-        RemoteDialectBenchState.DbType = session.DbType;
+        RemoteDialectBenchState.IsPostgreSql = session.IsPostgreSql;
         var config = ModeConfig(lane.Mode);
         if (lane.Filter.Count > 0)
         {

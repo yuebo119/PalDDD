@@ -4,7 +4,9 @@
 
 **面向 .NET 11 的 DDD/CQRS/Event Sourcing 基础设施框架：默认零反射（反射路径显式标注）、Native AOT 链路完整、无过度抽象。仅支持 .NET 11（单目标，见 [ADR-005](docs/decisions/005-net11-single-target.md)）。**
 
-[![NuGet](https://img.shields.io/badge/nuget-v5.0.0--preview.1-orange)](https://www.nuget.org/packages/PalDDD.Base)
+<!-- doc-truth:begin nuget-badge -->
+[![NuGet](https://img.shields.io/badge/nuget-v6.0.0-orange)](https://www.nuget.org/packages/PalDDD.Base)
+<!-- doc-truth:end nuget-badge -->
 [![.NET](https://img.shields.io/badge/.NET-11.0-purple)](https://dotnet.microsoft.com/)
 [![CI](https://github.com/yuebo119/PalDDD/actions/workflows/ci.yml/badge.svg)](https://github.com/yuebo119/PalDDD/actions/workflows/ci.yml)
 [![AOT](https://img.shields.io/badge/Native_AOT-✅_Core_+_PalORM-green)](docs/aot.md)
@@ -13,15 +15,29 @@
 > [!IMPORTANT]
 > **实验性项目，不建议生产使用。** 本项目的代码**全部由 AI 生成**，仅供学习与实验用途。
 
+<!-- doc-truth:begin overview -->
+| 项 | 当前值 |
+|----|----|
+| 当前版本 | `6.0.0` |
+| 可打包 NuGet 包 | 27 |
+| 源项目 | 29 |
+| 测试项目 | 15 |
+| 编译期诊断 | 38 |
+| 遥测指标 instrument | 36 |
+| Activity 工厂 | 14（全部已接线） |
+| ADR | 49 |
+| AOT 矩阵 | conditional 4 · metapackage 2 · supported 16 · tooling 4 · unsupported 3（共 29 项） |
+<!-- doc-truth:end overview -->
+
 ---
 
-Pal.DDD 将 Entity 的 equality 语义、领域事件的零分配收集、Outbox 的租约锁并发与死信恢复、Saga 的补偿编排与超时检测，标准化为 36 个独立 NuGet 包（另依赖 PalORM 引擎 5 个第三方包，见[包清单](#包清单)）。不做 `IRepository<T>`、不定义 `IIntegrationEvent`、不实施装配扫描：业务代码保持纯 C#，框架只提供基础设施。
+Pal.DDD 将 Entity 的 equality 语义、领域事件的零分配收集、Outbox 的租约锁并发与死信恢复、Saga 的补偿编排与超时检测，标准化为 27 个独立 NuGet 包（另依赖 PalORM 引擎 5 个第三方包，见[包清单](#包清单)）。不做 `IRepository<T>`、不定义 `IIntegrationEvent`、不实施装配扫描：业务代码保持纯 C#，框架只提供基础设施。
 
 | NuGet 包 | 编译期诊断 | 持久化栈 | 实测用例 |
 |:---:|:---:|:---:|:---:|
-| **36** 个 | **38** 条 | **3** 套 | **1707** 项¹ |
+| **27** 个 | **38** 条 | **1** 套 | 见脚注¹ |
 
-¹ 16 个测试项目，2026-10-19 本机全量实测：1631 通过 + 76 跳过——Docker 依赖项（PalORM 多方言 + Integration）由 CI Testcontainers 执行；PalORM.Tests 与 Messaging.Integration.Tests 需 Docker。
+¹ 15 个测试项目（TUnit + MTP）；本机全量测试与 Docker/Testcontainers 依赖项（PalORM 多方言 + Integration）的口径见 [测试体系](docs/testing.md) 与 CI 结果。
 
 ---
 
@@ -48,7 +64,7 @@ Pal.DDD 将 Entity 的 equality 语义、领域事件的零分配收集、Outbox
 
 **DDD 战术模式完整落地**。Entity / AggregateRoot / DomainEvent / ValueObject / SmartEnum / Specification / Saga / EventLog / Projection 全覆盖，且无过度抽象。DbContext *是* 工作单元+仓储，DomainEvent *是* 集成事件，`AddPalCommandHandler<T>` 替代装配扫描：框架消除重复，不增加间接层。验证走结果式 `IPalValidator` + `PalValidationResult`（非异常流），与 HTTP 请求验证分层分工（见[使用指南](docs/usage.md)）。
 
-**AOT 是一等公民**。核心层 `IsAotCompatible=true` 强制执行；PalORM 通过源生成器在编译期生成 RowFactory/CommandFactory，实现完整链路 Native AOT（`PublishAot=true` 验证通过）；EF Core、Kafka、RabbitMQ 等非 AOT 安全依赖隔离在显式声明 `IsAotCompatible=false` 的适配器项目中（见 [AOT 兼容性](#aot-兼容性)）。AOT 不是附加功能，它是启动延迟、内存占用和部署安全性的架构决策。
+**AOT 是一等公民**。核心层 `IsAotCompatible=true` 强制执行；PalORM 通过源生成器在编译期生成 RowFactory/CommandFactory，SQLite/PostgreSQL/MySQL 三方言均由 `PalOrmAotProbe` 在 CI 上 `PublishAot` 后实跑验证；Kafka、RabbitMQ 等非 AOT 安全依赖隔离在显式声明 `IsAotCompatible=false` 的适配器项目中（见 [AOT 兼容性](#aot-兼容性) 与 [AOT 矩阵](docs/aot-matrix.json)）。AOT 是启动延迟、内存占用和部署安全性的架构决策。
 
 **架构约束编译时执行**。38 条编译期诊断检查领域模型合规性：15 条战略 Roslyn 分析器（PDDD001-015）+ 23 条源生成器诊断（PALID001-007 / PALMSG001-007 / PALENUM001-009）。DomainEvent 未声明 sealed、ProcessManager 缺 `[BoundedContext]`、消息契约命名不符 lowercase-kebab 规范，编译期直接报错。约束不依赖文档纪律或 Code Review 记忆。
 
@@ -64,11 +80,11 @@ Pal.DDD 将 Entity 的 equality 语义、领域事件的零分配收集、Outbox
 
 **可插拔压缩**。`ICompressionProvider` / `ICompressor` 抽象带两套实现：System 内置压缩与原生 LZ4/ZStandard 绑定（`PalDDD.Compression.Native`，非 AOT——P/Invoke 原生二进制），经 DI 替换。
 
-**内建可观测性**。`PalActivitySource`（14 个 Start 方法）+ `PalMetrics`（36 个遥测 instrument）预埋在关键路径，OpenTelemetry 配置只需引用 Source 即得全量遥测。**14 个 Activity 工厂中有 2 个预留未接线**（`StartCommandDispatch` / `StartSagaTransition`，ITM-627 家族，remarks 声明「保留供外部集成」），其余 12 个均有生产调用点（含 broker 发布/消费两跳）。
+**内建可观测性**。`PalActivitySource`（14 个 Start 方法）+ `PalMetrics`（36 个遥测 instrument）预埋在关键路径，OpenTelemetry 配置只需引用 Source 即得全量遥测。14 个 Activity 工厂均已接线：`StartCommandDispatch` 覆盖 `Dispatcher` 命令/查询分发，`StartSagaTransition` 覆盖 Saga 真实状态转换，其余覆盖事件、Outbox/Inbox/幂等/投影/事件日志/流式读与 broker 发布/消费两跳。
 
-**三栈持久化，按场景选型**。PalORM（真 AOT，源生成 SQL）/ Dapper（调用点级 AOT，手写 SQL）/ EF Core（Migration/LINQ/ChangeTracker 生态）平等共存、无废弃计划；五组 Store 能力三栈全量覆盖、行为由跨栈对照测试守护（[ADR-020](docs/decisions/020-persistence-stack-retirement-roadmap.md)、[ADR-024](docs/decisions/024-mysql-lease-mutex-divergence-accept.md)）；支持环境事务与显式事务边界。
+**单一 PalORM 持久化栈（6.0.0 起）**。PalORM（源生成 SQL，真 AOT）是唯一持久化栈；Outbox / Inbox / Saga / EventLog / Projection / Idempotency / UnitOfWork 全量覆盖，支持环境事务与显式事务边界。Dapper 4 包与 EF Core 5 包已随 6.0.0 退役删除（[ADR-043](docs/decisions/043-persistence-single-stack.md)），旧版本保留在 NuGet/Git 历史，迁移步骤见 [6.0.0 迁移指南](docs/migration/6.0.0-single-stack-palorm.md)。
 
-**数据库方言深度适配**。PostgreSQL 读写分离 + 多主机故障转移、COPY 批量写入、Pipeline 单往返、LISTEN/NOTIFY 推送、一致性哈希分片、JSONB 操作符；MySQL 多主机负载均衡（FailOver/RoundRobin/LeastConnections）与 InnoDB 会话调优；SQLite WAL/FTS5/JSON1（Dapper 与 PalORM 双栈，含 TEXT 主键独立索引与引号 JSON 路径）。连接串错误在注册期 fail-fast（IPv6 四象限、内嵌端口、主机列表校验），不延迟到建连。多租户过滤（`[TenantAware]`）由 PalORM 引擎提供（见[适配层文档](docs/palorm-adapter.md)）。
+**数据库方言适配（PalORM）**。PostgreSQL：LISTEN/NOTIFY Outbox 唤醒（`PalOrmPostgreSqlOutboxNotifier`，5 次重连上限 + `OnError` 观测）、RETURNING/COPY 写路径；MySQL：BulkCopy / 多值 INSERT 写路径；SQLite：FTS5 全文检索与 JSON1 函数（external-content 与 standalone 形态、引号路径）及 DDL 生命周期扩展。三方言均以 `docs/sql/{dialect}/000_schema.sql` 为 DDL 真源，并由 `PalOrmAotProbe` 做 NativeAOT 实跑验证。多租户过滤（`[TenantAware]`）由 PalORM 引擎提供（见[适配层文档](docs/palorm-adapter.md)）。
 
 **全链路 InMemory 测试与托管集成**。六类 Store 均有 InMemory 实现，消息 Broker 缺省 `NullMessageBroker`，单元测试零外部依赖（`PalDDD.Testing` 提供测试基元）；ASP.NET Core 集成提供 `MapCommand`/`MapQuery` Minimal API 端点映射、SSE 流式读端点 `MapStreamQuery`（GET/POST，含 event/id 分型帧、心跳与 `Last-Event-ID` 入口）与断线续跑端点组（`AddDetachedStreamRuns` + 启动/附着/取消端点）、`UsePalExceptionHandler` 全局异常中间件、`AddPalHealthChecks` 健康检查与 `AddPalLogging` 日志集成。
 
@@ -77,8 +93,8 @@ Pal.DDD 将 Entity 的 equality 语义、领域事件的零分配收集、Outbox
 | 方案 | 定位 | Pal.DDD 的增量 |
 |------|------|:---------------|
 | **MediatR** | 进程内命令/查询分发 | 增加 Outbox、Inbox、Saga、EventLog、Projection、幂等执行。分发是起点，不是终点。Handler 注册用 `AddPalCommandHandler<T>` 编译期类型常量，无装配扫描；同步完成路径零堆分配。 |
-| **MassTransit / NServiceBus** | 分布式消息总线 | 不绑定特定传输。Outbox 通过 `IMessageBroker` 抽象适配任意 Broker，持久化三栈（PalORM/Dapper/EF Core）可替换。消息所有权在应用侧。 |
-| **EventStoreDB / Marten** | 事件存储 | 提供 `IEventLog` 抽象，存储层可替换为 PalORM、Dapper 或 EF Core 实现，带乐观并发与全局递增 Position。不锁定供应商。 |
+| **MassTransit / NServiceBus** | 分布式消息总线 | 不绑定特定传输。Outbox 通过 `IMessageBroker` 抽象适配任意 Broker，持久化栈为 PalORM（6.0.0 起单栈）。消息所有权在应用侧。 |
+| **EventStoreDB / Marten** | 事件存储 | 提供 `IEventLog` 抽象，存储层由 PalORM 单一栈提供（6.0.0 起），带乐观并发与全局递增 Position。不锁定供应商。 |
 | **ABP Framework** | 全栈 DDD 应用框架（模块系统、分层模板、权限、预建 UI 约定） | Pal.DDD 只做基础设施原语：无强制基类、无目录约定、无模块系统，业务代码保持纯 C#；按包渐进引入，与既有 Service 层共存。 |
 | **dotnetcore/CAP** | 分布式事件总线 + 本地消息表（Outbox 消息可达） | 在消息可达之上补齐战术层：聚合根/领域事件、Saga 补偿编排、EventLog、Projection 断点续传、编译期治理与 AOT 链路。 |
 | **手写 DDD** | 完全定制 | 消除每个项目中 Entity、DomainEvent、Dispatcher、Outbox、Saga 的重复实现。基础设施不应成为差异化代码。 |
@@ -97,8 +113,7 @@ dotnet add package PalDDD.Base
 dotnet add package PalDDD.Extension
 
 # 按需选一个持久化适配器
-dotnet add package PalDDD.PalORM.Sqlite       # 推荐，完整链路 Native AOT（或 PostgreSql / MySql）
-dotnet add package PalDDD.Dapper.PostgreSql   # 经典手写 SQL（Dapper.AOT 拦截器全量启用）
+dotnet add package PalDDD.PalORM.Sqlite       # 完整链路 Native AOT（或 PostgreSql / MySql）
 # 消息代理（可选）
 dotnet add package PalDDD.Messaging.Kafka
 dotnet add package PalDDD.Messaging.RabbitMQ
@@ -109,9 +124,9 @@ dotnet add package PalDDD.Messaging.RabbitMQ
 | 场景 | 推荐引用 |
 |------|---------|
 | 学习 / 原型 | Base + Extension + PalORM.Sqlite |
-| 生产微服务 | Core + CQRS + Transactions + Transactions.EFCore + PalORM.PostgreSql + Messaging.Kafka |
+| 生产微服务 | Core + CQRS + Transactions + PalORM.PostgreSql + Messaging.Kafka |
 | 只用领域模型 | Core + Serialization |
-| 简单 CRUD API | Core + CQRS + Repository.EFCore + Hosting.AspNetCore |
+| 简单 CRUD API | Core + CQRS + PalORM.Sqlite + Hosting.AspNetCore |
 
 按需精确控制依赖时，可跳过元包直接引用 [包清单](#包清单) 中的单个包（XML 形态：`<PackageReference Include="PalDDD.Core" />`）。
 
@@ -221,7 +236,7 @@ var orderId = await dispatcher.SendAsync(new CreateOrder("Alice", 99.9m));
 services.AddPalOrmPostgreSql(connectionString);
 services.AddPalOutbox();   // ⚠️ 只注册处理器/Options——Store/序列化器/Catalog/Broker 四件套由调用方注册（见 usage.md「使用 Outbox」）
 
-// 命令处理器：拦截器在 DB 事务提交时原子写入 Outbox 消息行，OutboxProcessor 后台抢租约发布
+// 命令处理器：业务写入与 Outbox 消息同事务（DomainEventOutboxBridge.PersistAsync），OutboxProcessor 后台抢租约发布
 public sealed class CreateOrderHandler(IOrderRepository orders) : ICommandHandler<CreateOrder, OrderId>
 {
     public async ValueTask<OrderId> HandleAsync(CreateOrder cmd, CancellationToken ct)
@@ -232,12 +247,11 @@ public sealed class CreateOrderHandler(IOrderRepository orders) : ICommandHandle
         return order.Id;                            // 消息保证至少一次投递
     }
 }
-// ⚠️ 栈语义：拦截器写 Outbox 是 EF Core 栈（Repository.EFCore）行为；PalORM 栈的
-// UnitOfWork.SaveChangesAsync 无 ChangeTracker（no-op）——PalORM 路径在业务侧显式
-// await AddMessageAsync(outboxMessage) 或混用 EF Core 仓储（ADR-020 三栈可混用，写路径 EF Core +
-// 查路径 PalORM 是官方组合）。
+// ⚠️ 单栈语义（6.0.0 起）：持久化仅 PalORM。PalOrmUnitOfWork.SaveChangesAsync 无 ChangeTracker
+// （no-op）——领域事件需经 DomainEventOutboxBridge.PersistAsync 与业务写入同事务落 Outbox，
+// 或业务侧显式 await AddMessageAsync(outboxMessage)；Dapper/EF Core 适配器已移除（ADR-043）。
 
-// 发布侧 token fencing（三栈统一）：OutboxProcessor 持租约快照 (owner, lockedUntil)
+// 发布侧 token fencing（PalORM/InMemory 统一）：OutboxProcessor 持租约快照 (owner, lockedUntil)
 // 调 MarkProcessedAsync/MarkDeadAsync——终态写 SQL 带 AND locked_by = @owner AND locked_until = @until
 // 双守卫：租约被其他 worker 重租后旧快照 UPDATE 影响 0 行，迟到标记无法覆盖新持有者。
 
@@ -247,9 +261,7 @@ services.AddPalInbox();  // (ConsumerName, MessageId) 复合唯一约束
 
 ### Saga：显式状态机 + 补偿编排 + 超时检测
 
-> ⚠️ **Dapper 持久化快照必传**：`DapperSagaStateStore<TState>` 未注册 source-generated `JsonTypeInfo<TState>` 时 `SaveChangesAsync` 会 fail-fast 抛异常（此前版本静默把业务字段写 NULL，数据丢失缺陷已收口）。注册：`services.AddPalDapperSagaSnapshot(jsonTypeInfo)`。详见 [usage.md](docs/usage.md)。
->
-> 三栈快照注册口径：PalORM 栈同语义便捷注册 `AddPalOrmSqliteSagaSnapshot<TState>` / `AddPalOrmPostgreSqlSagaSnapshot<TState>` / `AddPalOrmMySqlSagaSnapshot<TState>`（未注册同样 fail-fast）；EF Core 栈用 `AddPalSagaStateEfCore`。三栈配置详见 [usage.md](docs/usage.md)。
+> ⚠️ **PalORM 持久化快照必传**：`PalOrmSagaStateStore<TState>` 未注册 source-generated `JsonTypeInfo<TState>` 时 `SaveChangesAsync` 会 fail-fast 抛异常。三方言便捷注册：`services.AddPalOrmSqliteSagaSnapshot<TState>()` / `AddPalOrmPostgreSqlSagaSnapshot<TState>()` / `AddPalOrmMySqlSagaSnapshot<TState>()`；详见 [usage.md](docs/usage.md)。
 
 ```csharp
 public sealed class OrderSaga : Saga<OrderSagaState>
@@ -372,7 +384,7 @@ var current = pipeline.Upgrade(payload.Span, oldDescriptor, currentDescriptor, s
 
 ## 性能
 
-> ⚠️ 以下为 `--smoke` 烟测数据（Stopwatch + GC 分配；2026-10-08，Windows 10 x64，.NET SDK 11.0.100-rc.1，BenchmarkDotNet 0.15.8）。耗时为 3 轮中位（同日极差 ±5%，跨 SDK 轮差可达 ±20%——计时只作趋势）；分配逐轮逐字节稳定，`--smoke` 对分配做预算断言（超限退出码非 0）。正式报告经 InProcess 模式产出（`--framework` / `--infra` / `--persist*` 等，36 个基准类全覆盖）。2026-10-23 起车道与采样档由 `bench/bench-registry.json` 驱动：`dotnet run scripts/eps-run.cs -- --profile standard`（≤10 分钟）或 `--full`（≤45 分钟）；`--smoke` 仍是每提交门禁。
+> ⚠️ 以下为 `--smoke` 烟测数据（Stopwatch + GC 分配；2026-10-08，Windows 10 x64，.NET SDK 11.0.100-rc.1，BenchmarkDotNet 0.15.8）。耗时为 3 轮中位（同日极差 ±5%，跨 SDK 轮差可达 ±20%——计时只作趋势）；分配逐轮逐字节稳定，`--smoke` 对分配做预算断言（超限退出码非 0）。正式报告经 InProcess 模式产出（`--framework` / `--infra` / `--persist` 等，22 个本地基准类 / 17 条车道）。2026-10-23 起车道与采样档由 `bench/bench-registry.json` 驱动：`dotnet run scripts/eps-run.cs -- --profile standard`（≤10 分钟）或 `--full`（≤45 分钟）；`--smoke` 仍是每提交门禁。
 
 | 操作 | 次数 | 耗时（3 轮中位） | 分配 |
 |------|:--:|------|:--:|
@@ -393,16 +405,10 @@ dotnet run --configuration Release --project bench/PalDDD.Benchmarks/PalDDD.Benc
 
 | 层 | 状态 | 说明 |
 |----|:--:|------|
-| PalDDD.Core · Serialization · Compression | ✅ | `IsAotCompatible=true` 全局继承（不含 Compression.Native） |
-| PalDDD.Compression.Native | ❌ | P/Invoke 原生二进制（LZ4/ZStandard），显式 `IsAotCompatible=false` |
-| PalDDD.CQRS · EventLog · Messaging · Projections · DI | ✅ | 同上 |
-| **PalDDD.PalORM + Sqlite / PostgreSql / MySql** | ✅ **真 AOT** | 源生成 RowFactory/CommandFactory，`PublishAot=true` 验证通过（[PalOrmSample](samples/PalDDD.PalOrmSample/)） |
-| PalDDD.Dapper + PostgreSql / MySql / Sqlite | ✅ 实测 | `[module:DapperAot]` 已启用——34 调用点全量拦截器接管，三方言 NativeAOT 二进制实测 33/33（2026-10-21 补批量 EventLog 路径）；边界：绕过封装直用 Dapper 原生 API 不受 AOT 支持 |
-| PalDDD.Transactions | ❌ | Saga 反射特例（`IsAotCompatible=false`，见 csproj） |
-| **PalDDD.\*.EFCore（5 项目）** | ❌ | EF Core 客户端限制 + Saga 反射特例传导——设计取舍非废弃，EF 生态用户正常使用（运行时 JIT 编译） |
-| ~~PalDDD.EntityFrameworkCore~~（旧包） | ❌ | ~~已废弃，源码未入库（OBS-068）——注意区别于上行的五个现行 `*.EFCore` 项目~~ |
-| PalDDD.Messaging.Kafka · RabbitMQ | ❌ | Confluent.Kafka / RabbitMQ.Client 限制 |
-| PalDDD.Hosting.AspNetCore | ❌ | FrameworkReference 限制 |
+| PalDDD.Core · Serialization · Compression · CQRS · EventLog · Idempotency · Projections · Transactions · Messaging · DI · Serialization.Evolution | ✅ supported | `IsAotCompatible=true` 全局继承；AotSample / PalOrmSample CI PublishAot 实跑覆盖主链路 |
+| **PalDDD.PalORM + Sqlite / PostgreSql / MySql** | ✅ supported | 源生成 RowFactory/CommandFactory；SQLite 由 PalOrmSample 覆盖，三方言由 PalOrmAotProbe（CI `palorm-aot-probe`，真实 PG 18.6 / MySQL 8.4.11）PublishAot + 实跑 |
+| PalDDD.Hosting.AspNetCore · OutboxHealth · Compression.Native · Serialization.MemoryPack | ⚠️ conditional | 已记录边界（FrameworkReference / P/Invoke / 库级声明），详见 [AOT 矩阵](docs/aot-matrix.json) 与 [AOT 指南](docs/aot.md) |
+| PalDDD.Messaging.Kafka · RabbitMQ · Extension | ❌ unsupported | 上游驱动/整包聚合限制，显式 `IsAotCompatible=false` 或排除出元包 |
 
 `IsAotCompatible=true` + 0 警告 ≠ 运行时安全：声称 AOT 兼容前必须有 `PublishAot` + 运行实测。详见 [AOT 指南](docs/aot.md)、[持久化 AOT 状态](docs/persistence-aot-status.md) 和 [PalORM 适配层文档](docs/palorm-adapter.md)。
 
@@ -427,65 +433,62 @@ dotnet run --configuration Release --project bench/PalDDD.Benchmarks/PalDDD.Benc
 | **Idempotency** | `(OperationName, Key)` 幂等执行 + 结果 payload 缓存（Executed/Cached/Skipped 三态），Revision CAS 令牌防 Completed 翻转后副作用重执行，过期记录可回收重建 |
 | **Projection** | `IProjectionCheckpointStore` 断点存储，`EventLogReplaySource<T>` 全量重放，独立于存储适配器 |
 
-### 持久化适配器
+### 持久化适配器（PalORM 单一栈）
 
-> **三栈长期共存声明（2026-09-20 裁决）**：PalORM / Dapper / EF Core 三套适配器**平等支持、长期共存**，无废弃计划。选择依据是场景（AOT 要求 / SQL 控制力 / 生态需求），而非某栈即将退役。五组 Store 能力（Outbox / Inbox / Saga / EventLog / Projection Checkpoint）三栈全量覆盖且行为一致（租约/fencing/守卫同契约，跨栈行为由对照测试守护）；行为差异的显式声明见 [ADR-024](docs/decisions/024-mysql-lease-mutex-divergence-accept.md) 与各 Store remarks。
+6.0.0 起仅保留 PalORM 持久化栈（[ADR-043](docs/decisions/043-persistence-single-stack.md)）；Dapper 4 包与 EF Core 5 包已删除（旧 NuGet 包保留并标 Deprecated），能力处置与迁移步骤见 [ADR-043 处置表](docs/decisions/043-persistence-single-stack.md) 与 [6.0.0 迁移指南](docs/migration/6.0.0-single-stack-palorm.md)。
 
 | 适配器 | AOT | 数据库 | 覆盖范围 |
 |--------|:--:|:--:|------|
-| **PalDDD.PalORM** | ✅ **真 AOT** | PG / MySQL / SQLite | Outbox / Inbox / Saga / EventLog / Projection / **Idempotency** / UnitOfWork（源生成 + 编译期 SQL，[详见适配层文档](docs/palorm-adapter.md)） |
-| PalDDD.Dapper | ✅ 实测 | PG / MySQL / SQLite | 同上七组能力（`[module:DapperAot]` 全量启用，边界见 [AOT 兼容性](#aot-兼容性)） |
-| **PalDDD.\*.EFCore**（5 项目） | ❌ 设计取舍 | PG / MySQL / SQLite（SqlServer 实验性 `[Obsolete]`） | Outbox / Inbox / Saga / EventLog / Idempotency / Projection Checkpoint / Repository+UnitOfWork（为需要 **EF 生态**的用户保留：Migration / LINQ 查询 / Interceptor / ChangeTracker） |
-| ~~PalDDD.EntityFrameworkCore~~（旧包） | ❌ | — | ~~已废弃，源码未入库（OBS-068）~~ |
+| **PalDDD.PalORM + Sqlite / PostgreSql / MySql** | ✅ **真 AOT** | PG / MySQL / SQLite | Outbox / Inbox / Saga / EventLog / Projection / Idempotency / UnitOfWork（源生成 + 编译期 SQL，[详见适配层文档](docs/palorm-adapter.md)） |
 
-### 数据库方言扩展
+### 数据库方言能力
 
-| 方言 | 特有能力 |
+| 方言 | 能力 |
 |------|---------|
-| PostgreSQL | 多主机故障转移（Failover 主备合并）与读写分离（ReadWriteRouter 双数据源：写主库 + 读副本负载均衡）、COPY 批量写入、Pipeline 单往返批处理、LISTEN/NOTIFY 事件推送、一致性哈希分片、JSONB 操作符、软删除、审计日志 |
-| MySQL | 多主机故障转移（FailOver/RoundRobin/LeastConnections，显式 LoadBalance 冲突 fail-fast）、InnoDB 会话调优（锁超时、隔离级别、SQL 模式）、连接池会话保活取舍（ConnectionReset=false） |
-| SQLite | WAL 模式 + PRAGMA 优化（Dapper）、FTS5 全文搜索（external-content 与 standalone 双形态，双栈）、JSON1 函数与引号路径（双栈） |
-| 三方言共同 | 连接串配置期 fail-fast：IPv6 四象限校验（方括号/裸形态）、内嵌端口语法拦截、主机列表空条目/重复条目检测——配置错误在注册期暴露，不延迟到建连 |
+| PostgreSQL | 源生成 SQL；`PalOrmPostgreSqlOutboxNotifier`（LISTEN/NOTIFY 唤醒，5 次重连上限与 `OnError` 观测）；RETURNING/COPY 写路径 |
+| MySQL | 源生成 SQL；BulkCopy / 多值 INSERT 写路径；连接串与连接池由宿主按 `MySqlConnector` 配置 |
+| SQLite | FTS5 全文搜索（external-content 与 standalone）、JSON1 函数与引号路径（`PalDDD.PalORM.Sqlite`）；DDL 生命周期扩展 |
+| 三方言共同 | DDL 真源 `docs/sql/{postgresql,mysql,sqlite}/000_schema.sql`；NativeAOT 三方言均由 `PalOrmAotProbe` 实跑验证；Dapper 独有高级方言扩展已按 [ADR-043](docs/decisions/043-persistence-single-stack.md) 移除或保留 PalORM 已有实现 |
 
 ## 包清单
 
-PalDDD 自有 36 个包 + PalORM 引擎 5 个第三方包（`PalORM.Core` · `PalORM.SourceGen` · `PalORM.PostgreSql` · `PalORM.MySql` · `PalORM.Sqlite`，独立版本线）。逐包发布清单与版本见[发布包范围](docs/release.md)；当前版本以 [NuGet](https://www.nuget.org/packages/PalDDD.Base) 徽章与 [CHANGELOG](CHANGELOG.md) 为准。
+PalDDD 自有 27 个包 + PalORM 引擎 5 个第三方包（`PalORM.Core` · `PalORM.SourceGen` · `PalORM.PostgreSql` · `PalORM.MySql` · `PalORM.Sqlite`，独立版本线）。逐包发布清单与版本见[发布包范围](docs/release.md)；当前版本以 [NuGet](https://www.nuget.org/packages/PalDDD.Base) 徽章与 [CHANGELOG](CHANGELOG.md) 为准。
 
 | 层 | 包 |
 |----|----|
 | Domain（领域纯净层） | PalDDD.Core · PalDDD.Core.SourceGen · PalDDD.Analyzers · PalDDD.Analyzers.CodeFixes |
 | App-Abstractions | PalDDD.Serialization · PalDDD.Serialization.Evolution · PalDDD.Serialization.MemoryPack · PalDDD.Messaging · PalDDD.Compression · PalDDD.Compression.Native |
 | App-Core | PalDDD.CQRS · PalDDD.EventLog · PalDDD.Idempotency · PalDDD.Projections · PalDDD.Transactions |
-| Infra-PalORM（推荐） | PalDDD.PalORM · PalDDD.PalORM.PostgreSql · PalDDD.PalORM.MySql · PalDDD.PalORM.Sqlite |
-| Infra-Dapper | PalDDD.Dapper · PalDDD.Dapper.PostgreSql · PalDDD.Dapper.MySql · PalDDD.Dapper.Sqlite |
-| Infra-EFCore | PalDDD.Transactions.EFCore · PalDDD.EventLog.EFCore · PalDDD.Idempotency.EFCore · PalDDD.Projections.EFCore · PalDDD.Repository.EFCore |
+| Infra-PalORM（唯一持久化栈） | PalDDD.PalORM · PalDDD.PalORM.PostgreSql · PalDDD.PalORM.MySql · PalDDD.PalORM.Sqlite |
 | Infra-Serialization | PalDDD.Projections.EventLog |
 | Infra-Messaging | PalDDD.Messaging.Kafka · PalDDD.Messaging.RabbitMQ |
 | Hosting | PalDDD.DependencyInjection · PalDDD.Hosting.AspNetCore |
 | 元包 | PalDDD.Base（L1）· PalDDD.Extension（L2）· PalDDD.Aot（路线 A） |
 
+> 6.0.0 起旧 Dapper（4 包）与 EF Core（5 包）已从当前发布面移除；已有版本保留在 NuGet 并标 Deprecated，源码见 Git 历史/tag `v5.0.0`。
+
 ## 项目结构
 
 ```
-src/                         38 源项目 · Clean Architecture（Folder 与 PalDDD.slnx 一致）
+src/                         29 源项目 · Clean Architecture（Folder 与 PalDDD.slnx 一致）
 ├── Domain/                  Core · SourceGen · Analyzers · Analyzers.CodeFixes
 ├── App-Abstractions/        Serialization · Messaging · Compression · Compression.Native
 ├── App-Core/                CQRS · EventLog · Idempotency · Projections · Transactions
-├── Infra-PalORM/            PalORM（真 AOT）· PalORM.Sqlite · PalORM.PostgreSql · PalORM.MySql  ← 推荐
-├── Infra-Dapper/            Dapper · Dapper.PostgreSql · Dapper.MySql · Dapper.Sqlite（Dapper.AOT 已启用）
-├── Infra-EFCore/            EventLog.EFCore · Idempotency.EFCore · Projections.EFCore · Repository.EFCore · Transactions.EFCore
+├── Infra-PalORM/            PalORM（真 AOT）· PalORM.Sqlite · PalORM.PostgreSql · PalORM.MySql
 ├── Infra-Serialization/     Projections.EventLog · Serialization.Evolution · Serialization.MemoryPack
 ├── Infra-Messaging/         Messaging.Kafka · Messaging.RabbitMQ
 ├── Hosting/                 DependencyInjection · Hosting.AspNetCore
-└── Metapackages/            Base · Extension · Prompts（Prompts 非包，IsPackable=false）
+├── Metapackages/            Base · Extension · Aot · Prompts（Prompts 非包，IsPackable=false）
+├── Shared/                  跨适配器共享源码（FTS/JSON core/Health 名称去重等）
+└── （另有 OutboxHealth 非打包源码项目、Analyzer 系列等）
 
-test/                        16 测试项目（TUnit，口径见文首速览表脚注¹）
+test/                        15 测试项目（TUnit；口径见文首速览表脚注¹）
 bench/                       BenchmarkDotNet 性能基准
-samples/                     PalOrmSample（AOT 验证）· ECommerce · MinimalApi · AotSample · DapperAotProbe（实验探针，不在 slnx/CI）
-docs/                        架构 · 使用指南 · 教程 · ADR
+samples/                     PalOrmSample（AOT 验证）· PalOrmAotProbe（三方言 AOT 探针）· ECommerce · MinimalApi · AotSample
+docs/                        架构 · 使用指南 · 教程 · ADR · 迁移指南
 ```
 
-依赖方向：Domain → App → Infra → Hosting。每个 src/ 项目对应一个独立 NuGet 包（Prompts 除外，`IsPackable=false`）。
+依赖方向：Domain → App → Infra → Hosting。每个可打包 src/ 项目对应一个独立 NuGet 包（Prompts / OutboxHealth 等显式 `IsPackable=false`）。
 
 ```mermaid
 flowchart TB
@@ -498,14 +501,10 @@ flowchart TB
     Messaging --> Transactions
     CQRS --> DI[DI + Hosting]
     Messaging --> DI
-    Transactions --> PalORM["PalORM（真 AOT）"]
+    Transactions --> PalORM["PalORM（唯一持久化栈）"]
     EventLog --> PalORM
     Projections --> PalORM
     Idempotency --> PalORM
-    Transactions --> Dapper["Dapper（能力平等栈）"]
-    EventLog --> Dapper
-    Projections --> Dapper
-    Idempotency --> Dapper
     PalORM --> PG[PostgreSql]
     PalORM --> MySQL
     PalORM --> SQLite
@@ -516,7 +515,7 @@ flowchart TB
 | 文档 | 说明 |
 |------|------|
 | [架构说明](docs/architecture.md) | 分层、依赖方向、项目职责 |
-| [功能特性全景](docs/features.md) | 38 个项目的全量功能特性清单（源自源码分析，逐条带类型锚点） |
+| [功能特性全景](docs/features.md) | 29 个源项目的全量功能特性清单（源自源码分析，逐条带类型锚点） |
 | [使用指南](docs/usage.md) | 各组件完整代码示例 |
 | [教程](docs/tutorial.md) | 从零构建 DDD 应用 |
 | [幂等设计说明](docs/idempotency-rationale.md) | 为什么这样设计：幂等执行的取舍与边界 |
@@ -530,6 +529,7 @@ flowchart TB
 | [开发流程](docs/development.md) | 开发环境、Git 钩子、测试运行 |
 | [架构决策](docs/decisions/) | 49 份 ADR |
 | [部署性能旋钮](docs/deployment-performance.md) | GC 选型 / PG·MySQL 服务端旋钮实测与权衡 |
+| [6.0.0 迁移指南](docs/migration/6.0.0-single-stack-palorm.md) | Dapper/EF Core → PalORM 单栈迁移、DDL 与行为差异 |
 | [变更日志](CHANGELOG.md) | 版本历史（消费者变更 + 工程过程附录） |
 
 ## FAQ
@@ -544,8 +544,8 @@ Pal.DDD 是库不是宿主——不内置也不默认启用任何认证/授权�
 **和 MediatR 什么关系？**
 MediatR 是进程内命令分发器。Pal.DDD 内置与之等价的 Dispatcher + PipelineBehavior，并在此基础上提供 Outbox、Inbox、Saga、EventLog、Projection。只需要命令分发时，CQRS 层可以替代 MediatR；还需要可靠消息投递和 Saga 编排时，Pal.DDD 提供整条链路。与 MassTransit 的关系见[对比表](#与现有方案的差异)：框架不绑定传输，Outbox 经 `IMessageBroker` 抽象适配任意 Broker。
 
-**和 EF Core 什么关系？三套持久化栈怎么选？**
-共存，不替代。EF Core 负责对象-关系映射和查询；Pal.DDD 负责 DDD 战术模式。三栈平等支持、长期共存（2026-09-20 裁决），按主诉求选：AOT 发布 + 编译期类型安全选 **PalORM**（源生成 SQL，真 AOT）；极致 SQL 控制力或已有 Dapper 存量代码选 **Dapper**（调用点级 AOT，三方言实测）；需要 EF 生态（Migration、LINQ、Interceptor、ChangeTracker）选 **EF Core** 五项目。三栈可混用：PalORM 做写路径（Outbox/Saga）+ EF Core 做读路径（Projection）是官方组合。
+**和 Dapper / EF Core 什么关系？**
+6.0.0 起 Pal.DDD 只保留 PalORM 持久化栈，Dapper 4 包与 EF Core 5 包已从当前源码与发布面移除（[ADR-043](docs/decisions/043-persistence-single-stack.md)）；仍在 5.x 的项目可继续使用旧版本，升级步骤、列名/时间编码/状态枚举/DDL 差异见 [6.0.0 迁移指南](docs/migration/6.0.0-single-stack-palorm.md)。Pal.DDD 不接管对象关系映射与查询生态，领域持久化直接使用 PalORM 或应用层自身仓储/查询实现。
 
 **可以渐进式引入现有项目吗？**
 可以。每个 NuGet 包独立可安装：从 `PalDDD.Base`（领域基元）开始，在现有 Service 层旁边逐步引入 CQRS Dispatcher，再按需加 Outbox 或 Saga，不需要一次性重写。老代码继续用 MediatR、新功能用 Pal.DDD，两者共存无冲突。
@@ -557,7 +557,7 @@ MediatR 是进程内命令分发器。Pal.DDD 内置与之等价的 Dispatcher +
 不支持 .NET 8/9/10（单目标 net11.0）。AOT 场景三处限制（源码 `[RequiresDynamicCode]` 诚实声明）：① Saga 的 ChildSaga 子流程分发（`MakeGenericMethod`/`MakeGenericType`，见 `Saga.cs`）与②动态事件路由同源；③ `ISpecification.Compile()` 表达式树编译在 Native AOT 下不受支持，AOT 场景改用 `ToExpression()` 传给查询提供者（内存路径 `IsSatisfiedBy` 走 `Expression.Compile`，Native AOT 下不支持）。不含内置 EventStore 快照机制，需要快照策略的项目自行实现。CQRS 管道注意：无参开放泛型 `AddPalPipelineBehaviors()` 在 Native AOT 下对值类型响应触发 `AotCannotCreateGenericValueType`，AOT 应用改用 `AddPalCommandHandler<T...>` 或显式 `AddPalPipelineBehaviors<TRequest, TResponse>()`（两种注册先到先得互斥）。
 
 **生产环境有谁在用？**
-当前版本 v5.0.0（`5.0.0`，SemVer Major，2026-11-24 由 `5.0.0-preview.1` 转正并完成发行前准备（tag 与 NuGet 发布待显式授权）；公共 API 快照 +468/−64：`AddPalFullStack` 扩展与 `MySqlLeasePolicy` 类移除、`SagaState.ExecutedStepKeys` 改 `List<string>`（ADR-035）、`AddPalOrm*` 三扩展与多处 ctor/方法签名变更（迁移说明见 CHANGELOG `[5.0.0]` 与 `[5.0.0-preview.1]` 兼容性引用块及各 Changed/Removed 条）；许可证 AGPL-3.0-or-later → Apache-2.0（ADR-036，更早已发布版本按 MIT/AGPL 不追溯，见「许可证」节）；新增 SSE 流式读（ADR-030）、断线续跑（ADR-031）、SQLite FTS5/JSON1 双栈 API（ADR-032）、Outbox Auto 批量投递（ADR-033）与性能迁移四项（ADR-034）；依赖全量核新（.NET 11 GA `11.0.0` + PalORM `6.9.0` + TUnit `1.87.12`））。核心层（Entity、DomainEvent、CQRS Dispatcher、Outbox、Inbox）在多个内部项目的集成测试套件中验证通过，测试口径见文首速览表脚注¹。自定义 store/扩展实现方升级前请先读 CHANGELOG 迁移说明。欢迎在非生产环境中试用并反馈。
+当前开发版为 6.0.0（`Directory.Build.props` `VersionPrefix=6.0.0`；发行准备已完成，tag 与 NuGet 发布待显式授权）。6.0.0 的核心变化是收敛为 PalORM 单持久化栈（删除 Dapper/EF Core 9 包）、补齐命令分发与 Saga 状态转换的可观测接线、文档单源门禁与三方言 NativeAOT 探针；升级前请阅读 [CHANGELOG](CHANGELOG.md) 与 [迁移指南](docs/migration/6.0.0-single-stack-palorm.md)。上一已发布版本为 5.0.0（2026-11-25，Apache-2.0，tag `v5.0.0`）。欢迎在非生产环境中试用并反馈。
 
 ## 贡献
 

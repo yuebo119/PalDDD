@@ -20,6 +20,8 @@
   </ItemGroup>
 
   <ItemGroup>
+    <ProjectReference Include="..\..\src\PalDDD.PalORM\PalDDD.PalORM.csproj" />
+    <ProjectReference Include="..\..\src\PalDDD.PalORM.PostgreSql\PalDDD.PalORM.PostgreSql.csproj" />
     <ProjectReference Include="..\..\src\PalDDD.Analyzers\PalDDD.Analyzers.csproj" />
     <ProjectReference Include="..\..\src\PalDDD.Core.SourceGen\PalDDD.Core.SourceGen.csproj" />
     <ProjectReference Include="..\..\src\PalDDD.CQRS\PalDDD.CQRS.csproj" />
@@ -29,13 +31,9 @@
     <ProjectReference Include="..\..\src\PalDDD.Idempotency\PalDDD.Idempotency.csproj" />
     <ProjectReference Include="..\..\src\PalDDD.Messaging\PalDDD.Messaging.csproj" />
     <ProjectReference Include="..\..\src\PalDDD.Projections\PalDDD.Projections.csproj" />
-    <ProjectReference Include="..\..\src\PalDDD.Dapper\PalDDD.Dapper.csproj" />
     <ProjectReference Include="..\..\src\PalDDD.EventLog\PalDDD.EventLog.csproj" />
-    <ProjectReference Include="..\..\src\PalDDD.Projections.EFCore\PalDDD.Projections.EFCore.csproj" />
-    <ProjectReference Include="..\..\src\PalDDD.Repository.EFCore\PalDDD.Repository.EFCore.csproj" />
     <ProjectReference Include="..\..\src\PalDDD.Serialization\PalDDD.Serialization.csproj" />
     <ProjectReference Include="..\..\src\PalDDD.Transactions\PalDDD.Transactions.csproj" />
-    <ProjectReference Include="..\..\src\PalDDD.Transactions.EFCore\PalDDD.Transactions.EFCore.csproj" />
   </ItemGroup>
 
 </Project>

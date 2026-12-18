@@ -139,7 +139,7 @@ static string BuildCsproj(string repoRoot)
     var bdn = RequiredRepoVersion(repoRoot, "BenchmarkDotNet");
     var mysql = RequiredRepoVersion(repoRoot, "MySqlConnector");
     var rabbit = RequiredRepoVersion(repoRoot, "RabbitMQ.Client");
-    var projects = new[] { "PalDDD.Core", "PalDDD.CQRS", "PalDDD.Serialization", "PalDDD.Transactions", "PalDDD.Dapper" };
+    var projects = new[] { "PalDDD.Core", "PalDDD.CQRS", "PalDDD.Serialization", "PalDDD.Transactions", "PalDDD.PalORM.MySql" };
 
     var sb = new StringBuilder();
     sb.AppendLine("<Project Sdk=\"Microsoft.NET.Sdk\">");
@@ -267,7 +267,7 @@ static int SelfTest()
         parsed is not null && parsed.Descendants().Count(e => e.Name.LocalName == "ProjectReference") == 5);
     Check("仓库无第三方对比 PackageReference（不变量）", !HasForbiddenComparisonReferences(root));
     var allProjectsExist = true;
-    foreach (var p in new[] { "PalDDD.Core", "PalDDD.CQRS", "PalDDD.Serialization", "PalDDD.Transactions", "PalDDD.Dapper" })
+    foreach (var p in new[] { "PalDDD.Core", "PalDDD.CQRS", "PalDDD.Serialization", "PalDDD.Transactions", "PalDDD.PalORM.MySql" })
         allProjectsExist &= File.Exists(Path.Combine(root, "src", p, p + ".csproj"));
     Check("源项目路径均存在", allProjectsExist);
 
@@ -423,7 +423,9 @@ using DotNetCore.CAP;
 using MediatR;
 using Microsoft.Extensions.DependencyInjection;
 using PalDDD.CQRS;
-using PalDDD.Dapper;
+using PalDDD.PalORM.MySql;
+using PalORM;
+using PalORM.MySql;
 using PalDDD.Serialization;
 using PalDDD.Serialization.Json;
 using PalDDD.Transactions;
@@ -532,7 +534,8 @@ public class CapComparisonBenchmarks
 {
     private ServiceProvider _provider = null!;
     private ICapPublisher _cap = null!;
-    private DapperOutboxStore _palOutbox = null!;
+    private MySqlOutboxStore _palOutbox = null!;
+    private DataSession<MySqlProvider> _palSession = null!;
     private DbConnection _keeper = null!;
 
     [GlobalSetup]
@@ -596,7 +599,8 @@ public class CapComparisonBenchmarks
                 await cmd.ExecuteNonQueryAsync(default);
             }
         }
-        _palOutbox = new DapperOutboxStore(_keeper, DapperDbType.MySql);
+        _palSession = await DataSession<MySqlProvider>.CreateAsync(DbOptions.Development(mysql), default);
+        _palOutbox = new MySqlOutboxStore(_palSession);
     }
 
     [GlobalCleanup]
@@ -605,6 +609,7 @@ public class CapComparisonBenchmarks
         foreach (var hosted in _provider.GetServices<Microsoft.Extensions.Hosting.IHostedService>().Reverse())
             await hosted.StopAsync(default);
         await _provider.DisposeAsync();
+        await _palSession.DisposeAsync();
         _keeper.Dispose();
     }
 

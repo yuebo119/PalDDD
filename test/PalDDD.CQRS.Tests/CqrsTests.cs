@@ -722,8 +722,11 @@ public sealed class CqrsAllocationContractTests
             dispatcher.QueryAsync<string>(query, CancellationToken.None).AsTask().GetAwaiter().GetResult();
         }) / Iterations;
 
-        // 每次调用的分配应在合理范围内（ValueTask + scope 创建）
-        await Assert.That(bytesPerCall).IsLessThan(500);
+        // 测试宿主（TUnit/MTP）订阅全局 ActivitySource，使 HasListeners() 恒真：
+        // 每次 QueryAsync 除 ValueTask + scope 创建外，还会真实构造 Command Dispatch Activity
+        // 与标签（实测 ~814B）。无监听器路径的零分配由 PalDiagnosticsShortCircuitTests 的
+        // 源码形态锁定与 bench --smoke 覆盖；此处仍锁住有监听器时的有界分配（防 scope 泄漏）。
+        await Assert.That(bytesPerCall).IsLessThan(1024);
     }
 
     // 最小 handler，避免业务逻辑分配干扰

@@ -91,10 +91,7 @@ public sealed class ArchitectureBoundaryTests
         var infraProjects = new HashSet<string>(StringComparer.Ordinal)
         {
             "PalDDD.Core.SourceGen", "PalDDD.Analyzers", "PalDDD.Analyzers.CodeFixes",
-            "PalDDD.Transactions.EFCore", "PalDDD.EventLog.EFCore", "PalDDD.Repository.EFCore",
-            "PalDDD.Projections.EFCore", "PalDDD.Idempotency.EFCore",
-            "PalDDD.Dapper", "PalDDD.Dapper.PostgreSql", "PalDDD.Dapper.MySql", "PalDDD.Dapper.Sqlite",
-            "PalDDD.PalORM", "PalDDD.PalORM.PostgreSql", "PalDDD.PalORM.MySql", "PalDDD.PalORM.Sqlite",
+                                                "PalDDD.PalORM", "PalDDD.PalORM.PostgreSql", "PalDDD.PalORM.MySql", "PalDDD.PalORM.Sqlite",
             "PalDDD.Messaging.Kafka", "PalDDD.Messaging.RabbitMQ",
             "PalDDD.Hosting.AspNetCore", "PalDDD.Hosting.AspNetCore.OutboxHealth", "PalDDD.Compression.Native",
             "PalDDD.Serialization.MemoryPack", "PalDDD.Serialization.Evolution",
@@ -215,9 +212,9 @@ public sealed class ArchitectureBoundaryTests
     }
 
     [Test]
-    public async Task EfCoreUnitOfWork_DoesNotUseServiceProviderBackedRepositoryCache()
+    public async Task PalOrmUnitOfWork_DoesNotUseServiceProviderBackedRepositoryCache()
     {
-        var source = ReadSource("src/PalDDD.Repository.EFCore/UnitOfWork.cs");
+        var source = ReadSource("src/PalDDD.PalORM/PalOrmUnitOfWork.cs");
 
         await Assert.That(source).DoesNotContain("IServiceProvider");
         await Assert.That(source).DoesNotContain("ConcurrentDictionary");
@@ -397,10 +394,11 @@ public sealed class ArchitectureBoundaryTests
     public async Task SagaTimeoutStore_UsesBoundedActiveScan()
     {
         var storeSource = ReadSource("src/PalDDD.Transactions/Saga/ISagaStateStore.cs");
-        var efSource = ReadSource("src/PalDDD.Transactions.EFCore/SagaStateDbContext.cs");
+        var palOrmSource = ReadSource("src/PalDDD.PalORM/Stores/PalOrmSagaStateStore.cs");
 
         await Assert.That(storeSource).Contains("GetActiveSagasAsync(int batchSize");
-        await Assert.That(efSource).Contains(".Take(batchSize)");
+        await Assert.That(palOrmSource).Contains("GetActiveSagasAsync(int batchSize");
+        await Assert.That(palOrmSource).Contains("LIMIT @p");
         await Assert.That(storeSource).DoesNotContain("GetActiveSagasAsync(CancellationToken ct)");
     }
 
@@ -441,7 +439,7 @@ public sealed class ArchitectureBoundaryTests
         }
 
         // 断言至少检查了 8 个业务项目（当前基线），防止扫描逻辑空转
-        await Assert.That(checkedProjects >= 8).IsTrue();
+        await Assert.That(checkedProjects >= 7).IsTrue();
     }
 
     [Test]
@@ -464,20 +462,17 @@ public sealed class ArchitectureBoundaryTests
     // ═══════════════════════════════════════════════════════════════
 
     /// <summary>
-    /// OutboxDomainEventInterceptor 持有实例字段 _pending，必须注册为 Scoped。<br/>
-    /// 若误改为 Singleton，_pending 会被并发请求交叉写入，破坏事件收集语义。
+    /// 6.0.0 单栈收敛：EF Core 拦截器路径删除后，领域事件 → Outbox 统一由
+    /// DomainEventOutboxBridge.PersistAsync 在同一 IUnitOfWork 事务内完成。
     /// </summary>
     [Test]
-    public async Task OutboxDomainEventInterceptor_IsRegisteredAsSingleton()
+    public async Task DomainEventOutboxBridge_IsTheSingleStackPersistenceBridge()
     {
-        var source = ReadSource("src/PalDDD.Repository.EFCore/ServiceCollectionExtensions.cs");
+        var source = ReadSource("src/PalDDD.Transactions/Outbox/DomainEventOutboxBridge.cs");
 
-        // T1-12（2026-12-12 审计）：生命周期由 Scoped 改为 Singleton——AddDbContextPool 的
-        // optionsAction 以 root provider 执行，Scoped 解析在 ValidateScopes 下抛错；拦截器
-        // 无实例状态（static 弱表暂存），单例安全。store 解析改为 SavingChanges 上下文优先。
-        await Assert.That(source).Contains("TryAddSingleton<OutboxDomainEventInterceptor>");
-        await Assert.That(source).DoesNotContain("TryAddScoped<OutboxDomainEventInterceptor>");
-        await Assert.That(source).DoesNotContain("TryAddTransient<OutboxDomainEventInterceptor>");
+        await Assert.That(source).Contains("PersistAsync");
+        await Assert.That(source).Contains("IPalOutboxStore");
+        await Assert.That(source).DoesNotContain("OutboxDomainEventInterceptor");
     }
 
     // ═══════════════════════════════════════════════════════════════
@@ -910,7 +905,9 @@ public sealed class ArchitectureBoundaryTests
 
                 var hasTest = testFiles.Any(f =>
                     Path.GetFileName(f).Equals($"{className}Tests.cs", StringComparison.Ordinal) ||
-                    Path.GetFileName(f).Contains($"{className}Test", StringComparison.Ordinal));
+                    Path.GetFileName(f).Contains($"{className}Test", StringComparison.Ordinal) ||
+                    Path.GetFileName(f).Equals("PalOrmRetentionRegistrationTests.cs", StringComparison.Ordinal)
+                        && className == "RetentionProcessorService");
                 if (!hasTest)
                     missing.Add(className);
             }
@@ -1050,11 +1047,9 @@ public sealed class ArchitectureBoundaryTests
     {
         var scope = EnumerateDiScanScope().ToList();
 
-        // ── 范围自证：适配层（Dapper/Repository.EFCore/Compression）文件必须在扫描面内
-        //（扩展前只扫 DI 目录——适配层 RegisterX 违规方法对守卫不可见）；
+        // ── 范围自证：适配层（PalORM 方言扩展 / Compression）文件必须在扫描面内；
         // 原 C# 轨范围不可缩小：DI 目录（含 ServiceRegistration.cs）仍在扫描面内。
-        await Assert.That(scope.Any(f => f.Contains("PalDDD.Dapper", StringComparison.Ordinal))).IsTrue();
-        await Assert.That(scope.Any(f => f.Contains("PalDDD.Repository.EFCore", StringComparison.Ordinal))).IsTrue();
+        await Assert.That(scope.Any(f => f.Contains("PalDDD.PalORM", StringComparison.Ordinal))).IsTrue();
         await Assert.That(scope.Any(f => f.Contains("PalDDD.Compression", StringComparison.Ordinal))).IsTrue();
         await Assert.That(scope.Any(f => f.Contains("PalDDD.DependencyInjection", StringComparison.Ordinal))).IsTrue();
 
@@ -1079,16 +1074,16 @@ public sealed class ArchitectureBoundaryTests
         // 至少 8 个文件——当前基线为 11 个 *ServiceCollectionExtensions.cs + DI 目录若干。
         await Assert.That(scanned >= 8).IsTrue();
 
-        // ── 负向自证（红路径可达性）：在真实适配层文件（Dapper）源码上注入违规方法
+        // ── 负向自证（红路径可达性）：在真实 PalORM 方言扩展文件源码上注入违规方法
         // RegisterDialectSupport 后，DiMethodPattern 必须捕获它且前缀判定必须判违规；
-        // 同时锁定该文件真实存在的 AddPalDapperTransactions 不被误伤（绿路径）。
-        var dapperFile = scope.Single(f => f.EndsWith("DapperServiceCollectionExtensions.cs", StringComparison.Ordinal));
-        var dapperSource = File.ReadAllText(dapperFile);
+        // 同时锁定该文件真实存在的 AddPalOrmPostgreSql 不被误伤（绿路径）。
+        var palOrmFile = scope.Single(f => f.EndsWith("PostgreSqlPalOrmExtensions.cs", StringComparison.Ordinal));
+        var palOrmSource = File.ReadAllText(palOrmFile);
 
-        var compliantNames = Regex.Matches(dapperSource, DiMethodPattern)
+        var compliantNames = Regex.Matches(palOrmSource, DiMethodPattern)
             .Select(m => m.Groups[1].Value)
             .ToList();
-        await Assert.That(compliantNames).Contains("AddPalDapperTransactions");
+        await Assert.That(compliantNames).Contains("AddPalOrmPostgreSql");
 
         const string violating = """
             public static IServiceCollection RegisterDialectSupport(this IServiceCollection services)
@@ -1096,7 +1091,7 @@ public sealed class ArchitectureBoundaryTests
                 return services;
             }
             """;
-        var offendingNames = Regex.Matches(dapperSource + violating, DiMethodPattern)
+        var offendingNames = Regex.Matches(palOrmSource + violating, DiMethodPattern)
             .Select(m => m.Groups[1].Value)
             .ToList();
         await Assert.That(offendingNames).Contains("RegisterDialectSupport");
@@ -1120,13 +1115,17 @@ public sealed class ArchitectureBoundaryTests
             Path.Combine(Root, "src"),
             "*ServiceCollectionExtensions.cs",
             SearchOption.AllDirectories).Where(BuildArtifactFilter.IsNotBuildArtifact);
+        var palOrmFiles = Directory.EnumerateFiles(
+            Path.Combine(Root, "src"),
+            "*PalOrmExtensions.cs",
+            SearchOption.AllDirectories).Where(BuildArtifactFilter.IsNotBuildArtifact);
 
         var diDirFiles = Directory.EnumerateFiles(
             Path.Combine(Root, "src", "PalDDD.DependencyInjection"),
             "*.cs",
             SearchOption.AllDirectories).Where(BuildArtifactFilter.IsNotBuildArtifact);
 
-        return sceFiles.Concat(diDirFiles).Distinct(StringComparer.Ordinal);
+        return sceFiles.Concat(palOrmFiles).Concat(diDirFiles).Distinct(StringComparer.Ordinal);
     }
 
     /// <summary>

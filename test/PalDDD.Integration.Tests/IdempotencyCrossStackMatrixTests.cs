@@ -1,7 +1,4 @@
 using System.Data.Common;
-using Microsoft.Data.Sqlite;
-using Microsoft.EntityFrameworkCore;
-using PalDDD.Dapper;
 using PalDDD.Idempotency;
 using PalDDD.PalORM.Sqlite;
 using PalORM;
@@ -10,8 +7,8 @@ using PalORM.Sqlite;
 namespace PalDDD.Integration.Tests;
 
 /// <summary>
-/// Idempotency 四栈契约矩阵（2026-10-21 契约盘点 R5）：
-/// InMemory / Dapper SQLite / PalORM SQLite / EF SQLite 跑同一组断言。
+/// Idempotency 双栈契约矩阵（2026-10-21 契约盘点 R5）：
+/// InMemory / PalORM SQLite 跑同一组断言。
 /// 锁定条款：首次执行返回 Processing、活跃租约拒绝并发、完成后重放拒绝、
 /// 终态可读且载荷保留、租约过期后可回收重建。
 /// </summary>
@@ -23,16 +20,9 @@ public sealed class IdempotencyCrossStackMatrixTests
     ];
 
     [Test]
-    public async Task Idempotency_FourStacks_SameLeaseAndReplayContract(CancellationToken ct)
+    public async Task Idempotency_TwoStacks_SameLeaseAndReplayContract(CancellationToken ct)
     {
         await AssertContractAsync(new InMemoryIdempotencyStore(), ct);
-
-        await using (var conn = new SqliteConnection("Data Source=:memory:"))
-        {
-            await conn.OpenAsync(ct);
-            await ExecuteAsync(conn, ct);
-            await AssertContractAsync(new DapperIdempotencyStore(conn, DapperDbType.Sqlite), ct);
-        }
 
         await using (var session = await DataSession<SqliteProvider>.CreateAsync(
             DbOptions.Development("Data Source=:memory:"), ct))
@@ -44,16 +34,6 @@ public sealed class IdempotencyCrossStackMatrixTests
             await AssertContractAsync(new SqliteIdempotencyStore(session), ct);
         }
 
-        await using (var conn = new SqliteConnection("Data Source=:memory:"))
-        {
-            await conn.OpenAsync(ct);
-            var options = new DbContextOptionsBuilder<ProbeIdempotencyContext>()
-                .UseSqlite(conn)
-                .Options;
-            await using var context = new ProbeIdempotencyContext(options);
-            await context.Database.EnsureCreatedAsync(ct);
-            await AssertContractAsync(context, ct);
-        }
     }
 
     private static async Task AssertContractAsync(IIdempotencyStore store, CancellationToken ct)
@@ -102,5 +82,4 @@ public sealed class IdempotencyCrossStackMatrixTests
         }
     }
 
-    private sealed class ProbeIdempotencyContext(DbContextOptions options) : IdempotencyDbContext(options);
 }

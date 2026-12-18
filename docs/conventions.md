@@ -54,7 +54,7 @@
 <JsonSerializerIsReflectionEnabledByDefault>false</JsonSerializerIsReflectionEnabledByDefault>
 ```
 
-EF Core / Kafka / RabbitMQ / MemoryPack 等不支持 AOT 的项目**显式覆盖为 `false`**，并在 ArchitectureBoundaryTests 中断言此覆盖。
+Kafka / RabbitMQ / MemoryPack 等不支持 AOT 的项目**显式覆盖为 `false`**，并在 ArchitectureBoundaryTests 中断言此覆盖。
 
 ### 1.4 零反射红线
 
@@ -267,8 +267,8 @@ EF Core / Kafka / RabbitMQ / MemoryPack 等不支持 AOT 的项目**显式覆盖
 ```
 PalDDD.Core                    ← 领域能力
 PalDDD.Transactions            ← 事务能力（抽象）
-PalDDD.Dapper                  ← Dapper 适配（事务+事件日志+投影+仓储）
-PalDDD.Dapper.PostgreSql       ← PostgreSQL 方言扩展
+PalDDD.PalORM                  ← PalORM 唯一持久化栈（6.0.0 起）
+PalDDD.PalORM.*                ← 三方言扩展
 ```
 
 ### 3.2 类型修饰符策略
@@ -348,14 +348,14 @@ Pal.DDD/
 ├── Directory.Packages.props   # 中央包管理（CPM）
 ├── global.json                # SDK 版本锁定
 ├── PalDDD.slnx                # 解决方案（按层分 Folder）
-├── src/                       # 38 个源项目，Clean Architecture 分层
+├── src/                       # 29 个源项目，Clean Architecture 分层
 │   ├── PalDDD.Core/           # 领域层
 │   ├── PalDDD.Serialization/  # 应用抽象层
 │   ├── PalDDD.CQRS/           # 应用核心层
-│   ├── PalDDD.Dapper/            # Dapper 基础设施层（事务+事件日志+投影+仓储）
-│   ├── PalDDD.*.EFCore/       # EF Core 基础设施层
+│   ├── PalDDD.PalORM/         # PalORM 唯一持久化栈（6.0.0 起）
+│   └── PalDDD.Shared/         # 跨适配器共享核心
 │   └── PalDDD.Prompts/        # AI 提示模板
-├── test/                      # 16 个测试项目（1:1 映射 src，不含共享基础设施 PalDDD.Testing）
+├── test/                      # 15 个测试项目（TUnit + MTP，不含共享基础设施 PalDDD.Testing）
 ├── bench/                     # BenchmarkDotNet 基准
 ├── samples/                   # AotSample / ECommerce / MinimalApi / PalOrmSample 示例（PalOrmSample 为 CI AOT publish 验证载体）
 └── docs/                      # 架构 / 使用 / 教程 / ADR / 评审
@@ -368,10 +368,8 @@ Pal.DDD/
 ```
 /src/Domain/            ← Core + Analyzers + SourceGen
 /src/App-Abstractions/  ← Serialization + Serialization.Evolution + Messaging + Compression + Compression.Native
-/src/App-Core/          ← CQRS + EventLog + Transactions + Idempotency + Projections + Projections.EventLog + Repository.EFCore
-/src/Infra-Dapper/      ← Dapper 适配器（+ MySql/PostgreSql/Sqlite 方言子 Folder）
-/src/Infra-EFCore/      ← EF Core 适配器（Transactions/EventLog/Idempotency/Projections 五包）
-/src/Infra-PalORM/      ← PalORM 适配器（+ MySql/PostgreSql/Sqlite 方言子 Folder，ADR-020 第三栈）
+/src/App-Core/          ← CQRS + EventLog + Transactions + Idempotency + Projections + Projections.EventLog
+/src/Infra-PalORM/      ← PalORM 适配器（+ MySql/PostgreSql/Sqlite 方言子 Folder；6.0.0 起唯一持久化栈）
 /src/Infra-Serialization/ ← MemoryPack 序列化实现
 /src/Infra-Messaging/   ← Kafka + RabbitMQ 代理适配器
 /src/Hosting/           ← DI + AspNetCore
@@ -390,7 +388,7 @@ Pal.DDD/
 | **扩展方法类** | `*Extensions` 后缀用于任何扩展方法类（不限 IServiceCollection） |
 | **禁止** | 空文件、仅含单个 `using` 的文件、`Helpers`/`Utils`/`Common`/`Manager` 等模糊词 |
 
-**合规状态**（2026-12-16 D1/D2 投影游标轮复验）：276 源文件·38 项目·0 违规（2026-12-16 新增 `Projections.EFCore/ProjectionCheckpointCursor.cs` 一个源文件（275→276）；2026-12-15 评审修复轮复验：275 个源文件·38 项目·0 违规（2026-12-15 新增 `Projections.EFCore/ProjectionCheckpointEpoch.cs` 一个源文件（274→275）；此前 2026-12-14 T3-09/T3-10 元包与矩阵门禁轮复验：274 个源文件·38 项目·0 违规（2026-12-14 新增 `PalDDD.Aot` 元包项目（37→38，无源码）；此前 2026-12-14 T3-05 MemoryPack 注册表轮复验为 274 个源文件、37 项目（新增 `Serialization.MemoryPack/MemoryPackMessageCodecRegistry.cs` 一个源文件（273→274）；此前 2026-12-14 T3-01/T3-02 Saga AOT 改造轮复验为 273（新增 `Saga/IChildSagaRuntime.cs` 与 `Saga/NullInvalidationFence.cs`，删除 `Saga/SagaChildDispatch.cs`，净 +1（272→273）；2026-12-13 T2-07 健康检查去重轮复验为 272（新增 `PalDDD.Shared/HealthCheckNameDeduplication.cs` 与 `PalDDD.Shared/OutboxHealthProbe.cs` 两个源文件（270→272）；2026-12-13 T2-01 水位轮复验为 270（新增 `EventLog.EFCore/EventLogWatermark.cs` 一个源文件（269→270）；2026-12-12 阶段 0 止血轮复验为 269（2026-12-12 新增 `Core/CommitOutcomeUnknownException.cs` 一个源文件（268→269）（2026-11-26 性能轮新增 `PalDDD.Projections/ProjectionLeaseRenewalScheduler.cs` 一个源文件（267→268）；沿革：2026-11-23 特性挖掘轮复验后为 267（2026-11-23 性能轮新增 `PalDDD.PalORM.PostgreSql/PalOrmPostgreSqlOutboxNotifier.cs` 一个源文件（266→267）；2026-11-23 日志零分配轮新增 `PalDDD.Core/Logging/PalLogHandlers.cs` 一个源文件（265→266）；2026-11-07 批 G 新增 `Saga/SagaStepDescriptor.cs` 一个源文件（264→265）；2026-11-07 批 A 新增 `Messaging/DeferredAckRegistry.cs` 一个源文件（263→264）；2026-11-04 公共 API 缺口 C 批复验（当时 263 个源文件、37 项目·0 违规）（2026-11-04 批次 C 新增 `StatusFilterGuard.cs` 一个源文件（262→263）；2026-11-04 批次 B 新增 `Saga/SagaStatusGuard.cs` 一个源文件（261→262）；2026-11-04 批次 A：37 项目·0 违规（新增 `Messaging/MessageAck.cs` 一个源文件（260→261）；2026-11-04 管道超时行为轮：37 项目·0 违规（2026-11-04 新增 `CQRS/TimeoutBehavior.cs` 一个源文件（259→260）；2026-11-01 B 级缝隙补齐轮复验（2026-10-27 v5.0 发版轮兑现移除承诺：删 `Models/VersionProbeRow.cs` 与 `Transactions.EFCore/SqlServerOutboxDbContext.cs`（259→257），同轮 ISagaManager 公开化新增 `Saga/SagaChildDispatch.cs`（257→258）；2026-10-22 性能轮新增 `OutboxWakeUpSignal` 一个源文件（258→259）；2026-10-22 R14 审计优化轮新增 `IMessageBrokerHealth`、`ProjectionReplayResult` 两个源文件（256→258）；2026-10-21 R7：`PalLogger` 迁入 Core 并新增单一定义点 `PalLoggerRegistration`，净 +1（255→256）；本轮净 +3：新增可选的 `PalDDD.Hosting.AspNetCore.OutboxHealth` 两文件；`VersionProbeRow` 以 `[Obsolete]` 回归一个 Minor 兼容窗口；`GeneratorSymbols` 为此前 `GeneratorSharedHelpers` 的合规改名，不增计数；2026-10-21 双评审修复轮新增 `DomainEventOutboxBridge`、`PostgreSqlDataSourceRegistration` 并删除 0 引用的 `VersionProbeRow`；2026-10-21 批量消费轮新增 `MessageBatchPump`、`InboxBatchConsumer` 两个源文件；同轮此前新增 `EventLogBinaryRow` 一个源文件；2026-10-20 数据面续轮新增 3 个源文件：RetentionSql、PalOrmRetentionStore、EfCoreRetentionStore；数据面轮新增 5 个源文件：Retention 四件 + DapperRetentionStore；2026-10-19 ADR-032 双栈 FTS5/JSON1 新增 10 个源文件：共享核心 3、Dapper 公开类型 2、PalORM 公开类型与门面 5；2026-10-21 契约盘点修复轮新增 `DapperConnectionGuard` 一个源文件（253→254）；2026-10-21 后续项轮新增 `EfCoreDialectGuard` 一个源文件（254→255）；2026-11-01 B 级缝隙补齐新增 `Retry/RetryExecutor.cs` 一个源文件（258→259）；此前 227 文件）。子目录例外见 §4.7（11 个已注册）。
+**合规状态**（2026-12-18 6.0.0 M1 单栈收敛后复验）：211 源文件·29 项目·0 违规（删除 Dapper 4 包与 EF Core 5 包全部源文件）。子目录例外见 §4.7。
 
 ### 4.4 csproj 极简
 
@@ -401,8 +399,8 @@ csproj 只写 `<Project Sdk>` + `<PackageReference Include="..." />`（无 Versi
 | 规则 | 示例 |
 |------|------|
 | 项目仅一个 DI 注册类 → `ServiceCollectionExtensions.cs` | `PalDDD.Transactions/ServiceCollectionExtensions.cs` |
-| 技术适配前缀 → `<Adapter>ServiceCollectionExtensions.cs` | `PalDDD.Dapper.PostgreSql/PostgreSqlServiceCollectionExtensions.cs` |
-| 数据库方言前缀 → `<Dialect>ServiceCollectionExtensions.cs` | `PalDDD.Dapper.MySql/MySqlServiceCollectionExtensions.cs` |
+| 技术适配前缀 → `<Adapter>ServiceCollectionExtensions.cs` | `PalDDD.SomeAdapter/SomeAdapterServiceCollectionExtensions.cs` |
+| 数据库方言前缀 → `<Dialect>ServiceCollectionExtensions.cs` | `PalDDD.PalORM.MySql/MySqlPalOrmExtensions.cs` |
 | 所有 DI 方法统一 `AddPal*` 前缀 | `AddPalOutbox()` |
 
 **违反后果**：命名守护（ArchitectureBoundaryTests `DependencyInjectionMethods_MustStartWithAddPalPrefix`）已在 CI 中强制执行。
@@ -418,7 +416,7 @@ csproj 只写 `<Project Sdk>` + `<PackageReference Include="..." />`（无 Versi
 
 | 规则 | 详情 |
 |------|------|
-| **默认扁平** | 所有 `.cs` 文件在项目根目录。31/38 项目遵循（6 个项目有已注册子目录，PalDDD.Aot 为无源码元包）。 |
+| **默认扁平** | 所有 `.cs` 文件在项目根目录。多数项目遵循（已注册子目录见下表，PalDDD.Aot 为无源码元包）。 |
 | **例外 1** | `AspNetCore/`（PalDDD.Hosting.AspNetCore）— 中间件/端点映射（`RequestDelegate`/`IApplicationBuilder` 类型域与纯 DI 注册分离） |
 | **例外 2** | `.pal/prompts/`（PalDDD.Prompts）— AI 提示模板（9 个 `.prompt.md` 文件），非源码文件 |
 | **例外 3** | `Identity/`·`Logging/`（PalDDD.Core）— ID 生成与日志抽象子域 |
@@ -427,7 +425,7 @@ csproj 只写 `<Project Sdk>` + `<PackageReference Include="..." />`（无 Versi
 | **例外 6** | `Saga/`·`Outbox/`·`Inbox/`（PalDDD.Transactions，2026-08-26 组织重组零破坏拆分，命名空间不变）— 18+5+3 文件 |
 | **禁止** | `Properties/`·`Services/`·`Helpers/`·`Utils/` 等子目录。新增子目录须在本表注册 |
 
-**合规状态**：38 项目 11 个例外目录（均为已注册）。0 违规。
+**合规状态**：29 项目；例外目录见上表（均为已注册）。0 违规。
 
 ### 4.8 项目结构自检清单
 
@@ -478,19 +476,12 @@ csproj 只写 `<Project Sdk>` + `<PackageReference Include="..." />`（无 Versi
 | **后台处理器** | `PalDDD.Transactions` | `OutboxProcessor.cs`·`InboxProcessor.cs`·`SagaProcessor.cs`（入对应子目录）或 `PeriodicBackgroundProcessor.cs`（留根） | 见左 |
 | **重试/退避策略** | `PalDDD.Transactions` | `RetryBackoffPolicy.cs`（追加）或 `{Name}Policy.cs` | 项目根目录 |
 | **事务配置** | `PalDDD.Transactions` | `TransactionOptions.cs`（追加） | 项目根目录 |
-| **Dapper 存储实现** | `PalDDD.Dapper` | `Dapper{Name}Store.cs` | 项目根目录 |
-| **Dapper SQL 模板** | `PalDDD.Dapper` | `SqlTemplates.cs`（追加） | 项目根目录 |
-| **EF Core 存储实现** | `PalDDD.Transactions.EFCore` | `{Name}DbContext.cs` | 项目根目录 |
-| **PostgreSQL 方言** | `PalDDD.Dapper.PostgreSql` | `PostgreSql{Name}.cs` | 项目根目录 |
-| **MySQL 方言** | `PalDDD.Dapper.MySql` | `MySql{Name}.cs` | 项目根目录 |
-| **SQLite 方言** | `PalDDD.Dapper.Sqlite` | `Sqlite{Name}.cs` | 项目根目录 |
+| **PostgreSQL 方言** | `PalDDD.PalORM.PostgreSql` | `PostgreSql{Name}.cs` | 项目根目录 |
+| **MySQL 方言** | `PalDDD.PalORM.MySql` | `MySql{Name}.cs` | 项目根目录 |
+| **SQLite 方言** | `PalDDD.PalORM.Sqlite` | `Sqlite{Name}.cs` | 项目根目录 |
 | **投影抽象** | `PalDDD.Projections` | `Projection{Name}.cs` 或 `I{Name}.cs` | 项目根目录 |
-| **投影存储实现** | `PalDDD.Projections.{EFCore/Dapper}` | `{Name}DbContext.cs` 或 `Dapper{Name}.cs` | 项目根目录 |
 | **幂等抽象** | `PalDDD.Idempotency` | `Idempotency{Name}.cs` | 项目根目录 |
-| **幂等存储实现** | `PalDDD.Idempotency.EFCore` | `IdempotencyDbContext.cs`（追加） | 项目根目录 |
 | **事件日志抽象** | `PalDDD.EventLog` | `Event{Name}.cs` 或 `IEventLog.cs`（追加） | 项目根目录 |
-| **事件日志存储(Dapper)** | `PalDDD.Dapper` | `DapperEventLog.cs` 等 | 项目根目录 |
-| **事件日志存储(EFCore)** | `PalDDD.EventLog.EFCore` | `EventLogDbContext.cs`（追加） | 项目根目录 |
 | **ASP.NET 中间件** | `PalDDD.Hosting.AspNetCore` | `ExceptionMiddleware.cs`（追加） | `AspNetCore/` 子目录 |
 | **ASP.NET 端点** | `PalDDD.Hosting.AspNetCore` | `EndpointExtensions.cs`（追加） | `AspNetCore/` 子目录 |
 | **DI 注册入口** | 对应项目的 `ServiceCollectionExtensions.cs` | `ServiceCollectionExtensions.cs` 或 `{Adapter}ServiceCollectionExtensions.cs` | 项目根目录 |
@@ -746,8 +737,7 @@ Infrastructure / Adapters → App-Core → App-Abstractions → Domain
 
 ### 8.5 持久化栈策略（ADR-020，2026-09-13 修订：退役延后）
 
-- **三栈平等共存**：PalORM（AOT 主线，库级源生成零反射，纯度最高）+ Dapper（手写 SQL，调用点级 AOT——34 调用点全量拦截器接管，三方言真库实测）+ EF Core（生态兼容线）
-- **Dapper 功能冻结解除**：2026-09-13 Dapper.AOT 全量启用后 Dapper 栈恢复能力栈地位；新 Store 能力按三栈姊妹同步惯例落全
+- **单一持久化栈**：6.0.0 起仅 PalORM（源生成 SQL，真 AOT）；Dapper/EF Core 9 包按 ADR-043 删除，迁移见 `docs/migration/6.0.0-single-stack-palorm.md`。
 - **原退役节奏（v3.0 `[Obsolete]` → v4.0 移除五包）取消**——前提（调用点迁移成本/常量冲突）被实验实证推翻，见 ADR-020 状态更新
 - 详见 `docs/decisions/020-persistence-stack-retirement-roadmap.md`
 
@@ -972,7 +962,7 @@ dotnet run scripts/verify-conventions.cs
 - 写入路径（`EventData` 构造）：`ToArray()` 防御性拷贝（安全优先）
 - 读取路径（`RehydrateFromBytes`）：引用赋值（性能优先）
 - **禁止在读取路径调用 `ToArray()`**（会破坏零拷贝契约）
-- Dapper/PalORM 栈的 EventLog 批量追加复用 `EventData` 构造期已拷贝的 internal 数组（3.1.0 起，不再对每事件 payload/metadata 各做一次防御性拷贝——每事件省 2 次数组分配，行为不变；`EventData` 构造后不可变是公开 API 契约）
+- PalORM 栈的 EventLog 批量追加复用 `EventData` 构造期已拷贝的 internal 数组（3.1.0 起，不再对每事件 payload/metadata 各做一次防御性拷贝——每事件省 2 次数组分配，行为不变；`EventData` 构造后不可变是公开 API 契约）
 
 ### 12.4 SQL 模板编译时常量
 
@@ -980,7 +970,7 @@ dotnet run scripts/verify-conventions.cs
 
 - **禁止改为 `string` + 运行时拼接**（会从编译时常量退化为运行时分配）
 - **禁止用 `$"..."` 插值拼接 SQL**（SQL 注入风险 + 运行时分配）
-- 数据库方言切换通过 `DapperSqlDialect` record struct，不通过字符串拼接
+- 数据库方言切换通过 PalORM `TProvider` static abstract 编译期特化，不通过字符串拼接
 
 ### 12.5 采样档与 profile（2026-10-23）
 

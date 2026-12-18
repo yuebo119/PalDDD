@@ -4,9 +4,13 @@
 > 定位分工：[架构说明](architecture.md) 讲分层与依赖方向；[使用指南](usage.md) 讲怎么用；本文档讲「有什么」。
 > 计数声明（项目数/包数/指标数/诊断数等）受 `scripts/count-audit.cs` 门禁与源码推导核对。基线：v4.0.0。
 
+<!-- doc-truth:begin counts -->
+`src/` 共 29 个项目（27 个可打包 NuGet 包 + 2 个不打包项目），`test/` 共 15 个测试项目；38 条编译期诊断、36 个指标 instrument、14 个 Activity 工厂；49 份 ADR。
+<!-- doc-truth:end counts -->
+
 ## 总览
 
-`src/` 下共 38 个项目（36 个可打包 NuGet 包 + 2 个不打包项目），另有 `test/` 下 16 个测试项目。产品面按清洁架构分为 7 层：
+`src/` 下共 29 个项目（27 个可打包 NuGet 包 + 2 个不打包项目），另有 `test/` 下 15 个测试项目。产品面按清洁架构分为 7 层：
 
 | 层 | 项目 | 职责 |
 |---|---|---|
@@ -14,7 +18,7 @@
 | 编译期治理 | Core.SourceGen · Analyzers · Analyzers.CodeFixes · Shared | 源生成器、诊断分析器、代码修复 |
 | 应用抽象 | Messaging · Serialization · Compression · CQRS | 零反射抽象层 |
 | 应用核心 | EventLog · Idempotency · Projections · Transactions | 端口接口 + 内存测试替身 |
-| 基础设施 | PalORM 系×4 · Dapper 系×4 · EFCore 系×5 · Kafka · RabbitMQ · MemoryPack · Compression.Native · Serialization.Evolution · Projections.EventLog · Repository.EFCore | 存储与传输适配器 |
+| 基础设施 | PalORM 系×4 · Kafka · RabbitMQ · MemoryPack · Compression.Native · Serialization.Evolution · Projections.EventLog · Shared | 存储与传输适配器（PalORM 为唯一持久化栈，6.0.0 起） |
 | 宿主装配 | DependencyInjection · Hosting.AspNetCore | DI 装配入口、ASP.NET Core 端点 |
 | 元包与资产 | Base · Extension · Prompts | 聚合元包、AI 提示模板 |
 
@@ -32,7 +36,7 @@
 | 工作单元端口 | Begin/Commit/Rollback/SaveChanges，不支持嵌套（ADR-023），模板方法扩展 | `IUnitOfWork`（IUnitOfWork.cs） |
 | 强类型标识 | `IPalIdentity<TKey>` 契约 + Ulid 生成器抽象（RFC 9562 合规实现） | `IPalIdGenerator`（Identity/） |
 | 日志门面 | 五成员接口隔离具体日志后端，空实现 NullPalLogger | `IPalLogger<T>`（Logging/） |
-| 可观测门面 | 36 个指标计数器 + 14 个 Activity 工厂（命令/事件/Saga/Outbox/Inbox/幂等/投影/投影租约续期与被接管/事件日志读写与提交水位/流式查询/实体事件链截断/broker 发布与消费；**其中 2 个 Activity 工厂预留未接线**：`StartCommandDispatch`/`StartSagaTransition`，其余 12 个有生产调用点） | `PalDiagnostics`（PalDiagnostics.cs） |
+| 可观测门面 | 36 个指标计数器 + 14 个 Activity 工厂（命令分发/事件派发/Saga 状态转换/Outbox/Inbox/幂等/投影/投影租约续期与被接管/事件日志读写与提交水位/流式查询/实体事件链截断/broker 发布与消费；14 个工厂均已接线，`StartCommandDispatch` 与 `StartSagaTransition` 于 2026-12-18 M1-09 接线） | `PalDiagnostics`（PalDiagnostics.cs） |
 | 失败原因归一 | 五处理器共用：截断 2000 字符 + UTF-16 代理对完整性守卫 | `FailureReason`（FailureReason.cs） |
 | 契约标记 | GenerateId / GenerateEnum / GenerateMessage / BoundedContext / ProcessManager 五个 Attribute | Attributes.cs |
 
@@ -136,12 +140,12 @@
 |---|---|---|
 | 事件日志端口 | 按流追加 + 4 态期望版本（NoStream/Any/StreamExists/Exact）乐观并发；流读与全局读均为游标语义 | `IEventLog`、`ExpectedStreamVersion`（EventLog/） |
 | 审计元数据 | ActorId/Reason/Correlation/Causation/TraceParent/TraceState，可从 Activity.Current 自动捕获 | EventAuditMetadata.cs |
-| EFCore 事件日志 | Hi/Lo 全局位置分配器（chunk 1000 + DB 行 CAS 重试）、唯一索引冲突分类为并发异常、零拷贝重水化 | EventLogDbContext.cs、EventLogPositionReserver.cs |
+| PalORM 事件日志 | 三方言 Store（PalOrmEventLog/方言 Store）使用 docs/sql DDL、自增全局位置与提交水位表；唯一约束冲突分类为并发异常、零拷贝重水化 | PalOrmEventLog.cs、EventLogRow.cs（PalDDD.PalORM） |
 | 投影处理器 | 检查点租约式逐事件投影，at-least-once 契约（投影必须幂等）；批量回放时 handler 可实现 `IProjectionBatchHandler<T>` 整组一次 `ProjectBatchAsync`（批量 upsert），未实现则逐条 | `ProjectionProcessor<T>`（Projections/）、IProjectionHandler.cs |
 | 投影重建 | RebuildAsync 全量重建（先清检查点）/ ReplayAsync 增量补齐，名称一致性守卫 | `ProjectionRebuilder<T>`（ProjectionRebuilder.cs） |
 | 事件日志驱动回放源 | 按消息契约三重精确匹配反序列化；每流单事件类型约束已声明 | EventLogReplaySource.cs（Projections.EventLog） |
 | 事件流导入导出 | JSON Lines 流式导出（O(1) 内存）与导入（导入即重建，坏行报物理行号） | EventStreamJsonLines.cs |
-| 仓储层拦截器 | SaveChanges 拦截器把实体领域事件写入 Outbox 表，与业务数据同事务原子（双 store 分派、失败自清理） | `OutboxDomainEventInterceptor`（Repository.EFCore） |
+| 领域事件桥 | `DomainEventOutboxBridge.PersistAsync` 将聚合领域事件构造消息并写入 Outbox store（调用方保证与业务写入处于同一 UoW 事务） | `DomainEventOutboxBridge`（Transactions） |
 
 ## 9. 幂等（PalDDD.Idempotency）
 
@@ -150,33 +154,25 @@
 | 幂等执行框架 | (OperationName, Key) 粒度，三态结果 Executed/Cached/Skipped；毒载荷降级 Skipped、MarkCompleted 失败按 Executed 返回（at-least-once 边界均声明） | IdempotencyProcessor.cs |
 | 策略与并发 | ProcessingTimeout 默认 5 分钟、Retention 默认 24h 且 Retention ≥ ProcessingTimeout 校验；Revision 单调 CAS 令牌替代时间戳（防 DB 精度截断同刻双写） | IdempotencyPolicy.cs、IdempotencyRecord.cs |
 
-## 10. 双持久化栈与方言增强
+## 10. 单一持久化栈与方言能力（6.0.0 起）
 
-两条平行栈实现同一组抽象层接口（Outbox/Inbox/Saga/EventLog/Checkpoint/Idempotency/UnitOfWork），租约与 fencing 语义跨栈对齐（三栈共存裁决见 [ADR-020](decisions/020-persistence-stack-retirement-roadmap.md)）：
+6.0.0 起仅保留 PalORM 持久化栈（[ADR-043](decisions/043-persistence-single-stack.md)）；Dapper 4 包与 EF Core 5 包已从源码与发布面移除，旧版本保留在 NuGet/Git 历史，迁移步骤见 [6.0.0 迁移指南](migration/6.0.0-single-stack-palorm.md)。
 
 | 栈 | 分方言机制 | 方言包 |
 |---|---|---|
 | PalORM | static abstract TProvider 编译期特化（SupportsReturningClause 静态分派）+ PalORM 源生成物化 | Sqlite / PostgreSql / MySql 三装配包 |
-| Dapper | `[module:DapperAOT]` 调用点拦截器 + DapperDbType 枚举运行时分发 | Sqlite / PostgreSql / MySql 三增强包 |
-| EF Core | 抽象基类 + 方言虚方法覆写 | Transactions.EFCore（Outbox 四方言变体）/ EventLog.EFCore / Idempotency.EFCore / Projections.EFCore / Repository.EFCore |
 
-域事件 → Outbox 的桥：EF Core 由 `OutboxDomainEventInterceptor` 自动完成；Dapper/PalORM 用
-`DomainEventOutboxBridge.PersistAsync(aggregates, outboxStore, ct)`（同一工作单元事务内调用），
-不再需要自行复制 catalog 查找/序列化/清理逻辑（2026-10-21 增）。
+域事件 → Outbox 的桥：PalORM 使用 `DomainEventOutboxBridge.PersistAsync(aggregates, outboxStore, ct)`（同一工作单元事务内调用），不再需要自行复制 catalog 查找/序列化/清理逻辑。
 
-存储层共性能力：原子租约三分支（PG FOR UPDATE SKIP LOCKED RETURNING / MySQL 版本探针 JOIN / SQLite RETURNING）、三重 fencing 标记、原生批量导入（PG Binary COPY / MySQL BulkCopy / SQLite 批 INSERT）、SQL 错误分类器（四方言唯一约束码集）、MySQL ≥8.0.18 SKIP LOCKED 版本探针（`MySqlLeasePolicy`，ADR-025）、Saga jsonb CAST 适配、连接池预热 HostedService。
-
-> ⚠️ **方言不对称声明（2026-10-21）**：`PalDDD.Dapper.PostgreSql` 承载九个 PG 单方言特性
->（MultiHost/复制/Notify/JSONB/分库分表等），不代表三方言能力对称；其他方言缺这些能力是
-> 既定支持面，不是缺陷。三栈「平等」指同一组抽象接口与租约/fencing 契约，不指方言特性数量。
-
-Dapper 侧独有的方言增强面（PalORM 方言包暂未携带，待后续迁移）；SQLite FTS5/JSON1 例外，已按 ADR-032 双栈提供：
+存储层能力：原子租约（方言 SQL 分支 + RETURNING/SKIP LOCKED 等）、租约 token fencing 标记、原生批量导入、SQL 错误分类器、MySQL SKIP LOCKED 版本探针（`MySqlLeasePolicy`，ADR-025）、Saga jsonb CAST 适配与连接池预热 HostedService；三方言均由 CI `palorm-aot-probe`（真实 PG 18.6 / MySQL 8.4.11）与 `aot-verify` 的 `PalOrmSample`（SQLite）做 NativeAOT 实跑。
 
 | 方言 | 能力 | 锚点 |
 |---|---|---|
-| SQLite | 分级 PRAGMA 优化（WAL/Production/InMemory 自动降级）、内存库生命周期自动判定（Dapper 独有）；FTS5 全文检索（external-content 与 standalone 双形态、三同步触发器、TEXT 主键映射表）、JSON1 函数与引号路径、参数化查询片段（双栈同语义，共享 `src/PalDDD.Shared` 内部核心） | SqlitePerformanceOptimizer.cs、SqliteFtsExtensions.cs、SqliteJsonExtensions.cs、SqliteFtsSessionExtensions.cs（PalORM） |
-| PostgreSQL | 多主机故障转移/读写分离路由（含 IPv6 形态守卫）、LISTEN/NOTIFY 实时 Outbox 通知器（背压合并 + 指数退避重连；注册唤醒信号时退化为纯信号源，投递由轮询循环独占）、JSONB 操作符族 + GIN 索引、一致性哈希分库分表、软删除、行级审计触发器、管道批量执行、CSV/JSONL 流式报表导出 | PostgreSqlMultiHost.cs、PostgreSqlOutboxNotifier.cs、PostgreSqlJsonbExtensions.cs、PostgreSqlSharding.cs、PostgreSqlSoftDelete.cs、PostgreSqlAuditor.cs、PostgreSqlReportHelper.cs |
-| MySQL | InnoDB 会话优化（锁超时/隔离级别/utf8mb4）、多主机故障转移/负载均衡/最少连接三入口（内嵌端口语法等守卫族） | MySqlPerformanceOptimizer.cs、MySqlMultiHost.cs |
+| SQLite | FTS5 全文检索（external-content 与 standalone 双形态、三同步触发器、TEXT 主键映射表）、JSON1 函数与引号路径、参数化查询片段（共享 `src/PalDDD.Shared` 内部核心）；DDL 生命周期扩展；CI AOT 发布覆盖 | SqliteFtsExtensions.cs、SqliteJsonExtensions.cs、SqliteFtsSessionExtensions.cs（PalDDD.PalORM.Sqlite） |
+| PostgreSQL | LISTEN/NOTIFY 实时 Outbox 通知器（5 次重连上限 + `OnError` 观测；注册唤醒信号时退化为纯信号源）、RETURNING/COPY 写路径与方言 Provider 固化 | PalOrmPostgreSqlOutboxNotifier.cs、PostgreSqlStores.cs（PalDDD.PalORM.PostgreSql） |
+| MySQL | BulkCopy / 多值 INSERT 写路径与方言 Provider 固化；连接串与连接池由宿主按 `MySqlConnector` 配置 | MySqlStores.cs（PalDDD.PalORM.MySql） |
+
+> Dapper 独有方言扩展（PG MultiHost/ReadWriteRouter/JSONB/Sharding/SoftDelete/Auditor/ReportHelper/Pipeline/DataSourceRegistration、MySQL MultiHost/PerformanceOptimizer、SQLite PRAGMA 优化）按 [ADR-043](decisions/043-persistence-single-stack.md) 处置表明确移除；PalORM 既有等价项（PG LISTEN/NOTIFY 通知器、SQLite FTS5/JSON1）保留。
 
 ## 11. 宿主与一站式装配
 
@@ -203,8 +199,8 @@ Dapper 侧独有的方言增强面（PalORM 方言包暂未携带，待后续迁
 
 ## 横切能力
 
-- **AOT 分层矩阵**：抽象层（Core/CQRS/Messaging/Serialization/Compression/EventLog/Idempotency/Projections/Transactions 抽象面）零反射；基础设施 4 包（Kafka、RabbitMQ、Compression.Native、Serialization.MemoryPack）加 Transactions 的子 Saga 反射路径显式豁免，豁免均有 csproj/注释理由。详见 [AOT 指南](aot.md)。
-- **可观测统一**：14 个 Activity 工厂 + 36 个指标计数器贯穿全部处理器（含跨进程 broker 发布/消费两跳与失败计数）；**14 个 Activity 工厂中 2 个预留未接线**（`StartCommandDispatch` / `StartSagaTransition`，ITM-627），其余 12 个有生产调用点；五处理器共用的 FailureReason 归一化。
+- **AOT 分层矩阵**：以 `docs/aot-matrix.json` 为单一事实源（`scripts/aot-matrix.cs` 校验）；PalORM 三方言与核心主干为 supported，Hosting/Compression.Native/MemoryPack/OutboxHealth 为 conditional，Kafka/RabbitMQ/Extension 为 unsupported。详见 [AOT 指南](aot.md)。
+- **可观测统一**：14 个 Activity 工厂 + 36 个指标计数器贯穿关键路径（含跨进程 broker 发布/消费两跳与失败计数）；全部 14 个 Activity 工厂已接线（`StartCommandDispatch` / `StartSagaTransition` 于 M1-09 接线）；五处理器共用的 FailureReason 归一化。
 - **并发防护三形态**：Outbox 用租约 token + RetryCount 快照；Saga 用 Version 换代乐观锁；Checkpoint/Idempotency 用单调 Revision CAS。
 - **全端口 InMemory 替身**：事件日志、Outbox、Inbox、Saga、检查点、幂等存储均有内存实现（替身与真实实现的语义分叉均以注释定案）。
 
@@ -213,6 +209,6 @@ Dapper 侧独有的方言增强面（PalORM 方言包暂未携带，待后续迁
 1. Broker 层默认投递语义是 at-most-once；需要 at-least-once 时用携带 `IMessageAck` 的订阅重载显式确认/拒绝（Kafka 侧还须 `EnableAutoOffsetStore=false`），业务侧幂等仍由 Inbox/幂等存储承担（`IMessageBroker` remarks 明示）。批量订阅的批次级确认器语义是「整批一次结算」：逐条兜底让位于批次结算，handler 未结算时按成功确认 / 异常弃置收尾，需要整批重投须在 handler 内显式 `RejectAsync(requeue: true)`。
 2. `SagaStatus` 的数值即持久化契约：`AwaitingHumanDecision=5`，`4` 是 v5.0.0 移除 `DeadLettered` 后的永久空洞（不得复用）——存量 `status=4` 的行会在水合时 fail-fast，升级前须按 `SELECT COUNT(*) FROM saga_states WHERE status = 4` 核对并修正。
 3. `AddPalFullStack` 已在 v5.0 契约窗口移除，统一入口为 `AddPalCoreStack`（原名字易被误解为包含基础设施）。
-4. SQLite 时间列编码在 PalORM 栈与 Dapper 栈互不兼容，同一物理库只能单选一个适配器族（双侧对称声明）。
-5. `SqlServerOutboxDbContext` 已随 v5.0.0 移除（零测试覆盖的未验证方言，2026-08-26 精炼裁决兑现；需要 SQL Server 支持请自行派生 `OutboxDbContext` 并补测试）。
+4. 5.x 时代 SQLite 时间列编码在 PalORM 与 Dapper 栈互不兼容；6.0.0 起仅 PalORM 栈，旧跨栈物理库迁移见 [6.0.0 迁移指南](migration/6.0.0-single-stack-palorm.md)。
+5. `SqlServerOutboxDbContext` 已随 v5.0.0 移除，EF Core/Dapper 适配层已随 6.0.0 移除（ADR-043）。
 6. 运行时调小 Outbox MaxRetryCount 存在 Pending 消息滞留窗口（既不派发也不转 Dead，代码内声明）。

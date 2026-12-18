@@ -51,8 +51,8 @@
 | # | 场景·问题·后果 | DDD 对应设计 | 状态 |
 |:--:|---------------|------------|:----:|
 | **E8** | **场景**：Saga 步骤 1 成功 → 步骤 2 失败 → 补偿步骤 1 → 补偿基于"全部已执行步骤"。**问题**：错误地补偿了未执行的步骤。**后果**：补偿链断裂 → 状态不一致 | `CompensateAllAsync` 基于 `ExecutedStepKeys` 集合，**只补偿已执行的步骤**；异常收集后抛 AggregateException 不中断后续补偿（ITM-批次1） | ✅ |
-| **E9** | **场景**：多实例后台 SagaProcessor 并发扫描超时 → 两实例补偿同一 Saga。**问题**：重复补偿。**后果**：补偿操作副作用翻倍 | `ISagaStateStore.LeaseActiveSagasAsync` 租约锁（`leased_by` + `leased_until`），三实现（InMemory/Dapper/EFCore）全部对齐，4 份 SQL schema 含 `idx_saga_lease` 索引（ITM-批次2） | ✅ |
-| **E10** | **场景**：SagaTimeout 无界扫描 → 数据库饥饿。**问题**：扫描全表 → 大 Saga 状态表拖垮 DB。**后果**：服务降级 | `SagaTimeoutStore_UsesBoundedActiveScan` 强制 `GetActiveSagasAsync(int batchSize)` + EFCore 实现用 `.Take(batchSize)`（架构测试守护） | ✅ |
+| **E9** | **场景**：多实例后台 SagaProcessor 并发扫描超时 → 两实例补偿同一 Saga。**问题**：重复补偿。**后果**：补偿操作副作用翻倍 | `ISagaStateStore.LeaseActiveSagasAsync` 租约锁（`leased_by` + `leased_until`），InMemory 与 PalORM 三方言实现对齐，`docs/sql` DDL 含 `idx_saga_lease` 索引 | ✅ |
+| **E10** | **场景**：SagaTimeout 无界扫描 → 数据库饥饿。**问题**：扫描全表 → 大 Saga 状态表拖垮 DB。**后果**：服务降级 | `SagaTimeoutStore_UsesBoundedActiveScan` 强制 `GetActiveSagasAsync(int batchSize)` + 持久化实现使用有界查询（架构测试守护） | ✅ |
 | **E11** | **场景**：SagaKey 用 `|` 拼接 state + eventType → 第三方状态名含 `|` 字符。**问题**：分隔符冲突 → 静默错误。**后果**：Saga 状态错乱 | `SagaKey.Make` 运行时 `IndexOf('|')` 校验 + `SagaState.CurrentState` setter 同步校验 + `SagaKeyValidationTests`（ITM-001） | ✅ |
 
 ### 1.4 事件溯源（Event Sourcing）
@@ -98,7 +98,7 @@
 
 | # | 场景·问题·后果 | DDD 对应设计 | 状态 |
 |:--:|---------------|------------|:----:|
-| **T1** | **场景**：`IsAotCompatible=true` + NoWarn IL3058 → 编译 0 警告 → NativeAOT 发布后 QueryAsync\<T\> 抛 PlatformNotSupportedException。**问题**：编译假象。**后果**：AOT 运行时崩溃（PalDDD 教训：Dapper+SQLite 16 测试失败） | AOT 核心层 7 项目 `IsAotCompatible=true` + 非 AOT 适配器层 14 项目**显式 false**（设计本意，`InfrastructureAdapters_AreExplicitlyNonAot` 守护） | ✅ |
+| **T1** | **场景**：`IsAotCompatible=true` + NoWarn IL3058 → 编译 0 警告 → NativeAOT 发布后 QueryAsync\<T\> 抛 PlatformNotSupportedException。**问题**：编译假象。**后果**：AOT 运行时崩溃（PalDDD 教训：Dapper+SQLite 16 测试失败） | AOT 边界以 `docs/aot-matrix.json` 为单一事实源（supported/conditional/unsupported），Kafka/RabbitMQ 等非 AOT 适配器显式 `IsAotCompatible=false`（`ArchitectureBoundaryTests` 守护） | ✅ |
 | **T2** | **场景**：`MakeGenericType` 在 DefaultSagaManager 动态拼接 Saga\<TState\>。**问题**：AOT 下 MakeGenericType 抛异常。**后果**：Saga 失败 | `PalDDD.Transactions` 项目**主动声明 IsAotCompatible=false** + `[RequiresDynamicCode]` 精确标注反射路径（csproj 注释说明） | ✅ |
 | **T3** | **场景**：`Activator.CreateInstance` 动态创建 handler。**问题**：AOT 不兼容。**后果**：发布失败 | 显式 DI 注册 `AddPalCommandHandler<TCmd, TKey, THandler>()` 替代（conventions §1.4） | ✅ |
 | **T4** | **场景**：`Assembly.GetTypes()` 扫描 handler 类型。**问题**：AOT 修剪后类型丢失。**后果**：handler 未注册 | `HandlerRegistrar`（IHostedService）启动期显式注册 → `Dispatcher.Freeze()` 转 FrozenDictionary（ADR-007） | ✅ |
@@ -138,7 +138,7 @@
 |:--:|---------------|------------|:----:|
 | **SE1** | **场景**：PostgreSqlAuditor 用 `QuoteIdentifier` 转义表名 → 无白名单校验 → 恶意标识符注入 SQL。**问题**：标识符注入。**后果**：SQL 注入 | 标识符白名单校验 + `EscapeLiteral` 分离 + `PurgeOldAuditLogs` 范围校验（ITM-批次3） | ✅ |
 | **SE2** | **场景**：连接串硬编码（`Password=x;Host=y`）→ 入库 → 泄露。**问题**：凭据入库。**后果**：DB 被拖库 | `scripts/secret-scan.cs`（ITM-616，2026-09-10 落地）：扫描 git 跟踪文件的高置信凭据形态（云密钥前缀 / 连接串内嵌密码 / PEM 私钥块），挂 CI 的 AI self-check 步骤与 pre-commit，发现即 exit 1。**注**：`PDDD-G19` 是测试方法命名三段式检查，与凭据无关（勿再误引） | ✅ |
-| **SE3** | **场景**：SQL 注入 → `string.Format` 拼接 SQL。**问题**：字符串拼接。**后果**：注入风险 | 🚫 禁 `string.Format` 拼 SQL；用 SqlTemplates `public const string` + Dapper 参数化（conventions §12.4 + PDDD-G7） | ✅ |
+| **SE3** | **场景**：SQL 注入 → `string.Format` 拼接 SQL。**问题**：字符串拼接。**后果**：注入风险 | 🚫 禁 `string.Format` 拼 SQL；用参数化 SQL / PalORM `FormattableString` 插值参数（conventions §12.4 + PDDD-G7） | ✅ |
 | **SE4** | **场景**：异常消息/日志含 PII（连接串/患者数据/卡号）。**问题**：PII 泄露。**后果**：合规违规 | 异常消息仅技术描述，连接串脱敏（ITM-D04 已统一 Justification） | ✅ |
 
 ---
@@ -150,7 +150,7 @@
 | # | 场景·问题·后果 | DDD 对应设计 | 状态 |
 |:--:|---------------|------------|:----:|
 | **D1** | **场景**：团队引入 `IRepository<TAggregate, TKey>` 包装 DbContext → 增加间接层。**问题**：DbContext 已是 UoW+Repository，再包一层违反 DDD 聚合根边界。**后果**：抽象泄漏 | 🚫 不提供 `IRepository<T>`（ArchitectureBoundaryTests 守护 `RepositoryBase.cs` 不存在 + IUnitOfWork 不含 IRepository\<T\>） | ✅ |
-| **D2** | **场景**：领域层直接用 DbContext/SqlConnection → 领域层依赖基础设施。**问题**：依赖反向。**后果**：领域层不可测试/不可复用 | `DomainAndAppLayers_DoNotContainInfrastructureKeywords` 强制 Domain+App 层零 EF/ADO.NET/Dapper 关键字（PDDD-G2） | ✅ |
+| **D2** | **场景**：领域层直接用 DbContext/SqlConnection → 领域层依赖基础设施。**问题**：依赖反向。**后果**：领域层不可测试/不可复用 | `DomainAndAppLayers_DoNotContainInfrastructureKeywords` 强制 Domain+App 层零持久化基础设施关键字（PDDD-G2） | ✅ |
 | **D3** | **场景**：CQRS 用 `[Transaction]` attribute 隐式声明事务 → 反射 + 隐藏策略。**问题**：事务策略通过 attribute 隐藏。**后果**：调试困难 + AOT 风险 | 🚫 CQRS 不含 TransactionAttribute（架构测试守护 + PDDD-G7），事务由应用层或外层持久化适配层显式处理 | ✅ |
 | **D4** | **场景**：App 层引入 HttpClient/HttpContext → CQRS 耦合表现层。**问题**：层级混乱。**后果**：CQRS 不可复用于非 HTTP 场景 | `AppLayers_DoNotContainHttpInfrastructureKeywords` 强制 CQRS/Transactions/EventLog/Messaging 零 HttpClient（PDDD-G3） | ✅ |
 | **D5** | **场景**：Core 层引入 CQRS/Messaging 引用 → 领域层依赖应用层。**问题**：依赖反向。**后果**：领域层耦合应用逻辑 | `CoreLayer_HasNoProjectReferences` 强制 Core 零项目引用（仅 ByteAether.Ulid 包） + `CoreLayer_Usings_DoNotImportAppOrInfrastructureNamespaces`（PDDD-G4/G5） | ✅ |

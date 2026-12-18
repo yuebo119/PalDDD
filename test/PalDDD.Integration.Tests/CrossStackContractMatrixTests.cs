@@ -1,7 +1,3 @@
-using Dapper;
-using Microsoft.Data.Sqlite;
-using Microsoft.EntityFrameworkCore;
-using PalDDD.Dapper;
 using PalDDD.PalORM.Sqlite;
 using PalDDD.Transactions;
 using PalORM;
@@ -11,26 +7,20 @@ using PalUlid = ByteAether.Ulid.Ulid;
 namespace PalDDD.Integration.Tests;
 
 /// <summary>
-/// T1（基础库优化清单）：聚焦跨栈契约矩阵。同一组断言在 InMemory、Dapper SQLite、
-/// EF SQLite、PalORM SQLite 上各跑一遍；改坏任一栈的“批标记部分接受”语义即红。
-/// 注意契约分族（T1-10 整批回滚，2026-12-12）：Dapper/PalORM 栈在部分命中时整批回滚
-/// 并返回 0，EF/InMemory 栈保持保守零回写并返回命中数——本矩阵按各栈现行契约断言，
-/// 任一栈漂移即红。其余四组语义（幂等空载荷、saga_data 空串、到期 NULL、Retention 物理名）
-/// 由对应的成对测试锁定，见 action-items 清单的矩阵覆盖说明。
+/// T1（基础库优化清单）：聚焦跨栈契约矩阵。同一组断言在 InMemory、PalORM SQLite 上各跑一遍；
+/// 改坏任一栈的“批标记部分接受”语义即红。
+/// 注意契约分族（T1-10 整批回滚，2026-12-12）：PalORM 栈在部分命中时整批回滚并返回 0，
+/// InMemory 栈保持保守零回写并返回命中数——本矩阵按各栈现行契约断言，任一栈漂移即红。
 /// </summary>
 public sealed class CrossStackContractMatrixTests
 {
     [Test]
-    public async Task BatchMark_PartialAccept_FourStacks_ContractPerStack()
+    public async Task BatchMark_PartialAccept_TwoStacks_ContractPerStack()
     {
-        // InMemory 与 EF 栈：部分接受返回命中数，DB 命中行保持 Processed。
+        // InMemory 栈：部分接受返回命中数，DB 命中行保持 Processed。
         await using (var harness = new InMemoryBatchMarkHarness())
             await AssertPartialAcceptAsync(harness, expectedAffected: 2);
-        await using (var harness = new EfBatchMarkHarness())
-            await AssertPartialAcceptAsync(harness, expectedAffected: 2);
-        // Dapper 与 PalORM 栈：T1-10 整批回滚，部分命中返回 0，命中行恢复 Pending。
-        await using (var harness = new DapperBatchMarkHarness())
-            await AssertPartialAcceptAsync(harness, expectedAffected: 0);
+        // PalORM 栈：T1-10 整批回滚，部分命中返回 0，命中行恢复 Pending。
         await using (var harness = new PalOrmBatchMarkHarness())
             await AssertPartialAcceptAsync(harness, expectedAffected: 0);
     }
@@ -103,114 +93,6 @@ public sealed class CrossStackContractMatrixTests
         public ValueTask DisposeAsync() => ValueTask.CompletedTask;
     }
 
-    private sealed class DapperBatchMarkHarness : IBatchMarkHarness
-    {
-        private readonly string _path = MatrixPaths.NewDbPath();
-        private readonly SqliteConnection _connection;
-        private readonly DapperOutboxStore _store;
-
-        public DapperBatchMarkHarness()
-        {
-            _connection = new SqliteConnection($"Data Source={_path}");
-            _connection.Open();
-            using var command = _connection.CreateCommand();
-            command.CommandText = MatrixPaths.SnakeCaseOutboxDdl;
-            command.ExecuteNonQuery();
-            _store = new DapperOutboxStore(_connection, DapperDbType.Sqlite);
-        }
-
-        public async Task<IReadOnlyList<OutboxMessage>> SeedAndLeaseAsync(int count)
-        {
-            var messages = Enumerable.Range(0, count)
-                .Select(_ => new OutboxMessage { Type = "matrix.event", Payload = [1] })
-                .ToList();
-            await _store.AddMessagesAsync(messages);
-            return await _store.LeasePendingMessagesAsync(count, "worker", TimeSpan.FromMinutes(1), 10, CancellationToken.None);
-        }
-
-        public async Task MarkProcessedAsync(OutboxMessage message)
-            => await _store.MarkProcessedAsync(message, DateTimeOffset.UtcNow);
-
-        public async Task<int> MarkBatchAsync(IReadOnlyList<OutboxMessage> batch, DateTimeOffset at)
-            => await _store.MarkProcessedBatchAsync(batch, at);
-
-        public async Task<OutboxStatus[]> ReadStatusesAsync(IReadOnlyList<PalUlid> ids)
-        {
-            var result = new OutboxStatus[ids.Count];
-            for (var i = 0; i < ids.Count; i++)
-            {
-                result[i] = (OutboxStatus)await _connection.ExecuteScalarAsync<int>(
-                    "SELECT status FROM outbox_messages WHERE id = @id", new { id = ids[i].ToString() });
-            }
-            return result;
-        }
-
-        public async ValueTask DisposeAsync()
-        {
-            await _connection.DisposeAsync();
-            MatrixPaths.TryDelete(_path);
-        }
-    }
-
-    private sealed class EfBatchMarkHarness : IBatchMarkHarness
-    {
-        private readonly string _path = MatrixPaths.NewDbPath();
-        private readonly DbContextOptions<MatrixOutboxDbContext> _options;
-
-        public EfBatchMarkHarness()
-        {
-            _options = new DbContextOptionsBuilder<MatrixOutboxDbContext>()
-                .UseSqlite($"Data Source={_path}")
-                .Options;
-            using var context = new MatrixOutboxDbContext(_options);
-            context.Database.EnsureCreated();
-        }
-
-        public async Task<IReadOnlyList<OutboxMessage>> SeedAndLeaseAsync(int count)
-        {
-            await using var context = new MatrixOutboxDbContext(_options);
-            var messages = Enumerable.Range(0, count)
-                .Select(_ => new OutboxMessage { Type = "matrix.event", Payload = [1] })
-                .ToList();
-            await ((IPalOutboxStore)context).AddMessagesAsync(messages);
-            return await ((IPalOutboxStore)context).LeasePendingMessagesAsync(
-                count, "worker", TimeSpan.FromMinutes(1), 10, CancellationToken.None);
-        }
-
-        public async Task MarkProcessedAsync(OutboxMessage message)
-        {
-            await using var context = new MatrixOutboxDbContext(_options);
-            await ((IPalOutboxStore)context).MarkProcessedAsync(message, DateTimeOffset.UtcNow);
-        }
-
-        public async Task<int> MarkBatchAsync(IReadOnlyList<OutboxMessage> batch, DateTimeOffset at)
-        {
-            await using var context = new MatrixOutboxDbContext(_options);
-            return await context.MarkProcessedBatchAsync(batch, at);
-        }
-
-        public async Task<OutboxStatus[]> ReadStatusesAsync(IReadOnlyList<PalUlid> ids)
-        {
-            await using var context = new MatrixOutboxDbContext(_options);
-            var result = new OutboxStatus[ids.Count];
-            for (var i = 0; i < ids.Count; i++)
-            {
-                var id = ids[i];
-                result[i] = await context.OutboxMessages.AsNoTracking()
-                    .Where(m => m.Id == id)
-                    .Select(m => m.Status)
-                    .SingleAsync();
-            }
-            return result;
-        }
-
-        public ValueTask DisposeAsync()
-        {
-            MatrixPaths.TryDelete(_path);
-            return ValueTask.CompletedTask;
-        }
-    }
-
     private sealed class PalOrmBatchMarkHarness : IBatchMarkHarness
     {
         private readonly string _path = MatrixPaths.NewDbPath();
@@ -269,10 +151,6 @@ public sealed class CrossStackContractMatrixTests
             MatrixPaths.TryDelete(_path);
         }
     }
-
-    private sealed class MatrixOutboxDbContext(DbContextOptions<MatrixOutboxDbContext> options)
-        : SqliteOutboxDbContext(options);
-
     private static class MatrixPaths
     {
         internal const string SnakeCaseOutboxDdl =

@@ -188,7 +188,7 @@ internal static class Probe
             || (d.Id.StartsWith("PDDD", StringComparison.Ordinal) && d.Severity == DiagnosticSeverity.Warning))
             .ToList();
         // CS0616@生成树豁免：生成物（[TypeConverter] attribute 绑定）在真实 SDK 引用面下编译通过
-        //（独立 csproj 实证）；探针引用面（PalDDD 全家+EF+ASP.NET 共享框架组合）下的 attribute
+        //（独立 csproj 实证）；探针引用面（PalDDD 全家+ASP.NET 共享框架组合）下的 attribute
         // 绑定差异为已知限制，豁免且仅限生成树路径
         errors.RemoveAll(e => e.Id == "CS0616"
             && (e.Location.GetLineSpan().Path?.EndsWith(".g.cs", StringComparison.Ordinal) ?? false));
@@ -212,7 +212,7 @@ internal static class Probe
         return (false, sb.ToString());
     }
 
-    // 块包装：预置全框架 using + 挂 EF（模板 DI 骨架/读写库形态需要）
+    // 块包装：预置全框架 using（模板 DI 骨架/读写库形态需要）
     public static string Wrap(string code) =>
         $$"""
         using System;
@@ -229,14 +229,13 @@ internal static class Probe
         using PalDDD.Idempotency;
         using PalDDD.Transactions;
         using global::Microsoft.Extensions.DependencyInjection;
-        using global::Microsoft.EntityFrameworkCore;
         using global::Microsoft.AspNetCore.Builder;
         using global::Microsoft.AspNetCore.Routing;
         using global::System.Text.Json.Serialization;
-        using PalDDD.Dapper;
         using PalDDD.Hosting.AspNetCore;
         using PalDDD.Serialization.Json;
         using PalDDD.DependencyInjection;
+        using PalDDD.PalORM.PostgreSql;
 
         {{code}}
         """;
@@ -246,14 +245,14 @@ internal static class FrameworkRefs
 {
     public static ImmutableArray<MetadataReference> Collect()
     {
-        // 框架程序集：PalDDD 全家从输出目录（ProjectReference 已复制），STJ/EF 从已加载程序集定位
+        // 框架程序集：PalDDD 全家从输出目录（ProjectReference 已复制），STJ 从已加载程序集定位
         var baseDir = AppContext.BaseDirectory;
         var runtimeDir = Path.GetDirectoryName(typeof(object).Assembly.Location)!;
         var refs = new List<MetadataReference>();
         foreach (var dll in Directory.GetFiles(baseDir, "*.dll"))
         {
             var name = Path.GetFileNameWithoutExtension(dll);
-            if (name.StartsWith("PalDDD.", StringComparison.Ordinal) || name.StartsWith("Microsoft.EntityFrameworkCore", StringComparison.Ordinal))
+            if (name.StartsWith("PalDDD.", StringComparison.Ordinal) || name.StartsWith("PalORM.", StringComparison.Ordinal))
                 refs.Add(MetadataReference.CreateFromFile(dll));
         }
         void AddLoaded(Type t)
@@ -438,8 +437,6 @@ internal static class TemplateStubs
             }
             """);
         Emit("OrderSummary", "public sealed class OrderSummary { public Guid OrderId { get; set; } public string CustomerName { get; set; } = \"\"; public decimal Amount { get; set; } public string Status { get; set; } = \"\"; public DateTimeOffset OccurredAt { get; set; } }");
-        Emit("OrderReadDbContext", "public sealed class OrderReadDbContext : DbContext { public DbSet<OrderSummary> OrderSummaries => Set<OrderSummary>(); public OrderReadDbContext() { } public OrderReadDbContext(DbContextOptions<OrderReadDbContext> o) : base(o) { } }");
-        Emit("OrderDbContext", "public sealed class OrderDbContext : DbContext { public DbSet<Order> Orders => Set<Order>(); public OrderDbContext(DbContextOptions<OrderDbContext> o) : base(o) { } }");
         Emit("OrderRequested", """
             [BoundedContext("ordering")]
             [GenerateMessage(Name = "ordering.order-requested.v1")]

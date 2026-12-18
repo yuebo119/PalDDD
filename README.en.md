@@ -4,7 +4,9 @@
 
 **A DDD/CQRS/Event Sourcing infrastructure framework for .NET 11: zero runtime reflection, complete Native AOT pipeline, no over-abstraction.**
 
-[![NuGet](https://img.shields.io/badge/nuget-v5.0.0--preview.1-orange)](https://www.nuget.org/packages/PalDDD.Base)
+<!-- doc-truth:begin nuget-badge -->
+[![NuGet](https://img.shields.io/badge/nuget-v6.0.0-orange)](https://www.nuget.org/packages/PalDDD.Base)
+<!-- doc-truth:end nuget-badge -->
 [![.NET](https://img.shields.io/badge/.NET-11.0-purple)](https://dotnet.microsoft.com/)
 [![CI](https://github.com/yuebo119/PalDDD/actions/workflows/ci.yml/badge.svg)](https://github.com/yuebo119/PalDDD/actions/workflows/ci.yml)
 [![AOT](https://img.shields.io/badge/Native_AOT-✅_Core_+_PalORM-green)](docs/aot.md)
@@ -13,15 +15,29 @@
 > [!IMPORTANT]
 > **Experimental project — not recommended for production.** All code in this project is **generated entirely by AI**, for learning and experimentation only.
 
+<!-- doc-truth:begin overview -->
+| Item | Current value |
+|------|---------------|
+| Current version | `6.0.0` |
+| Packable NuGet packages | 27 |
+| Source projects | 29 |
+| Test projects | 15 |
+| Compile-time diagnostics | 38 |
+| Telemetry instruments | 36 |
+| Activity factories | 14 (all wired) |
+| ADRs | 49 |
+| AOT matrix | conditional 4 · metapackage 2 · supported 16 · tooling 4 · unsupported 3 (29 entries) |
+<!-- doc-truth:end overview -->
+
 ---
 
-Pal.DDD standardizes the equality semantics of Entity, allocation-free collection of domain events, lease-lock concurrency and dead-letter recovery of the Outbox, and compensation orchestration with timeout detection for Sagas — into 36 independent NuGet packages (plus 5 third-party PalORM engine packages; see the [Package List](#package-list)). It does not provide `IRepository<T>`, does not define `IIntegrationEvent`, and does not perform assembly scanning: business code stays pure C#, and the framework only delivers infrastructure.
+Pal.DDD standardizes the equality semantics of Entity, allocation-free collection of domain events, lease-lock concurrency and dead-letter recovery of the Outbox, and compensation orchestration with timeout detection for Sagas — into 27 independent NuGet packages (plus 5 third-party PalORM engine packages; see the [Package List](#package-list)). It does not provide `IRepository<T>`, does not define `IIntegrationEvent`, and does not perform assembly scanning: business code stays pure C#, and the framework only delivers infrastructure.
 
 | NuGet packages | Compile-time diagnostics | Persistence stacks | Measured tests |
 |:---:|:---:|:---:|:---:|
-| **36** | **38** | **3** | **1707**¹ |
+| **27** | **38** | **1** | see footnote ¹ |
 
-¹ 16 test projects, full-suite local measurement on 2026-10-19: 1631 passed + 76 skipped — Docker-dependent items (PalORM multi-dialect + Integration) are executed by CI Testcontainers; PalORM.Tests and Messaging.Integration.Tests require Docker.
+¹ 15 test projects (TUnit + MTP); see [Testing](docs/testing.md) and CI results for local and Docker/Testcontainers (PalORM multi-dialect + Integration) test scope.
 
 ---
 
@@ -48,7 +64,7 @@ Pal.DDD standardizes the equality semantics of Entity, allocation-free collectio
 
 **Complete DDD tactical patterns, no over-abstraction**. Full coverage of Entity / AggregateRoot / DomainEvent / ValueObject / SmartEnum / Specification / Saga / EventLog / Projection. DbContext *is* the Unit of Work + Repository; DomainEvent *is* the integration event; `AddPalCommandHandler<T>` replaces assembly scanning. The framework eliminates duplication instead of adding indirection. Validation is result-based (`IPalValidator` + `PalValidationResult`, not exception-driven) and layered separately from HTTP request validation (see the [Usage Guide](docs/usage.md)).
 
-**AOT as a first-class citizen**. `IsAotCompatible=true` is enforced across the core layer; PalORM generates RowFactory/CommandFactory at compile time via source generators, achieving a fully Native AOT pipeline (`PublishAot=true` verified); non-AOT-safe third-party dependencies (EF Core, Kafka, RabbitMQ) are isolated within adapter projects that explicitly declare `IsAotCompatible=false` (see [AOT Compatibility](#aot-compatibility)). AOT is not an add-on — it is an architectural decision about startup latency, memory footprint, and deployment safety.
+**AOT as a first-class citizen**. `IsAotCompatible=true` is enforced across the core layer; PalORM generates RowFactory/CommandFactory at compile time, and all three dialects (SQLite/PostgreSQL/MySQL) are published with `PublishAot` and run in CI by `PalOrmAotProbe`; non-AOT-safe dependencies (Kafka, RabbitMQ) are isolated within adapter projects that explicitly declare `IsAotCompatible=false` (see [AOT Compatibility](#aot-compatibility) and the [AOT matrix](docs/aot-matrix.json)). AOT is an architectural decision about startup latency, memory footprint, and deployment safety.
 
 **Architectural constraints enforced at compile time**. 38 compile-time diagnostics check domain-model compliance: 15 strategic Roslyn analyzers (PDDD001-015) plus 23 source-generator diagnostics (PALID001-007 / PALMSG001-007 / PALENUM001-009). A DomainEvent not declared `sealed`, a ProcessManager missing `[BoundedContext]`, or a message contract name that violates the lowercase-kebab convention fails at compile time. Constraints do not depend on documentation discipline or Code Review memory.
 
@@ -64,11 +80,11 @@ Pal.DDD standardizes the equality semantics of Entity, allocation-free collectio
 
 **Pluggable compression**. `ICompressionProvider` / `ICompressor` abstractions with two implementations: the System built-in compressor and the native LZ4/ZStandard binding (`PalDDD.Compression.Native`, not AOT — P/Invoke native binaries), swappable via DI.
 
-**Built-in observability**. `PalActivitySource` (14 Start methods) + `PalMetrics` (36 telemetry instruments) are pre-embedded on critical paths; your OpenTelemetry configuration only needs to reference the Source to capture everything. **2 of the 14 Activity factories are reserved and not wired** (`StartCommandDispatch` / `StartSagaTransition`, ITM-627 family, remarks say "reserved for external integration"); the other 12 all have production call sites (including the broker publish/consume hops).
+**Built-in observability**. `PalActivitySource` (14 Start methods) + `PalMetrics` (36 telemetry instruments) are pre-embedded on critical paths; your OpenTelemetry configuration only needs to reference the Source to capture everything. All 14 Activity factories are wired: `StartCommandDispatch` covers `Dispatcher` command/query dispatch, `StartSagaTransition` covers real Saga state transitions, and the rest cover events, Outbox/Inbox/idempotency/projections/event log/streaming reads and broker publish/consume hops.
 
-**Three persistence stacks, chosen by scenario**. PalORM (true AOT, source-generated SQL) / Dapper (call-site-level AOT, hand-written SQL) / EF Core (Migration/LINQ/ChangeTracker ecosystem) coexist equally long-term with no retirement plan; five Store capabilities are fully covered across all three stacks, with behavior guarded by cross-stack parity tests ([ADR-020](docs/decisions/020-persistence-stack-retirement-roadmap.md), [ADR-024](docs/decisions/024-mysql-lease-mutex-divergence-accept.md)); ambient transactions and explicit transaction boundaries are supported.
+**Single PalORM persistence stack (since 6.0.0)**. PalORM (source-generated SQL, true AOT) is the only persistence stack; Outbox / Inbox / Saga / EventLog / Projection / Idempotency / UnitOfWork are fully covered, with ambient and explicit transaction boundaries. The four Dapper packages and five EF Core packages were retired and removed in 6.0.0 ([ADR-043](docs/decisions/043-persistence-single-stack.md)); old versions remain on NuGet/Git history, and migration steps are in the [6.0.0 migration guide](docs/migration/6.0.0-single-stack-palorm.md).
 
-**Deep dialect adaptation**. PostgreSQL read/write splitting + multi-host failover, COPY bulk write, Pipeline single round-trip, LISTEN/NOTIFY push, consistent-hashing sharding, JSONB operators; MySQL multi-host load balancing (FailOver/RoundRobin/LeastConnections) and InnoDB session tuning; SQLite WAL/FTS5/JSON1 across both Dapper and PalORM stacks, including TEXT-primary-key standalone indexes and quoted JSON paths. Connection-string errors fail fast at registration (IPv6 four-quadrant, embedded-port, host-list validation), not deferred to connection time. Multi-tenant filtering (`[TenantAware]`) comes from the PalORM engine (see the [adapter docs](docs/palorm-adapter.md)).
+**Dialect capabilities (PalORM)**. PostgreSQL: LISTEN/NOTIFY Outbox wake-up (`PalOrmPostgreSqlOutboxNotifier`, 5 retry cap + `OnError` observation) and RETURNING/COPY write paths; MySQL: BulkCopy / multi-row INSERT write paths; SQLite: FTS5 full-text search and JSON1 functions (external-content and standalone forms, quoted paths) plus DDL lifecycle extensions. All three dialects use `docs/sql/{dialect}/000_schema.sql` as the DDL source of truth and are exercised by `PalOrmAotProbe` under NativeAOT. Multi-tenant filtering (`[TenantAware]`) comes from the PalORM engine (see the [adapter docs](docs/palorm-adapter.md)).
 
 **Full-pipeline InMemory testing and hosting integration**. All six Store types have InMemory implementations and the default message broker is `NullMessageBroker`, so unit tests need zero external dependencies (`PalDDD.Testing` provides test primitives); the ASP.NET Core integration ships `MapCommand`/`MapQuery` Minimal API endpoint mapping, SSE streaming-read endpoints (`MapStreamQuery`, GET/POST with typed event/id frames, heartbeats and a `Last-Event-ID` entry point), detached stream runs (`AddDetachedStreamRuns` plus start/attach/cancel endpoints), `UsePalExceptionHandler` global exception middleware, `AddPalHealthChecks` health checks, and `AddPalLogging` logging integration.
 
@@ -77,8 +93,8 @@ Pal.DDD standardizes the equality semantics of Entity, allocation-free collectio
 | Solution | Positioning | Pal.DDD's Incremental Value |
 |------|------|:---------------|
 | **MediatR** | In-process command/query dispatch | Adds Outbox, Inbox, Saga, EventLog, Projection, and idempotent execution. Dispatch is the starting point, not the endpoint. Handler registration uses compile-time type constants (`AddPalCommandHandler<T>`) with no assembly scanning; the synchronous-completion path is zero-heap. |
-| **MassTransit / NServiceBus** | Distributed message bus | Not bound to a specific transport. The Outbox adapts to any Broker via the `IMessageBroker` abstraction, and persistence is swappable across three stacks (PalORM/Dapper/EF Core). Message ownership stays on the application side. |
-| **EventStoreDB / Marten** | Event store | Provides the `IEventLog` abstraction; the storage layer can be swapped for PalORM, Dapper, or EF Core implementations, with optimistic concurrency and a globally increasing Position. No vendor lock-in. |
+| **MassTransit / NServiceBus** | Distributed message bus | Not bound to a specific transport. The Outbox adapts to any Broker via the `IMessageBroker` abstraction, and persistence uses the single PalORM stack (since 6.0.0). Message ownership stays on the application side. |
+| **EventStoreDB / Marten** | Event store | Provides the `IEventLog` abstraction; the storage layer is provided by the single PalORM stack (since 6.0.0), with optimistic concurrency and a globally increasing Position. No vendor lock-in. |
 | **ABP Framework** | Full-stack DDD application framework (module system, layered templates, authorization, prebuilt UI conventions) | Pal.DDD delivers only infrastructure primitives: no forced base classes, no directory conventions, no module system; business code stays pure C#. Packages can be adopted incrementally and coexist with an existing Service layer. |
 | **dotnetcore/CAP** | Distributed event bus + local message table (Outbox delivery reliability) | Beyond delivery reliability, it completes the tactical layer: aggregate roots/domain events, Saga compensation orchestration, EventLog, Projection checkpoint resumption, compile-time governance, and the AOT pipeline. |
 | **Hand-written DDD** | Fully custom | Eliminates the repeated implementation of Entity, DomainEvent, Dispatcher, Outbox, and Saga in every project. Infrastructure should not be differentiating code. |
@@ -97,8 +113,7 @@ dotnet add package PalDDD.Base
 dotnet add package PalDDD.Extension
 
 # Pick one persistence adapter
-dotnet add package PalDDD.PalORM.Sqlite       # recommended, full-pipeline Native AOT (or PostgreSql / MySql)
-dotnet add package PalDDD.Dapper.PostgreSql   # classic hand-written SQL (Dapper.AOT interceptors fully enabled)
+dotnet add package PalDDD.PalORM.Sqlite       # full-pipeline Native AOT (or PostgreSql / MySql)
 # Message brokers (optional)
 dotnet add package PalDDD.Messaging.Kafka
 dotnet add package PalDDD.Messaging.RabbitMQ
@@ -109,9 +124,9 @@ Verify with `dotnet list package` — the PalDDD packages should be listed. All 
 | Scenario | Recommended References |
 |------|---------|
 | Learning / Prototyping | Base + Extension + PalORM.Sqlite |
-| Production microservice | Core + CQRS + Transactions + Transactions.EFCore + PalORM.PostgreSql + Messaging.Kafka |
+| Production microservice | Core + CQRS + Transactions + PalORM.PostgreSql + Messaging.Kafka |
 | Domain model only | Core + Serialization |
-| Simple CRUD API | Core + CQRS + Repository.EFCore + Hosting.AspNetCore |
+| Simple CRUD API | Core + CQRS + PalORM.Sqlite + Hosting.AspNetCore |
 
 For precise dependency control, skip the metapackages and reference individual packages from the [Package List](#package-list) (XML form: `<PackageReference Include="PalDDD.Core" />`).
 
@@ -222,7 +237,7 @@ services.AddPalOrmPostgreSql(connectionString);
 services.AddPalOutbox();   // ⚠️ Registers processor/Options ONLY — Store/serializer/Catalog/Broker are
                            // registered by the caller (see usage.md "Use Outbox")
 
-// Command handler: the interceptor atomically writes the Outbox message row on DB commit;
+// Command handler: business write and Outbox message share one transaction (DomainEventOutboxBridge.PersistAsync);
 // OutboxProcessor acquires leases in the background and publishes
 public sealed class CreateOrderHandler(IOrderRepository orders) : ICommandHandler<CreateOrder, OrderId>
 {
@@ -234,15 +249,13 @@ public sealed class CreateOrderHandler(IOrderRepository orders) : ICommandHandle
         return order.Id;                            // At-least-once delivery guaranteed
     }
 }
-// ⚠️ Stack semantics: interceptor Outbox writes are EF Core stack (Repository.EFCore) behavior; the
-// PalORM stack's UnitOfWork.SaveChangesAsync has no ChangeTracker (no-op) — the PalORM path adds
-// outbox messages explicitly on the business side or mixes stacks (ADR-020: EF Core write path +
-// PalORM read path is the official combination).
+// ⚠️ Single-stack semantics (since 6.0.0): PalORM is the only persistence stack. PalOrmUnitOfWork.SaveChangesAsync
+// has no ChangeTracker (no-op) — persist domain events into Outbox in the same transaction through
+// DomainEventOutboxBridge.PersistAsync, or call AddMessageAsync explicitly. Dapper/EF Core adapters are removed (ADR-043).
 
-// Publish-side token fencing (unified across all three stacks): OutboxProcessor holds the lease
-// snapshot (owner, lockedUntil) when calling MarkProcessed/MarkDead — the terminal-write SQL carries
-// AND locked_by = @owner AND locked_until = @until as a dual guard: once the lease is re-acquired by
-// another worker, the stale snapshot's UPDATE affects 0 rows; a late marker cannot override the new holder.
+// Publish-side token fencing (PalORM/InMemory): OutboxProcessor holds the lease snapshot (owner, lockedUntil)
+// when calling MarkProcessed/MarkDead — the terminal-write SQL carries AND locked_by = @owner AND locked_until = @until
+// as a dual guard: once the lease is re-acquired by another worker, the stale snapshot's UPDATE affects 0 rows.
 
 // Consumer-side idempotency: Inbox prevents duplicate processing
 services.AddPalInbox();  // Composite unique constraint on (ConsumerName, MessageId)
@@ -250,9 +263,7 @@ services.AddPalInbox();  // Composite unique constraint on (ConsumerName, Messag
 
 ### Saga: Explicit State Machine + Compensation Orchestration + Timeout Detection
 
-> ⚠️ **Dapper persistence snapshot is mandatory**: without a registered source-generated `JsonTypeInfo<TState>`, `DapperSagaStateStore<TState>`'s `SaveChangesAsync` fails fast with an exception (earlier versions silently wrote business fields as NULL; that data-loss defect is closed). Register via `services.AddPalDapperSagaSnapshot(jsonTypeInfo)`. See [usage.md](docs/usage.md).
->
-> Three-stack snapshot registration: the PalORM stack offers same-semantics convenience registrations `AddPalOrmSqliteSagaSnapshot<TState>` / `AddPalOrmPostgreSqlSagaSnapshot<TState>` / `AddPalOrmMySqlSagaSnapshot<TState>` (missing registration fails fast the same way); the EF Core stack uses `AddPalSagaStateEfCore`. See [usage.md](docs/usage.md) for all three stacks.
+> ⚠️ **PalORM persistence snapshot is mandatory**: without a registered source-generated `JsonTypeInfo<TState>`, `PalOrmSagaStateStore<TState>`'s `SaveChangesAsync` fails fast with an exception. Three-dialect convenience registrations: `services.AddPalOrmSqliteSagaSnapshot<TState>()` / `AddPalOrmPostgreSqlSagaSnapshot<TState>()` / `AddPalOrmMySqlSagaSnapshot<TState>()`. See [usage.md](docs/usage.md).
 
 ```csharp
 public sealed class OrderSaga : Saga<OrderSagaState>
@@ -397,16 +408,10 @@ For full data, the MediumRun formal baselines, and the historical archive, see [
 
 | Layer | Status | Description |
 |----|:--:|------|
-| PalDDD.Core · Serialization · Compression | ✅ | `IsAotCompatible=true` globally inherited (excluding Compression.Native) |
-| PalDDD.Compression.Native | ❌ | P/Invoke native binaries (LZ4/ZStandard), explicit `IsAotCompatible=false` |
-| PalDDD.CQRS · EventLog · Messaging · Projections · DI | ✅ | Same as above |
-| **PalDDD.PalORM + Sqlite / PostgreSql / MySql** | ✅ **True AOT** | Source-generated RowFactory/CommandFactory, `PublishAot=true` verification passed ([PalOrmSample](samples/PalDDD.PalOrmSample/)) |
-| PalDDD.Dapper + PostgreSql / MySql / Sqlite | ✅ Measured | `[module:DapperAot]` enabled — 34 call-site interceptors, three-dialect NativeAOT measured 33/33 (batch EventLog path added 2026-10-21); boundary: bypassing wrappers to raw Dapper API is not AOT-safe |
-| PalDDD.Transactions | ❌ | Saga reflection exception (`IsAotCompatible=false`, see csproj) |
-| **PalDDD.*.EFCore (5 projects)** | ❌ | EF Core client limitations + the Saga reflection exception — a design trade-off, not deprecation; normal use for the EF ecosystem (runtime JIT) |
-| ~~PalDDD.EntityFrameworkCore~~ (old package) | ❌ | ~~Deprecated, source not committed (OBS-068) — distinct from the five current `*.EFCore` projects above~~ |
-| PalDDD.Messaging.Kafka · RabbitMQ | ❌ | Confluent.Kafka / RabbitMQ.Client limitations |
-| PalDDD.Hosting.AspNetCore | ❌ | FrameworkReference limitations |
+| PalDDD.Core · Serialization · Compression · CQRS · EventLog · Idempotency · Projections · Transactions · Messaging · DI · Serialization.Evolution | ✅ supported | `IsAotCompatible=true` inherited globally; AotSample / PalOrmSample CI PublishAot runs cover the main pipeline |
+| **PalDDD.PalORM + Sqlite / PostgreSql / MySql** | ✅ supported | Source-generated RowFactory/CommandFactory; SQLite covered by PalOrmSample, all three dialects by PalOrmAotProbe (CI `palorm-aot-probe`, real PG 18.6 / MySQL 8.4.11) with PublishAot + run |
+| PalDDD.Hosting.AspNetCore · OutboxHealth · Compression.Native · Serialization.MemoryPack | ⚠️ conditional | Documented boundaries (FrameworkReference / P/Invoke / library declaration); see [AOT matrix](docs/aot-matrix.json) and [AOT guide](docs/aot.md) |
+| PalDDD.Messaging.Kafka · RabbitMQ · Extension | ❌ unsupported | Upstream driver / aggregate metapackage limitations; explicit `IsAotCompatible=false` or excluded from metapackage |
 
 `IsAotCompatible=true` + 0 warnings ≠ runtime safety: AOT compatibility claims require `PublishAot` plus running the published binary. See the [AOT guide](docs/aot.md), [persistence AOT status](docs/persistence-aot-status.md), and [PalORM adapter docs](docs/palorm-adapter.md).
 
@@ -431,38 +436,33 @@ For full data, the MediumRun formal baselines, and the historical archive, see [
 | **Idempotency** | `(OperationName, Key)` idempotent execution + result payload caching (Executed/Cached/Skipped), Revision CAS token prevents side-effect re-execution after Completed flip, expired records reclaimable |
 | **Projection** | `IProjectionCheckpointStore` checkpoint persistence, `EventLogReplaySource<T>` full replay, independent of the storage adapter |
 
-### Persistence Adapters
+### Persistence Adapters (single PalORM stack)
 
-> **Three-stack long-term coexistence declaration (2026-09-20 ruling)**: the PalORM / Dapper / EF Core adapters are **equally supported and coexist long-term** — no retirement plan. The choice is by scenario (AOT requirements / SQL control / ecosystem needs), not by which stack is retiring. Five Store capabilities (Outbox / Inbox / Saga / EventLog / Projection Checkpoint) are fully covered across all three stacks with consistent behavior (same lease/fencing/guard contracts, cross-stack behavior guarded by parity tests); explicit declarations of behavioral differences are in [ADR-024](docs/decisions/024-mysql-lease-mutex-divergence-accept.md) and each Store's remarks.
+Since 6.0.0, PalORM is the only persistence stack ([ADR-043](docs/decisions/043-persistence-single-stack.md)); the four Dapper packages and five EF Core packages were removed (old NuGet packages remain deprecated). See the [ADR-043 disposition table](docs/decisions/043-persistence-single-stack.md) and the [6.0.0 migration guide](docs/migration/6.0.0-single-stack-palorm.md).
 
 | Adapter | AOT | Database | Coverage |
 |--------|:--:|:--:|------|
-| **PalDDD.PalORM** | ✅ **True AOT** | PG / MySQL / SQLite | Outbox / Inbox / Saga / EventLog / Projection / **Idempotency** / UnitOfWork (source generation + compile-time SQL, [see adapter docs](docs/palorm-adapter.md)) |
-| PalDDD.Dapper | ✅ Measured | PG / MySQL / SQLite | Same seven capabilities (`[module:DapperAot]` fully enabled; boundary see [AOT Compatibility](#aot-compatibility)) |
-| **PalDDD.*.EFCore** (5 projects) | ❌ Design trade-off | PG / MySQL / SQLite (SqlServer experimental `[Obsolete]`) | Outbox / Inbox / Saga / EventLog / Idempotency / Projection Checkpoint / Repository+UnitOfWork (retained for users who need the **EF ecosystem**: Migration / LINQ queries / Interceptor / ChangeTracker) |
-| ~~PalDDD.EntityFrameworkCore~~ (old package) | ❌ | — | ~~Deprecated, source not committed (OBS-068)~~ |
+| **PalDDD.PalORM + Sqlite / PostgreSql / MySql** | ✅ **True AOT** | PG / MySQL / SQLite | Outbox / Inbox / Saga / EventLog / Projection / Idempotency / UnitOfWork (source generation + compile-time SQL, [see adapter docs](docs/palorm-adapter.md)) |
 
-### Database Dialect Extensions
+### Database Dialect Capabilities
 
-| Dialect | Unique Capabilities |
+| Dialect | Capabilities |
 |------|---------|
-| PostgreSQL | Multi-host failover (Failover primary/standby merge) and read/write splitting (ReadWriteRouter dual data sources: writes to primary + load-balanced replica reads), COPY bulk write, Pipeline single-round-trip batching, LISTEN/NOTIFY event push, consistent-hashing sharding, JSONB operators, soft delete, audit log |
-| MySQL | Multi-host failover (FailOver/RoundRobin/LeastConnections, explicit LoadBalance conflict fail-fast), InnoDB session tuning (lock timeout, isolation level, SQL mode), connection-pool session survival guidance (ConnectionReset=false) |
-| SQLite | WAL mode + PRAGMA optimization (Dapper), FTS5 full-text search (external-content and standalone forms across both stacks), JSON1 functions and quoted paths (both stacks) |
-| All three dialects | Connection-string fail-fast at registration time: IPv6 four-quadrant validation (bracketed/bare forms), embedded-port syntax interception, blank/duplicate host-list entry detection — config errors surface at registration, not at connection time |
+| PostgreSQL | Source-generated SQL; `PalOrmPostgreSqlOutboxNotifier` (LISTEN/NOTIFY wake-up, 5 retry cap + `OnError` observation); RETURNING/COPY write paths |
+| MySQL | Source-generated SQL; BulkCopy / multi-row INSERT write paths; connection strings and pooling configured by the host via `MySqlConnector` |
+| SQLite | FTS5 full-text search (external-content and standalone), JSON1 functions and quoted paths (`PalDDD.PalORM.Sqlite`); DDL lifecycle extensions |
+| All three | DDL source of truth `docs/sql/{postgresql,mysql,sqlite}/000_schema.sql`; NativeAOT verified for all dialects by `PalOrmAotProbe`; Dapper-only dialect extensions were removed or already had PalORM equivalents per [ADR-043](docs/decisions/043-persistence-single-stack.md) |
 
 ## Package List
 
-PalDDD ships 36 packages of its own plus 5 third-party PalORM engine packages (`PalORM.Core` · `PalORM.SourceGen` · `PalORM.PostgreSql` · `PalORM.MySql` · `PalORM.Sqlite`, independent version line). The per-package release list and versions are in the [release package scope](docs/release.md); the current version is authoritative on the [NuGet](https://www.nuget.org/packages/PalDDD.Base) badge and in the [CHANGELOG](CHANGELOG.md).
+PalDDD ships 27 packages of its own plus 5 third-party PalORM engine packages (`PalORM.Core` · `PalORM.SourceGen` · `PalORM.PostgreSql` · `PalORM.MySql` · `PalORM.Sqlite`, independent version line). The per-package release list and versions are in the [release package scope](docs/release.md); the current version is authoritative on the [NuGet](https://www.nuget.org/packages/PalDDD.Base) badge and in the [CHANGELOG](CHANGELOG.md).
 
 | Layer | Packages |
 |----|----|
 | Domain (pure domain layer) | PalDDD.Core · PalDDD.Core.SourceGen · PalDDD.Analyzers · PalDDD.Analyzers.CodeFixes |
 | App-Abstractions | PalDDD.Serialization · PalDDD.Serialization.Evolution · PalDDD.Serialization.MemoryPack · PalDDD.Messaging · PalDDD.Compression · PalDDD.Compression.Native |
 | App-Core | PalDDD.CQRS · PalDDD.EventLog · PalDDD.Idempotency · PalDDD.Projections · PalDDD.Transactions |
-| Infra-PalORM (recommended) | PalDDD.PalORM · PalDDD.PalORM.PostgreSql · PalDDD.PalORM.MySql · PalDDD.PalORM.Sqlite |
-| Infra-Dapper | PalDDD.Dapper · PalDDD.Dapper.PostgreSql · PalDDD.Dapper.MySql · PalDDD.Dapper.Sqlite |
-| Infra-EFCore | PalDDD.Transactions.EFCore · PalDDD.EventLog.EFCore · PalDDD.Idempotency.EFCore · PalDDD.Projections.EFCore · PalDDD.Repository.EFCore |
+| Infra-PalORM (only persistence stack) | PalDDD.PalORM · PalDDD.PalORM.PostgreSql · PalDDD.PalORM.MySql · PalDDD.PalORM.Sqlite |
 | Infra-Serialization | PalDDD.Projections.EventLog |
 | Infra-Messaging | PalDDD.Messaging.Kafka · PalDDD.Messaging.RabbitMQ |
 | Hosting | PalDDD.DependencyInjection · PalDDD.Hosting.AspNetCore |
@@ -471,25 +471,24 @@ PalDDD ships 36 packages of its own plus 5 third-party PalORM engine packages (`
 ## Project Structure
 
 ```
-src/                         38 source projects · Clean Architecture (folders match PalDDD.slnx)
+src/                         29 source projects · Clean Architecture (folders match PalDDD.slnx)
 ├── Domain/                  Core · SourceGen · Analyzers · Analyzers.CodeFixes
 ├── App-Abstractions/        Serialization · Messaging · Compression · Compression.Native
 ├── App-Core/                CQRS · EventLog · Idempotency · Projections · Transactions
-├── Infra-PalORM/            PalORM (true AOT) · PalORM.Sqlite · PalORM.PostgreSql · PalORM.MySql  ← recommended
-├── Infra-Dapper/            Dapper · Dapper.PostgreSql · Dapper.MySql · Dapper.Sqlite (Dapper.AOT enabled)
-├── Infra-EFCore/            EventLog.EFCore · Idempotency.EFCore · Projections.EFCore · Repository.EFCore · Transactions.EFCore
+├── Infra-PalORM/            PalORM (true AOT) · PalORM.Sqlite · PalORM.PostgreSql · PalORM.MySql
 ├── Infra-Serialization/     Projections.EventLog · Serialization.Evolution · Serialization.MemoryPack
 ├── Infra-Messaging/         Messaging.Kafka · Messaging.RabbitMQ
 ├── Hosting/                 DependencyInjection · Hosting.AspNetCore
-└── Metapackages/            Base · Extension · Prompts (Prompts is not a package, IsPackable=false)
+├── Metapackages/            Base · Extension · Aot · Prompts (Prompts not packed, IsPackable=false)
+└── Shared/                  Cross-adapter shared source (FTS/JSON core/Health name dedup)
 
-test/                        16 test projects (TUnit; measurement basis in footnote ¹ at the top)
+test/                        15 test projects (TUnit; measurement basis in footnote ¹ at the top)
 bench/                       BenchmarkDotNet performance benchmarks
-samples/                     PalOrmSample (AOT verification) · ECommerce · MinimalApi · AotSample · DapperAotProbe (experimental probe, not in slnx/CI)
-docs/                        Architecture · Usage guide · Tutorial · ADR
+samples/                     PalOrmSample (AOT verification) · PalOrmAotProbe (three-dialect AOT probe) · ECommerce · MinimalApi · AotSample
+docs/                        Architecture · usage · tutorial · ADR · migration guides
 ```
 
-Dependency direction: Domain → App → Infra → Hosting. Each src/ project corresponds to an independent NuGet package (except Prompts, `IsPackable=false`).
+Dependency direction: Domain → App → Infra → Hosting. Each packable src/ project maps to one NuGet package (Prompts / OutboxHealth are explicitly `IsPackable=false`).
 
 ```mermaid
 flowchart TB
@@ -502,14 +501,10 @@ flowchart TB
     Messaging --> Transactions
     CQRS --> DI[DI + Hosting]
     Messaging --> DI
-    Transactions --> PalORM["PalORM (true AOT)"]
+    Transactions --> PalORM["PalORM (only persistence stack)"]
     EventLog --> PalORM
     Projections --> PalORM
     Idempotency --> PalORM
-    Transactions --> Dapper["Dapper (capability parity)"]
-    EventLog --> Dapper
-    Projections --> Dapper
-    Idempotency --> Dapper
     PalORM --> PG[PostgreSql]
     PalORM --> MySQL
     PalORM --> SQLite
@@ -520,7 +515,7 @@ flowchart TB
 | Document | Description |
 |------|------|
 | [Architecture](docs/architecture.md) | Layering, dependency direction, project responsibilities |
-| [Feature Panorama](docs/features.md) | Full feature inventory across all 38 projects (source-derived, with type anchors) |
+| [Feature Panorama](docs/features.md) | Full feature inventory across all 29 source projects (source-derived, with type anchors) |
 | [Usage Guide](docs/usage.md) | Complete code examples for each component |
 | [Tutorial](docs/tutorial.md) | Build a DDD application from scratch |
 | [Idempotency Rationale](docs/idempotency-rationale.md) | Why it is designed this way: trade-offs and boundaries |
@@ -534,6 +529,7 @@ flowchart TB
 | [Development](docs/development.md) | Dev environment, Git hooks, test running |
 | [Architecture Decisions](docs/decisions/) | 49 ADRs |
 | [Deployment Performance Knobs](docs/deployment-performance.md) | GC mode / PG·MySQL server knobs with measured trade-offs |
+| [6.0.0 Migration Guide](docs/migration/6.0.0-single-stack-palorm.md) | Dapper/EF Core → PalORM single-stack migration, DDL and behavior differences |
 | [Changelog](CHANGELOG.md) | Version history (consumer-facing changes + engineering appendix) |
 
 ## FAQ
@@ -548,8 +544,8 @@ Pal.DDD is a library, not a host — it ships and enables no authentication/auth
 **What is the relationship with MediatR?**
 MediatR is an in-process command dispatcher. Pal.DDD ships an equivalent Dispatcher + PipelineBehavior, and on top of that provides Outbox, Inbox, Saga, EventLog, and Projection. If you only need command dispatch, the CQRS layer can replace MediatR; if you also need reliable message delivery and Saga orchestration, Pal.DDD provides the entire chain. For the relationship with MassTransit, see the [comparison table](#comparison-with-existing-solutions): the framework does not bind a transport — the Outbox adapts to any Broker via the `IMessageBroker` abstraction.
 
-**What is the relationship with EF Core? How to choose between the three persistence stacks?**
-Coexist, not replace. EF Core handles object-relational mapping and queries; Pal.DDD handles DDD tactical patterns. The three stacks are equally supported and coexist long-term (2026-09-20 ruling). Pick by primary need: AOT publishing + compile-time type safety → **PalORM** (source-generated SQL, true AOT); maximum SQL control or existing Dapper code → **Dapper** (call-site-level AOT, three-dialect measured); the **EF Core ecosystem** (Migration, LINQ, Interceptor, ChangeTracker) → the **EF Core** five projects. The three can be mixed in one project: PalORM for the write path (Outbox/Saga) + EF Core for the read path (Projection) is the official combination.
+**What is the relationship with Dapper / EF Core?**
+Since 6.0.0, Pal.DDD ships only the PalORM persistence stack; the four Dapper packages and five EF Core packages were removed from current source and releases ([ADR-043](docs/decisions/043-persistence-single-stack.md)). Projects still on 5.x can keep using old versions; upgrade steps, column naming/time encoding/status enum/DDL differences are in the [6.0.0 migration guide](docs/migration/6.0.0-single-stack-palorm.md). Pal.DDD does not take over ORM/query ecosystems; domain persistence uses PalORM or the application's own repositories/queries.
 
 **Can it be adopted incrementally into an existing project?**
 Yes. Every NuGet package is independently installable: start with `PalDDD.Base` (domain primitives), gradually introduce the CQRS Dispatcher alongside your existing Service layer, and add Outbox or Saga as needed — no one-shot rewrite. Legacy code keeps using MediatR, new features use Pal.DDD, and both coexist without conflict.
@@ -561,7 +557,7 @@ It relies on .NET 11 static features (JsonSerializerContext source-generation en
 Does not support .NET 8/9/10 (single target net11.0). Three AOT limitations (honestly declared via source `[RequiresDynamicCode]`): ① Saga ChildSaga child-flow dispatch (`MakeGenericMethod`/`MakeGenericType`, see `Saga.cs`) and ② dynamic event routing share the same root; ③ `ISpecification.Compile()` expression-tree compilation is unsupported under Native AOT — in AOT scenarios use `ToExpression()` and pass it to your query provider (the in-memory path `IsSatisfiedBy` uses `Expression.Compile`, unsupported under Native AOT). No built-in EventStore snapshot mechanism — projects that need a snapshot strategy must implement it themselves. CQRS pipeline note: the parameterless open-generic `AddPalPipelineBehaviors()` triggers `AotCannotCreateGenericValueType` for value-type responses under Native AOT; AOT apps use `AddPalCommandHandler<T...>` or the explicit `AddPalPipelineBehaviors<TRequest, TResponse>()` (the two registrations are first-wins and mutually exclusive).
 
 **Who is using it in production?**
-Current version v5.0.0 (`5.0.0`, SemVer major, promoted from `5.0.0-preview.1` on 2026-11-24 with pre-release preparations complete (tag and NuGet publishing await explicit authorization); public API snapshot +468/−64: `AddPalFullStack` extension and the `MySqlLeasePolicy` class removed, `SagaState.ExecutedStepKeys` changed to `List<string>` (ADR-035), `AddPalOrm*` extension signatures and several ctor/method signatures changed (migration notes in the `[5.0.0]` and `[5.0.0-preview.1]` sections of CHANGELOG); license relicensed AGPL-3.0-or-later → Apache-2.0 (ADR-036; previously published versions remain under MIT/AGPL as published, see the License section); new SSE streaming reads (ADR-030), detached stream resume (ADR-031), SQLite FTS5/JSON1 dual-stack API (ADR-032), Outbox Auto batch delivery (ADR-033) and four performance migrations (ADR-034); dependencies fully refreshed (.NET 11 GA `11.0.0` + PalORM `6.9.0` + TUnit `1.87.12`)). The core layers (Entity, DomainEvent, CQRS Dispatcher, Outbox, Inbox) have been validated in the integration test suites of multiple internal projects; the test measurement basis is in footnote ¹ at the top. If you implement custom stores/extensions, read the CHANGELOG migration notes before upgrading. You are welcome to try it in non-production environments and provide feedback.
+The current development version is 6.0.0 (`VersionPrefix=6.0.0` in `Directory.Build.props`; release preparation is complete, tag and NuGet publishing await explicit authorization). The main 6.0.0 changes are convergence to a single PalORM persistence stack (removing the four Dapper and five EF Core packages), wiring the command dispatch and Saga transition observability spans, doc-truth single-source gates, and the three-dialect NativeAOT probe; read [CHANGELOG](CHANGELOG.md) and the [migration guide](docs/migration/6.0.0-single-stack-palorm.md) before upgrading. The previous published version is 5.0.0 (2026-11-25, Apache-2.0, tag `v5.0.0`). You are welcome to try it in non-production environments and provide feedback.
 
 ## Contributing
 

@@ -15,10 +15,10 @@
 | `test-change-guard` | 只改 test/ 不改 src/ 的拦截（豁免 `ALLOW_TEST_ONLY_CHANGE=1`） |
 | `xml-guard` | 暂存 XML 良构性 |
 | `verify-conventions` | V5 TODO · V8 模板段 · V9 命令引用 · V10 文档互链 · V11 决策文档 · V12 私网 IP · V31 AGENTS.md 行数预算 |
-| `dapper-param-guard` | 匿名 Dapper 参数枚举直传（PG 拒绝形态） |
 | `config-policy` | dependabot 词表 / Directory.Build Exec 副作用 / Actions 钉 SHA / CI requirements 平台标记 |
 | `license-policy` | 依赖许可白名单（deny-by-default）+ 包级禁令 + gap 台账 |
 | `count-audit` | README/docs 计数声明 ↔ 源码推导（16 项）对账 |
+| `doc-truth` | 文档 marker 区块单源生成/校验（版本徽章/概览计数/AOT 矩阵摘要/包表；`--write` 修复） |
 | `new-skip-guard` | test/** 新增 Skip 标注净增拦截（豁免须带到期日） |
 | `agent-sample` | 参考样本断言回归（退出码非零即拦截） |
 | `declaration-guard` | src 决策声明注释净删除拦截（暂存集含决策文档即放行） |

@@ -9,21 +9,22 @@ namespace PalDDD.Transactions;
 /// </summary>
 /// <remarks>
 /// <para>
-/// EF Core 用户由 <c>OutboxDomainEventInterceptor</c> 自动完成收集、序列化、同事务写入；
-/// Dapper/PalORM 没有 SaveChanges 钩子，此前需要自行查找 catalog、序列化、提取追踪字段
-/// 并清理事件——漏一步就是静默丢事件。本类把这条链路收敛为一次调用：
+/// 6.0.0 起持久化唯一栈为 PalORM，没有 SaveChanges 自动钩子；应用需要自行查找 catalog、
+/// 序列化、提取追踪字段并清理事件——漏一步就是静默丢事件。本类把这条链路收敛为一次调用：
 /// </para>
 /// <code>
 /// await using var uow = ...;                 // 同一事务
 /// await uow.BeginTransactionAsync(ct);
-/// await db.ExecuteAsync(...);                // 业务写
-/// await bridge.PersistAsync([order], outboxStore, ct); // 事件落 outbox + 清理
+/// await session.ExecuteAsync(...);           // 业务写（PalORM）
+/// await bridge.PersistAsync([order], outboxStore, ct); // 事件落 outbox
 /// await uow.CommitAsync(ct);
+/// DomainEventOutboxBridge.ClearDomainEvents([order]);  // 提交成功后清理事件
 /// </code>
 /// <para>
-/// <b>原子性</b>：本类只负责「构造消息 + 写 store + 清事件」，不开启事务。调用方必须让
+/// <b>原子性</b>：本类只负责「构造消息 + 写 store」，不开启事务，也不在写 store 后清理
+/// 聚合事件（由调用方在事务提交成功后调用 <see cref="ClearDomainEvents"/>）。调用方必须让
 /// 业务写入与 <see cref="PersistAsync"/> 处于同一 <c>IUnitOfWork</c> 事务，否则与
-/// 「先写库后发消息」的双写问题同构。EF Core 路径不要用本类——拦截器已覆盖。
+/// 「先写库后发消息」的双写问题同构。
 /// </para>
 /// <para>
 /// AOT：纯静态序列化调用（IMessageSerializer/IMessageCatalog 均为注入接口），零反射。

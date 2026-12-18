@@ -4,9 +4,9 @@
     <OutputType>Exe</OutputType>
     <IsPackable>false</IsPackable>
     <!-- CA1031: verify-persist 的 catch Exception 是验证语义(任何异常=该项 FAIL 记录);
-         CA1303:工具项目中文输出;DAP005:基座建表用 raw Dapper 调用未启用 DapperAot(工具非生产);
+         CA1303:工具项目中文输出:基座建表用 raw Dapper 调用未启用 DapperAot(工具非生产);
          CA1812:DI 泛型注册实例化的 handler/behavior 分析器不可见(FeatureBenchmarks 假阳性) -->
-    <NoWarn>$(NoWarn);CA1034;CA1822;CA2007;CA1031;CA1303;DAP005;CA1812</NoWarn>
+    <NoWarn>$(NoWarn);CA1034;CA1822;CA2007;CA1031;CA1303;CA1812</NoWarn>
     <!-- RunAnalyzersDuringBuild=false 移除（2026-10-08 审计对齐）：原值使 BDN 0.15.7+ 的
          Roslyn 用法分析器（基准类结构/[Params]/单一 baseline 校验）失效；NoWarn 清单已显式
          豁免工具项目噪声，分析器保持开启吃 BDN 诊断面 -->
@@ -37,17 +37,11 @@
     <ProjectReference Include="..\..\src\PalDDD.Messaging.RabbitMQ\PalDDD.Messaging.RabbitMQ.csproj" />
     <ProjectReference Include="..\..\src\PalDDD.Transactions\PalDDD.Transactions.csproj" />
     <ProjectReference Include="..\..\src\PalDDD.EventLog\PalDDD.EventLog.csproj" />
-    <ProjectReference Include="..\..\src\PalDDD.Dapper\PalDDD.Dapper.csproj" />
     <ProjectReference Include="..\..\src\PalDDD.PalORM\PalDDD.PalORM.csproj" />
     <ProjectReference Include="..\..\src\PalDDD.PalORM.Sqlite\PalDDD.PalORM.Sqlite.csproj" />
     <ProjectReference Include="..\..\src\PalDDD.PalORM.PostgreSql\PalDDD.PalORM.PostgreSql.csproj" />
     <ProjectReference Include="..\..\src\PalDDD.PalORM.MySql\PalDDD.PalORM.MySql.csproj" />
     <ProjectReference Include="..\..\src\PalDDD.Idempotency\PalDDD.Idempotency.csproj" />
-    <ProjectReference Include="..\..\src\PalDDD.Transactions.EFCore\PalDDD.Transactions.EFCore.csproj" />
-    <ProjectReference Include="..\..\src\PalDDD.EventLog.EFCore\PalDDD.EventLog.EFCore.csproj" />
-    <ProjectReference Include="..\..\src\PalDDD.Idempotency.EFCore\PalDDD.Idempotency.EFCore.csproj" />
-    <ProjectReference Include="..\..\src\PalDDD.Dapper.PostgreSql\PalDDD.Dapper.PostgreSql.csproj" />
-    <ProjectReference Include="..\..\src\PalDDD.Dapper.Sqlite\PalDDD.Dapper.Sqlite.csproj" />
     <!-- 2026-10-08 缺口清单第⑦项：远程方言车道引用——TestEnvironment 镜像单一真源
          （postgres:18-alpine / mysql:8.4 默认），Testing 仅依赖 Core 无包拖带 -->
     <ProjectReference Include="..\..\test\PalDDD.Testing\PalDDD.Testing.csproj" />
@@ -55,7 +49,6 @@
 
   <ItemGroup>
     <PackageReference Include="BenchmarkDotNet" />
-    <PackageReference Include="Microsoft.EntityFrameworkCore.Sqlite" />
     <!-- 2026-10-08：Microsoft.Extensions.DependencyInjection 显式引用随 FrameworkReference
          引入被 NU1510 判冗余移除（Framework 自带 DI 抽象面） -->
     <!-- 远程方言车道（persist-pg/persist-mysql 入口）：容器与驱动对齐 dialect-probe -->

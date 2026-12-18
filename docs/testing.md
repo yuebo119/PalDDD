@@ -29,9 +29,9 @@
 
 ## 〇、InMemory 实现族定位（2026-08-26 精炼轮声明）
 
-六个 InMemory 实现（Outbox/Inbox/SagaState/EventLog/Idempotency/Checkpoint）**刻意分散在各抽象包内**（`AddPalDDD` 引 Transactions 即得 InMemoryOutboxStore），不集中为独立 PalDDD.InMemory 包。理由：单元测试/原型零依赖直达（一跳引用）；集中包会形成对全部五个抽象包的反向汇聚依赖（版本耦合 + 测试项目两跳引用）。定位：**单元测试与原型的默认实现**，非生产实现——生产语义请用三栈之一（PalORM AOT 主线 / Dapper 调用点级 AOT / EFCore 生态线，见 ADR-020 2026-09-13 修订）。
+六个 InMemory 实现（Outbox/Inbox/SagaState/EventLog/Idempotency/Checkpoint）**刻意分散在各抽象包内**（`AddPalDDD` 引 Transactions 即得 InMemoryOutboxStore），不集中为独立 PalDDD.InMemory 包。理由：单元测试/原型零依赖直达（一跳引用）；集中包会形成对全部五个抽象包的反向汇聚依赖（版本耦合 + 测试项目两跳引用）。定位：**单元测试与原型的默认实现**，非生产实现——生产语义请用 PalORM 持久化栈（6.0.0 起唯一栈，ADR-043；旧 Dapper/EF Core 栈已删除）。
 
-> **三栈行为对齐（3.1.0）**：`InMemoryOutboxStore.MarkProcessed` 对**从未租约**的消息由静默忽略改为正常标记（此前比生产三栈更严格，会让测试与生产行为背离）；对已被其他 worker 重租的消息仍拒绝标记（僵尸标记保护由引用相等性检查承载，未受影响）。Dapper 侧同版对齐：`MarkProcessed` 被租约 token 拒阻时不再清空入参消息对象的租约字段。
+> **历史栈行为对齐（3.1.0，5.x 记录）**：`InMemoryOutboxStore.MarkProcessed` 对**从未租约**的消息由静默忽略改为正常标记（此前比生产三栈更严格，会让测试与生产行为背离）；对已被其他 worker 重租的消息仍拒绝标记（僵尸标记保护由引用相等性检查承载，未受影响）。Dapper 侧同版对齐：`MarkProcessed` 被租约 token 拒阻时不再清空入参消息对象的租约字段。
 
 ---
 
@@ -65,7 +65,7 @@
                           └────────────────────┘
 ```
 
-### 测试项目清单（16 个）
+### 测试项目清单（15 个）
 
 | 项目 | 类型 | 职责 |
 |------|------|------|
@@ -78,11 +78,10 @@
 | `PalDDD.Messaging.Tests` | 单元 | IMessageBroker InMemory 实现 + MessageCatalog |
 | `PalDDD.Serialization.Tests` | 单元 | IMessageSerializer + MessageEvolutionPipeline + SchemaVersion |
 | `PalDDD.DependencyInjection.Tests` | 单元 | **ArchitectureBoundaryTests 39 方法机械守护** + DI 注册规范 |
-| `PalDDD.Repository.EFCore.Tests` | 集成 | UnitOfWork + OutboxDomainEventInterceptor Scoped |
 | `PalDDD.Hosting.AspNetCore.Tests` | 集成 | ExceptionMiddleware + AspNetCore 中间件链 |
-| `PalDDD.Integration.Tests` | 集成 | Testcontainers 真库（PG/MySQL/SQLite）+ OutboxDbContext 全链路 + Idempotency + PublicApiSnapshot（公共 API 快照） |
+| `PalDDD.Integration.Tests` | 集成 | 跨栈契约矩阵（InMemory+PalORM SQLite）+ 评审回归锁 + Idempotency + PublicApiSnapshot（公共 API 快照） |
 | `PalDDD.Messaging.Integration.Tests` | 集成 | Testcontainers 真库（RabbitMQ/Kafka）+ Broker 抽象对称 |
-| `PalDDD.PalORM.Tests` | 集成 | PalORM 6 Store + 跨方言（SQLite/PG/MySQL）+ 并发竞争 |
+| `PalDDD.PalORM.Tests` | 集成 | PalORM 6 Store + 跨方言（SQLite/PG/MySQL，MultiDialectTests 供 CI dialect-probe）+ 并发竞争 |
 | `PalDDD.Compression.Tests` | 单元 + 集成 | 系统压缩器往返（Brotli/GZip/Deflate）+ Native（LZ4/ZStandard） |
 | `PalDDD.Analyzers.Tests` | 单元 | PDDD001-015 编译期诊断负向测试 |
 
@@ -261,9 +260,9 @@ finally { DomainEvent.TimeProvider = TimeProvider.System; }
 | CQRS 分发链（零行为 vs 单直通行为） | — | ✅ | `--app`（2026-10-08 缺口补齐） | ✅ |
 | 消息序列化（源生成 JSON 序列化/反序列化/Catalog 查找） | — | ✅ | `--app`（2026-10-08 缺口补齐） | ✅ |
 | Outbox 吞吐 | ✅ | ✅ | `--infra` | ✅ |
-| Outbox 并发租约争用（N worker=1/2/4/8，InMemory 簿记层 + Dapper SQLite 真库层，每 wave 零重复不变量守卫） | — | ✅ | `--concurrency`（2026-10-08 缺口补齐） | ✅ |
+| Outbox 并发租约争用（N worker=1/2/4/8，InMemory 簿记层，每 wave 零重复不变量守卫） | — | ✅ | `--concurrency` | ✅ |
 | Inbox 编排层（InMemory：首投/重复拒绝/完整生命周期） | — | ✅ | `--infra`（2026-10-08 缺口补齐） | ✅ |
-| PG/MySQL 网络真库 Dapper + PalORM Outbox/EventLog/Idempotency（吞吐 + 并发 wave；Testcontainers 或 wslc 外部实例双路径） | — | ✅ | `--persist-pg` / `--persist-mysql`（2026-10-08 双栈真跑完成 + 2026-10-09 EventLog/Idempotency 口袋补齐：wslc 路径 `PALDDD_BENCH_PG_CONN`/`PALDDD_BENCH_MYSQL_CONN` + palddd_bench 库名守卫；Testcontainers 路径留给 Docker 环境，容器不可达报错退出码 2） | ✅（数字、MySQL 双栈死锁实录与 PalORM 会话非线程安全实录见 performance.md；吞吐类覆盖三 Store 能力，类名沿用 Outbox 见账本注） |
+| PG/MySQL 网络真库 PalORM Outbox/EventLog/Idempotency（吞吐 + 并发 wave；Testcontainers 或 wslc 外部实例双路径） | — | ✅ | `--persist-pg` / `--persist-mysql`（`PALDDD_BENCH_PG_CONN`/`PALDDD_BENCH_MYSQL_CONN` + palddd_bench 库名守卫；6.0.0 起仅 PalORM 栈） | ✅（历史 5.x 三栈数字见 performance.md） |
 | EF 栈租约 SQL 形态（JOIN 派生表 SKIP LOCKED 互斥验证，MySQL） | — | ✅ | `--persist-mysql`（2026-10-09；EF 栈级车道待上游 Provider 出 EF 11 rc 配套版，SQL 形态为其等价物） | ✅（零死锁+互斥不变量+1.75× 加速，已补记 ADR-024） |
 | PG 方言特性（Pipeline 单往返批处理/读写分离路由/LISTEN-NOTIFY 往返） | — | ✅ | `--persist-pg`（2026-10-09；COPY 隐含在种子路径） | ✅ |
 | Projection 吞吐（处理器全周期 + 断点存储直测，InMemory） | — | ✅ | `--coverage`（2026-10-08 缺口补齐） | ✅ |
@@ -278,10 +277,9 @@ finally { DomainEvent.TimeProvider = TimeProvider.System; }
 | 外部对比·CAP（DotNetCore.CAP 10.1.0，RabbitMQ 传输 + MySQL cap.published，同语义路径对位） | — | ✅ | `dotnet run scripts/bench-compare.cs` + `PALDDD_BENCH_CAP_MYSQL`/`PALDDD_BENCH_CAP_RABBIT`（同一运行器；CAP 为环境变量 opt-in，无 env 自动跳过） | ✅（数字见 performance.md「外部对比」段） |
 | EventLog 写入 | ✅ | ✅ | `--infra` | ✅ |
 | SagaState 持久化 | ✅ | ✅ | `--infra` | ✅ |
-| SQL 生成（Dapper） | ✅ | ✅ | `--infra` | ✅ |
 | 配置初始化 | ✅ | ✅ | `--infra` | ✅ |
 | 压缩编解码（Brotli/GZip/Deflate/LZ4/ZStandard，16KB 同负载） | — | ✅ | `--compression`（单车道 A/B）·`--infra`（五算法同 Provider 对照） | ✅ |
-| 持久化三栈批量（Dapper/PalOrm/EfCore 真库） | — | ✅ | `--persist` / `--persist-medium`（Lease 锚） | ✅ |
+| 持久化（PalORM SQLite） | — | ✅ | `--persist` / `--persist-medium`（Lease 锚） | ✅ |
 | Saga 编排车道（Normal 基线 / FanOut） | — | ✅ | `--saga` | ✅ |
 
 > **「BDN 正式」的口径（2026-10-08 起生效）**：指 InProcess 显式 job 模式产出的正式报告（上表入口列）。默认 Switcher 入口（`dotnet run --project bench/...` 不带参数）在 BDN 0.15.8 时代因 net11-rc moniker 不被 DotNetSdkValidator 识别于本工具链不可用（根因与绕行详见 `Program.cs` 头注）；**2026-10-17 升位 BDN 0.16.0-preview.2 后默认入口已恢复**（`--list` 实测 exit 0 全量列出），显式 InProcess 路径保留为正式报告口径（MediumRun/InProcess 作业形态是刻意配置）。
@@ -307,7 +305,7 @@ finally { DomainEvent.TimeProvider = TimeProvider.System; }
 
 ### 4.1 DDD 实际偏好（与 ORM 不同）
 
-> **2026-10-08 更新**：类级 `[ShortRunJob]` 已全部移除——BDN 0.15.8 对 jobs 是 union 不去重，类级 job 与模式级 ManualConfig 叠加出双 job，CsProj 工具链 job 在 net11-rc moniker 上触发 DotNetSdkValidator 崩溃（`--persist` 五十四轮先例同款，详见 `bench/PalDDD.Benchmarks/Program.cs` 头注）。运行口径统一由模式级显式 job 提供，**30 个基准类**（Framework 5 + App 2 + Infra 7 + Persistence 3 + SagaLane 1 + Concurrency 2 + Remote 5 + Coverage 5）全量可出正式报告（2026-10-08/09 缺口补齐轮新增：CQRS 分发链、消息序列化、Outbox N worker 租约争用、Inbox 编排层、PG/MySQL 网络真库 Dapper+PalORM 双栈、EF 租约 SQL 形态、PG 方言特性、Projection 吞吐、消息演化、Specification 内存路径、Hosting 每请求开销、端到端链路）。
+> **2026-10-08 更新**：类级 `[ShortRunJob]` 已全部移除——BDN 0.15.8 对 jobs 是 union 不去重，类级 job 与模式级 ManualConfig 叠加出双 job，CsProj 工具链 job 在 net11-rc moniker 上触发 DotNetSdkValidator 崩溃（`--persist` 五十四轮先例同款，详见 `bench/PalDDD.Benchmarks/Program.cs` 头注）。运行口径统一由模式级显式 job 提供，**22 个本地基准类 / 17 条车道**（6.0.0 单栈清理后）全量可出正式报告，入口与采样档单一真源为 `bench/bench-registry.json`，`scripts/perf-registry-check.cs` 对账；Dapper/EF Core 专用基准、持久化探针与旧车道随栈退役移除（历史数字见 [性能记录](performance.md)）。
 
 | 配置 | DDD 使用场景 | ORM 使用场景 |
 |------|------------|------|
@@ -426,16 +424,16 @@ dotnet run --project bench/PalDDD.Benchmarks -- --smoke | tee /tmp/after.txt
 |------|:---:|---------|
 | `src/PalDDD.Core/*.cs` 反射用法 | 高 | `dotnet publish -p:PublishAot=true`（AOT 核心层项目） |
 | `System.Text.Json` 相关 | 高 | 确认 `[JsonSerializable]` context 存在 + `JsonSerializerIsReflectionEnabledByDefault=false` |
-| `src/PalDDD.Transactions/*.cs` Saga 反射 | 中 | 已带 `[RequiresDynamicCode]` 标注，项目显式 `IsAotCompatible=false` |
+| `src/PalDDD.Transactions/*.cs` Saga 子流程 | 低 | T3-01~T3-04 已消除 Saga 反射分派（`IChildSagaRuntime`），Transactions 列为 supported；AotSample ChildSaga 链路 CI 实跑 |
 | 新增 `[GenerateMessage]` 类型 | 低 | SourceGen 自动 emit JsonTypeInfo |
-| 新增 EF Core/Kafka 适配器 | 高 | 必须显式 `IsAotCompatible=false`（设计本意，ArchitectureBoundaryTests 强制） |
+| 新增 Kafka/RabbitMQ 适配器 | 高 | 必须显式 `IsAotCompatible=false`（设计本意，ArchitectureBoundaryTests 强制） |
 
 ### AOT 分层验证矩阵（DDD 特色）
 
 | 层 | 项目数 | AOT 策略 | 验证 |
 |----|:------:|---------|------|
-| **AOT 核心层** | 显式 8（PalORM×4+Dapper×4）+ 继承 true 14（无 csproj 覆盖即继承全局 true） | `IsAotCompatible=true` | CI aot-verify（PalOrmSample + AotSample 双 sample publish + 实跑二进制）全绿 |
-| **非 AOT 适配器层** | 14 | 显式 `IsAotCompatible=false`（设计本意） | ArchitectureBoundaryTests `InfrastructureAdapters_AreExplicitlyNonAot` 强制 |
+| **AOT 支持/条件层** | 以 `docs/aot-matrix.json` 为单一事实源（29 条目） | `IsAotCompatible=true` 或已记录 conditional 边界 | CI aot-verify（PalOrmSample、AotSample、AotMetapackageSample、CompressionNativeAotProbe）+ palorm-aot-probe（真实 PG/MySQL）；ArchitectureBoundaryTests 强制声明一致性 |
+| **非 AOT 适配层** | Kafka / RabbitMQ / Extension 等 | 显式 `IsAotCompatible=false` 或排除出元包 | `scripts/aot-matrix.cs` + ArchitectureBoundaryTests |
 
 ---
 
@@ -445,10 +443,10 @@ dotnet run --project bench/PalDDD.Benchmarks -- --smoke | tee /tmp/after.txt
 
 | Workflow | 触发条件 | 作用 |
 |----------|---------|------|
-| `ci.yml` build-and-test | 每次 push（main/dev/tag）/PR + workflow_dispatch | vuln-scan → restore → build → format-verify → 逐项目 test（MTP 一次一项目）→ secret-scan/dapper-param-guard/doc-consistency → encoding-gate/tech-debt/test-gate 循环 → gate（G22/G23/G24）→ gate-audit --inventory → gate-lite |
-| `ci.yml` aot-verify | 同上 | PalOrmSample + AotSample **双 sample** publish `-p:PublishAot=true` + 实跑 native 二进制 |
+| `ci.yml` build-and-test | 每次 push（main/dev/tag）/PR + workflow_dispatch | vuln-scan → restore → build → format-verify → 逐项目 test（MTP 一次一项目）→ secret-scan/doc-consistency/license-policy/count-audit/doc-truth → encoding-gate/tech-debt/test-gate 循环 → gate（G22/G23/G24）→ gate-audit --inventory → gate-lite |
+| `ci.yml` aot-verify / palorm-aot-probe | 同上 | AotSample、PalOrmSample、AotMetapackageSample、CompressionNativeAotProbe PublishAot 并实跑；palorm-aot-probe 在真实 PG 18.6 / MySQL 8.4.11 上实跑 PalORM 三方言六组件 + UnitOfWork |
 | `ci.yml` coverage | 同上 | 全局行覆盖率阈值 0.70 + 单模块降幅 ≤5pp（`coverage-baseline.json`） |
-| `ci.yml` dialect-probe | push/PR，路径门控（仅 Store/SQL/DDL/映射面变更；PR 全跑） | DialectProbeTests（Testcontainers PG/MySQL 真库） |
+| `ci.yml` dialect-probe | push/PR，路径门控（PalORM Stores/SQL/DDL 变更；PR 全跑） | `PalOrm*MultiDialectTests`（Testcontainers PG/MySQL 真库） |
 | `codeql.yml` | push（main/dev）/PR + 每周一 schedule + workflow_dispatch | CodeQL 静态安全分析 |
 | `perf-gate.yml`（待实施） | 每周日 + `[perf]` PR | Smoke 基线 + 回归检测 |
 | `mutation.yml` | 每周一 schedule + workflow_dispatch | Stryker 两个 curated 基线（Compression / Transactions lease），break 95，JSON/HTML artifact |

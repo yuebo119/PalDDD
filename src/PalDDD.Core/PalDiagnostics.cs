@@ -43,8 +43,8 @@ public static class PalActivitySource
     }
 
     /// <summary>创建命令分派 Activity</summary>
-    /// <remarks>ITM-627：当前无内部发射点（`Dispatcher.SendAsync` 未接线），保留供外部集成；
-    /// 需命令分发 span 的宿主可自行调用本方法。若后续在框架内接线，请同步 README/architecture 口径。
+    /// <remarks>M1-09 起已在 `Dispatcher.ExecutePipelineAsync`（命令/查询分发入口）接线；
+    /// 标签为请求/处理器类型名（低基数），无监听器时短路零分配。
     /// T2-12：无监听器时短路——通用 <c>Start</c> 的 params 元组数组在实参构造期分配，
     /// 三元运算符的真分支才求值，短路后无监听器零分配。</remarks>
     public static Activity? StartCommandDispatch(string commandName, string handlerName)
@@ -62,8 +62,8 @@ public static class PalActivitySource
             : null;
 
     /// <summary>创建 Saga 转换 Activity</summary>
-    /// <remarks>ITM-627：当前无内部发射点（`SagaProcessor` 未接线），保留供外部集成；
-    /// 需 Saga 转换 span 的宿主可自行调用本方法。若后续在框架内接线，请同步 README/architecture 口径。
+    /// <remarks>M1-09 起已在 `Saga&lt;TState&gt;.ProcessEventAsync` / `HandleEventAsync`（真实状态转换点）
+    /// 接线；标签为 Saga 类型名 + from/to 状态名（低基数），无监听器时短路零分配。
     /// T2-12：无监听器短路，同 <see cref="StartCommandDispatch"/>。</remarks>
     public static Activity? StartSagaTransition(string sagaType, string fromState, string toState)
         => Source.HasListeners()

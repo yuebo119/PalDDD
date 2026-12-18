@@ -232,10 +232,6 @@
          四包零直接引用 + 全解决方案 include-transitive 传递图零命中,删除(区别于二十五轮误删案:
          该案为活传递钉扎,本案 include-transitive 实锤)；2026-10-11 三升 rc.2 已发（26504.105 批，
          全钉扎同批，flatcontainer 逐包验证后替换） -->
-    <PackageVersion Include="Microsoft.EntityFrameworkCore" Version="11.0.1" />
-    <PackageVersion Include="Microsoft.EntityFrameworkCore.InMemory" Version="11.0.1" />
-    <PackageVersion Include="Microsoft.EntityFrameworkCore.Relational" Version="11.0.1" />
-    <PackageVersion Include="Microsoft.EntityFrameworkCore.Sqlite" Version="11.0.1" />
     <!-- DI 扩展依赖 (.NET 11 rc.3) — 这些包在 net11.0 下自动可用，csproj 中不再显式引用 -->
     <PackageVersion Include="Microsoft.Extensions.Hosting.Abstractions" Version="11.0.1" />
     <PackageVersion Include="Microsoft.Extensions.DependencyInjection.Abstractions" Version="11.0.1" />
@@ -247,13 +243,11 @@
     <!-- ByteAether.Ulid — 时间排序唯一标识符（AOT 兼容 · RFC 9562 合规） -->
     <PackageVersion Include="ByteAether.Ulid" Version="1.4.3" />
     <!-- Dapper 适配器 — SQLite / PostgreSQL / MySQL（AOT 兼容）。2.1.86（ITM-809，2026-09-19 补丁级升级） -->
-    <PackageVersion Include="Dapper" Version="2.1.100" />
     <!-- Dapper.AOT 1.1.0（2026-09-13 升级探针实证）：拦截器接线在 .NET 11 已恢复（1.0.52 的
          InterceptsLocation(line,char) 旧形式失效指控对 1.1.0 不成立——net11 SDK JIT 堆栈走生成代码
          + NativeAOT 二进制实跑全绿）；TypeHandler 声明式 [Dapper.TypeHandler] 生效（含经典
          SqlMapper.TypeHandler shim）；CommandDefinition 拼写照 DAP057 拒绝（与 ct 传参互斥，
          2026-09-13 用户裁决"铺垫不动"，启用路径见 DapperAotInitializer.cs 头注） -->
-    <PackageVersion Include="Dapper.AOT" Version="1.1.0" />
     <!-- PalORM 适配器 — 面向 Native AOT 的 .NET 11 微 ORM（源生成 + 编译期 SQL，真 AOT 安全）
          6.8.0（2026-10-26 升位，次版本线 6.7.0 → 6.8.0）：上游协议 AGPL-3.0-only → Apache-2.0
          （Apache-2.0 宽松于本仓 AGPL-3.0-or-later，引用方向兼容）；行为变化为 SQLite 批插/批删

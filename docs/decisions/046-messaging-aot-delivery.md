@@ -1,6 +1,6 @@
 # ADR 046：Messaging 2.0 与 NativeAOT 传输策略
 
-> 状态：**提案（2026-12-18，M0 决策草案，待评审）**
+> 状态：**已采纳（2026-12-18，按 6.x 路线方案完整实施批准）**
 > 日期：2026-12-18
 > 关联：[方案 §5.5](../design/palddd-6x-roadmap-2026-12-18.md)、任务 M0-04/M4、ADR-043、ADR-044
 > M0 探针（2026-12-18）：[m0-probe-results](../design/m0-probe-results-2026-12-18.md) M0-10 在真实 `nats-server 2.11-alpine` 上以 `NATS.Client.Core` + `NATS.Client.JetStream 3.4.1`（不引 `NATS.Net` 元包/`NATS.Client.Serializers.Json`）通过 Core pub/sub 与 JetStream publish/fetch/ack 的 NativeAOT 实跑；元包因 `Serializers.Json` 产生 IL2104/IL3053 警告，已记录为适配器包选择约束。
@@ -10,7 +10,7 @@
 | 项 | 值 |
 |------|-----|
 | 落盘日期 | 2026-12-18 |
-| 评审状态 | 提案：AOT 传输候选待 M0-10 探针后定稿 |
+| 评审状态 | 已采纳：2026-12-18 用户批准按 6.x 路线方案完整实施；M0 探针结果已归档 |
 | 兼容性 | 新消费 API 默认 at-least-once；旧低层 `SubscribeAsync` 行为保留并标注 transport primitive；路由/分区键默认值变更提供开关与 CHANGELOG 说明 |
 | 触发原因 | 现有 broker 能力偏薄（默认 at-most-once、无 DLQ/延迟/重试/请求响应/路由租户）且 Kafka/RabbitMQ 适配器不能 NativeAOT |
 

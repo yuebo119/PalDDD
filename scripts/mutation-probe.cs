@@ -20,7 +20,7 @@
 // 覆盖边界（必须明说）：
 //   · 本脚本**不跑 Stryker**，也不计算 mutation score——它只证明「给定一个坏变异，
 //     目标测试项目能拒绝」。Stryker 的基数/覆盖率问题（B5 的另一半）不在本探针范围。
-//   · 批 A/B/C 的 Messaging / CQRS / Transactions.EFCore 改动文件**零覆盖**（两份
+//   · 批 A/B/C 的 Messaging / CQRS 等改动文件**零覆盖**（两份
 //     stryker-config 均未包含它们），本脚本也不为它们提供证据；那些改动的回归证据由
 //     各自的锁定测试与变异反事实承载。
 //   · 新增 Messaging/CQRS 测试工程的 stryker 配置 + mutation.yml step 属**放弃范围**

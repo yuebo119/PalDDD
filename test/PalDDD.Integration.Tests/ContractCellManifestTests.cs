@@ -1,5 +1,4 @@
 using System.Reflection;
-using PalDDD.Dapper;
 using PalDDD.EventLog;
 using PalDDD.Idempotency;
 using PalDDD.Projections;
@@ -8,14 +7,14 @@ using PalDDD.Transactions;
 namespace PalDDD.Integration.Tests;
 
 /// <summary>
-/// 契约格子清单（2026-10-21 契约盘点 R2 后续项 P1）。
+/// 契约格子清单（2026-10-21 契约盘点 R2 后续项 P1；6.0.0 起收敛为 InMemory + PalORM）。
 /// <para>
-/// 60 格 = 组件 × 栈 × 方言（v5.0.0 移除 SQLServer Outbox 格后 61→60）。每格登记：实现类型、代表测试文件、覆盖状态。
+/// 24 格 = 6 组件 ×（InMemory + PalORM 三方言）。每格登记：实现类型、代表测试文件、覆盖状态。
 /// 本测试做三件事：① 每格的实现类型在引用程序集中存在并实现对应抽象；
 /// ② 新增实现（未登记的根实现）立即失败；③ Local/CiOnly 格必须有含
-/// [Test] 与 Assert.That 的测试文件，AcceptedGap 必须带原因且集合冻结。
-/// 覆盖状态三态：Local（本地可跑）、CiOnly（需 Testcontainers，CI dialect-probe 跑）、
-/// AcceptedGap（显式接受缺口，原因必填）。
+/// [Test] 与 Assert.That 的测试文件，AcceptedGap 必须带原因且集合必须为空。
+/// 覆盖状态三态：Local（本地可跑）、CiOnly（需真库服务，CI dialect-probe 跑）、
+/// AcceptedGap（显式接受缺口，原因必填；PalORM 栈当前无缺口）。
 /// </para>
 /// </summary>
 public sealed class ContractCellManifestTests
@@ -38,101 +37,48 @@ public sealed class ContractCellManifestTests
 
     private static readonly Cell[] Cells =
     [
-        // ── Outbox（11 格）──
+        // ── Outbox（4 格）──
         new("Outbox", "InMemory", "-", "PalDDD.Transactions.InMemoryOutboxStore", TransactionsTests + "InMemoryStoreTests.cs", CellStatus.Local),
-        new("Outbox", "Dapper", "SQLite", "PalDDD.Dapper.DapperOutboxStore", IntegrationTests + "CrossStackContractMatrixTests.cs", CellStatus.Local),
-        new("Outbox", "Dapper", "PostgreSQL", "PalDDD.Dapper.DapperOutboxStore", IntegrationTests + "DialectProbeTests.cs", CellStatus.CiOnly),
-        new("Outbox", "Dapper", "MySQL", "PalDDD.Dapper.DapperOutboxStore", IntegrationTests + "DialectProbeTests.cs", CellStatus.CiOnly),
         new("Outbox", "PalORM", "SQLite", "PalDDD.PalORM.Stores.PalOrmOutboxStore`1", PalOrmTests + "PalOrmOutboxStoreTests.cs", CellStatus.Local),
         new("Outbox", "PalORM", "PostgreSQL", "PalDDD.PalORM.Stores.PalOrmOutboxStore`1", PalOrmTests + "PalOrmOutboxMultiDialectTests.cs", CellStatus.CiOnly),
         new("Outbox", "PalORM", "MySQL", "PalDDD.PalORM.Stores.PalOrmOutboxStore`1", PalOrmTests + "PalOrmOutboxMultiDialectTests.cs", CellStatus.CiOnly),
-        new("Outbox", "EFCore", "SQLite", "PalDDD.Transactions.SqliteOutboxDbContext", IntegrationTests + "OutboxEfCoreTests.cs", CellStatus.Local),
-        new("Outbox", "EFCore", "PostgreSQL", "PalDDD.Transactions.PostgreSqlOutboxDbContext", IntegrationTests + "TechDebtGuardTests.cs", CellStatus.AcceptedGap, "TechDebtGuardTests 白名单：无关系型用例（2026-09-22 起登记）"),
-        new("Outbox", "EFCore", "MySQL", "PalDDD.Transactions.MySqlOutboxDbContext", IntegrationTests + "TechDebtGuardTests.cs", CellStatus.AcceptedGap, "TechDebtGuardTests 白名单：无关系型用例（2026-09-22 起登记）"),
-        // Outbox/EFCore/SQLServer 格子已随 SqlServerOutboxDbContext 移除而撤销（v5.0.0
-        // 兑现 2026-08-26 精炼裁决的废弃承诺，2026-10-27 发版轮）
 
-        // ── Inbox（10 格）──
+        // ── Inbox（4 格）──
         new("Inbox", "InMemory", "-", "PalDDD.Transactions.InMemoryInboxStore", TransactionsTests + "InMemoryStoreTests.cs", CellStatus.Local),
-        new("Inbox", "Dapper", "SQLite", "PalDDD.Dapper.DapperInboxStore", IntegrationTests + "DapperStoreTests.cs", CellStatus.Local),
-        new("Inbox", "Dapper", "PostgreSQL", "PalDDD.Dapper.DapperInboxStore", IntegrationTests + "InboxTimestampTokenPrecisionProbeTests.cs", CellStatus.CiOnly),
-        new("Inbox", "Dapper", "MySQL", "PalDDD.Dapper.DapperInboxStore", IntegrationTests + "InboxTimestampTokenPrecisionProbeTests.cs", CellStatus.CiOnly),
         new("Inbox", "PalORM", "SQLite", "PalDDD.PalORM.Stores.PalOrmInboxStore`1", PalOrmTests + "PalOrmInboxStoreTests.cs", CellStatus.Local),
         new("Inbox", "PalORM", "PostgreSQL", "PalDDD.PalORM.Stores.PalOrmInboxStore`1", PalOrmTests + "PalOrmInboxMultiDialectTests.cs", CellStatus.CiOnly),
         new("Inbox", "PalORM", "MySQL", "PalDDD.PalORM.Stores.PalOrmInboxStore`1", PalOrmTests + "PalOrmInboxMultiDialectTests.cs", CellStatus.CiOnly),
-        new("Inbox", "EFCore", "SQLite", "PalDDD.Transactions.InboxDbContext", IntegrationTests + "InboxEfCoreTests.cs", CellStatus.Local),
-        new("Inbox", "EFCore", "PostgreSQL", "PalDDD.Transactions.InboxDbContext", IntegrationTests + "DialectProbeTests.cs", CellStatus.AcceptedGap, "EF 上下文仅 SQLite 关系型用例；PG/MySQL 分支无逐上下文测试"),
-        new("Inbox", "EFCore", "MySQL", "PalDDD.Transactions.InboxDbContext", IntegrationTests + "DialectProbeTests.cs", CellStatus.AcceptedGap, "EF 上下文仅 SQLite 关系型用例；PG/MySQL 分支无逐上下文测试"),
 
-        // ── Idempotency（10 格）──
+        // ── Idempotency（4 格）──
         new("Idempotency", "InMemory", "-", "PalDDD.Idempotency.InMemoryIdempotencyStore", IntegrationTests + "IdempotencyTests.cs", CellStatus.Local),
-        new("Idempotency", "Dapper", "SQLite", "PalDDD.Dapper.DapperIdempotencyStore", IntegrationTests + "DapperIdempotencyStoreTests.cs", CellStatus.Local),
-        new("Idempotency", "Dapper", "PostgreSQL", "PalDDD.Dapper.DapperIdempotencyStore", IntegrationTests + "DialectProbeTests.cs", CellStatus.CiOnly),
-        new("Idempotency", "Dapper", "MySQL", "PalDDD.Dapper.DapperIdempotencyStore", IntegrationTests + "DialectProbeTests.cs", CellStatus.CiOnly),
         new("Idempotency", "PalORM", "SQLite", "PalDDD.PalORM.Stores.PalOrmIdempotencyStore`1", PalOrmTests + "PalOrmIdempotencyStoreTests.cs", CellStatus.Local),
         new("Idempotency", "PalORM", "PostgreSQL", "PalDDD.PalORM.Stores.PalOrmIdempotencyStore`1", PalOrmTests + "PalOrmIdempotencyMultiDialectTests.cs", CellStatus.CiOnly),
         new("Idempotency", "PalORM", "MySQL", "PalDDD.PalORM.Stores.PalOrmIdempotencyStore`1", PalOrmTests + "PalOrmIdempotencyMultiDialectTests.cs", CellStatus.CiOnly),
-        new("Idempotency", "EFCore", "SQLite", "PalDDD.Idempotency.IdempotencyDbContext", IntegrationTests + "IdempotencyEfCoreTests.cs", CellStatus.Local),
-        new("Idempotency", "EFCore", "PostgreSQL", "PalDDD.Idempotency.IdempotencyDbContext", IntegrationTests + "IdempotencyEfCoreTests.cs", CellStatus.AcceptedGap, "EF 上下文仅 SQLite 关系型用例"),
-        new("Idempotency", "EFCore", "MySQL", "PalDDD.Idempotency.IdempotencyDbContext", IntegrationTests + "IdempotencyEfCoreTests.cs", CellStatus.AcceptedGap, "EF 上下文仅 SQLite 关系型用例"),
 
-        // ── Saga（10 格）──
+        // ── Saga（4 格）──
         new("Saga", "InMemory", "-", "PalDDD.Transactions.InMemorySagaStateStore`1", TransactionsTests + "InMemoryStoreTests.cs", CellStatus.Local),
-        new("Saga", "Dapper", "SQLite", "PalDDD.Dapper.DapperSagaStateStore`1", IntegrationTests + "DapperStoreTests.cs", CellStatus.Local),
-        new("Saga", "Dapper", "PostgreSQL", "PalDDD.Dapper.DapperSagaStateStore`1", IntegrationTests + "DialectProbeTests.cs", CellStatus.CiOnly),
-        new("Saga", "Dapper", "MySQL", "PalDDD.Dapper.DapperSagaStateStore`1", IntegrationTests + "DialectProbeTests.cs", CellStatus.CiOnly),
         new("Saga", "PalORM", "SQLite", "PalDDD.PalORM.Stores.PalOrmSagaStateStore`2", PalOrmTests + "PalOrmSagaStateStoreTests.cs", CellStatus.Local),
         new("Saga", "PalORM", "PostgreSQL", "PalDDD.PalORM.Stores.PalOrmSagaStateStore`2", PalOrmTests + "PalOrmSagaMultiDialectTests.cs", CellStatus.CiOnly),
         new("Saga", "PalORM", "MySQL", "PalDDD.PalORM.Stores.PalOrmSagaStateStore`2", PalOrmTests + "PalOrmSagaMultiDialectTests.cs", CellStatus.CiOnly),
-        new("Saga", "EFCore", "SQLite", "PalDDD.Transactions.SagaStateDbContext`1", IntegrationTests + "SagaEfCoreConcurrencyTests.cs", CellStatus.Local),
-        new("Saga", "EFCore", "PostgreSQL", "PalDDD.Transactions.SagaStateDbContext`1", IntegrationTests + "SagaStateEfCoreLeasePushdownTests.cs", CellStatus.AcceptedGap, "EF 上下文仅 SQLite 关系型用例"),
-        new("Saga", "EFCore", "MySQL", "PalDDD.Transactions.SagaStateDbContext`1", IntegrationTests + "SagaStateEfCoreLeasePushdownTests.cs", CellStatus.AcceptedGap, "EF 上下文仅 SQLite 关系型用例"),
 
-        // ── Projections（10 格）──
+        // ── Projections（4 格）──
         new("Projections", "InMemory", "-", "PalDDD.Projections.InMemoryProjectionCheckpointStore", IntegrationTests + "ProjectionTests.cs", CellStatus.Local),
-        new("Projections", "Dapper", "SQLite", "PalDDD.Dapper.DapperProjectionCheckpointStore", IntegrationTests + "ProjectionResumeTests.cs", CellStatus.Local),
-        new("Projections", "Dapper", "PostgreSQL", "PalDDD.Dapper.DapperProjectionCheckpointStore", IntegrationTests + "DialectProbeTests.cs", CellStatus.CiOnly),
-        new("Projections", "Dapper", "MySQL", "PalDDD.Dapper.DapperProjectionCheckpointStore", IntegrationTests + "DialectProbeTests.cs", CellStatus.CiOnly),
         new("Projections", "PalORM", "SQLite", "PalDDD.PalORM.Stores.PalOrmProjectionCheckpointStore`1", PalOrmTests + "PalOrmProjectionCheckpointStoreTests.cs", CellStatus.Local),
         new("Projections", "PalORM", "PostgreSQL", "PalDDD.PalORM.Stores.PalOrmProjectionCheckpointStore`1", PalOrmTests + "PalOrmProjectionMultiDialectTests.cs", CellStatus.CiOnly),
         new("Projections", "PalORM", "MySQL", "PalDDD.PalORM.Stores.PalOrmProjectionCheckpointStore`1", PalOrmTests + "PalOrmProjectionMultiDialectTests.cs", CellStatus.CiOnly),
-        new("Projections", "EFCore", "SQLite", "PalDDD.Projections.ProjectionCheckpointDbContext", IntegrationTests + "ProjectionCheckpointEfCoreTests.cs", CellStatus.Local),
-        new("Projections", "EFCore", "PostgreSQL", "PalDDD.Projections.ProjectionCheckpointDbContext", IntegrationTests + "ProjectionCheckpointEfCoreTests.cs", CellStatus.AcceptedGap, "EF 上下文仅 SQLite 关系型用例"),
-        new("Projections", "EFCore", "MySQL", "PalDDD.Projections.ProjectionCheckpointDbContext", IntegrationTests + "ProjectionCheckpointEfCoreTests.cs", CellStatus.AcceptedGap, "EF 上下文仅 SQLite 关系型用例"),
 
-        // ── EventLog（10 格）──
+        // ── EventLog（4 格）──
         new("EventLog", "InMemory", "-", "PalDDD.EventLog.InMemoryEventLog", EventLogTests + "EventLogTests.cs", CellStatus.Local),
-        new("EventLog", "Dapper", "SQLite", "PalDDD.Dapper.DapperEventLog", IntegrationTests + "DapperStoreTests.cs", CellStatus.Local),
-        new("EventLog", "Dapper", "PostgreSQL", "PalDDD.Dapper.DapperEventLog", IntegrationTests + "DialectProbeTests.cs", CellStatus.CiOnly),
-        new("EventLog", "Dapper", "MySQL", "PalDDD.Dapper.DapperEventLog", IntegrationTests + "DialectProbeTests.cs", CellStatus.CiOnly),
         new("EventLog", "PalORM", "SQLite", "PalDDD.PalORM.Stores.PalOrmEventLog`1", PalOrmTests + "PalOrmEventLogMultiDialectTests.cs", CellStatus.Local),
         new("EventLog", "PalORM", "PostgreSQL", "PalDDD.PalORM.Stores.PalOrmEventLog`1", PalOrmTests + "PalOrmEventLogMultiDialectTests.cs", CellStatus.CiOnly),
         new("EventLog", "PalORM", "MySQL", "PalDDD.PalORM.Stores.PalOrmEventLog`1", PalOrmTests + "PalOrmEventLogMultiDialectTests.cs", CellStatus.CiOnly),
-        new("EventLog", "EFCore", "SQLite", "PalDDD.EventLog.EventLogDbContext", EventLogTests + "EventLogEfCoreTests.cs", CellStatus.Local),
-        new("EventLog", "EFCore", "PostgreSQL", "PalDDD.EventLog.EventLogDbContext", EventLogTests + "EventLogEfCoreTests.cs", CellStatus.AcceptedGap, "EF 上下文仅 SQLite 关系型用例"),
-        new("EventLog", "EFCore", "MySQL", "PalDDD.EventLog.EventLogDbContext", EventLogTests + "EventLogEfCoreTests.cs", CellStatus.AcceptedGap, "EF 上下文仅 SQLite 关系型用例"),
     ];
 
     /// <summary>
-    /// AcceptedGap 精确集合（R4 冻结，2026-10-27 缩至 12 格）：只允许这些格。新增或替换
-    /// 任何一格都会红，防止“总数不变、缺口换位”洗白。剩余缺口的共同原因是 EF PG/MySQL
-    /// provider 包不在测试面（EF Outbox 另有 TechDebtGuard 的 2 项账本）。
+    /// AcceptedGap 精确集合（6.0.0 起为空）：PalORM 三方言在 CI dialect-probe 均有真库用例。
+    /// 若未来引入缺口，须同时更新本集合与测试断言（禁止静默新增）。
     /// </summary>
-    private static readonly string[] ExpectedAcceptedGaps =
-    [
-        "EventLog/EFCore/MySQL",
-        "EventLog/EFCore/PostgreSQL",
-        "Idempotency/EFCore/MySQL",
-        "Idempotency/EFCore/PostgreSQL",
-        "Inbox/EFCore/MySQL",
-        "Inbox/EFCore/PostgreSQL",
-        "Outbox/EFCore/MySQL",
-        "Outbox/EFCore/PostgreSQL",
-        "Projections/EFCore/MySQL",
-        "Projections/EFCore/PostgreSQL",
-        "Saga/EFCore/MySQL",
-        "Saga/EFCore/PostgreSQL",
-    ];
+    private static readonly string[] ExpectedAcceptedGaps = [];
 
     private static readonly string Root = FindRepoRoot();
 
@@ -152,18 +98,13 @@ public sealed class ContractCellManifestTests
         typeof(InMemoryEventLog).Assembly,
         typeof(InMemoryIdempotencyStore).Assembly,
         typeof(InMemoryProjectionCheckpointStore).Assembly,
-        typeof(DapperOutboxStore).Assembly,
         typeof(PalDDD.PalORM.Stores.PalOrmOutboxStore<>).Assembly,
-        typeof(OutboxDbContext).Assembly,
-        typeof(EventLogDbContext).Assembly,
-        typeof(IdempotencyDbContext).Assembly,
-        typeof(ProjectionCheckpointDbContext).Assembly,
     ];
 
     [Test]
     public async Task Manifest_CoversAllCells_AndEveryRowIsWired()
     {
-        await Assert.That(Cells.Length).IsEqualTo(60);
+        await Assert.That(Cells.Length).IsEqualTo(24);
 
         // 多个程序集存在同全名类型（如 ServiceCollectionExtensions），用集合而非字典。
         var types = AnchorAssemblies
@@ -206,7 +147,7 @@ public sealed class ContractCellManifestTests
         await Assert.That(failures).IsEmpty();
     }
 
-    /// <summary>新增根实现未登记即红：排除派生的方言包装（Sqlite*/MySql*/PostgreSql*）与 EF 方言子类。</summary>
+    /// <summary>新增根实现未登记即红：排除派生的方言包装（Sqlite*/MySql*/PostgreSql*）。</summary>
     [Test]
     public async Task Manifest_DetectsNewUnregisteredImplementations()
     {
@@ -219,15 +160,12 @@ public sealed class ContractCellManifestTests
             {
                 if (type.IsInterface || type.Name.StartsWith('<'))
                     continue;
-                // OutboxDbContext 是四方言上下文的公共基类（抽象基础设施，不是格子）。
-                if (type == typeof(OutboxDbContext)) continue;
                 if (!ImplementsAnyComponent(type)) continue;
 
                 var name = type.Name;
                 if (name.StartsWith("Sqlite", StringComparison.Ordinal)
                     || name.StartsWith("MySql", StringComparison.Ordinal)
-                    || name.StartsWith("PostgreSql", StringComparison.Ordinal)
-                    || name.EndsWith("OutboxDbContext", StringComparison.Ordinal) && name != "OutboxDbContext")
+                    || name.StartsWith("PostgreSql", StringComparison.Ordinal))
                     continue;
 
                 var fullName = type.FullName ?? type.Name;
@@ -248,7 +186,7 @@ public sealed class ContractCellManifestTests
         Console.WriteLine($"契约格子：总计 {Cells.Length}｜verified-local {local}｜verified-ci-only {ciOnly}｜accepted-gap {gaps}");
 
         await Assert.That(local + ciOnly + gaps).IsEqualTo(Cells.Length);
-        await Assert.That(gaps).IsEqualTo(12);
+        await Assert.That(gaps).IsEqualTo(0);
 
         // 精确集合冻结：总数相同但缺口换位同样红（R4）。
         var actualGaps = Cells

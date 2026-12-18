@@ -6,9 +6,9 @@
     定位：固化 PalORM.PostgreSql 的 PostgreSqlProvider 类型，为 DI 容器提供单参数开放泛型类。
     PG 支持 RETURNING 子句 —— TProvider.SupportsReturningClause=true（单语句原子租约路径）。
 
-    本包当前仅含 Store 中间固化类 + DI 扩展。
-    方言特有能力（LISTEN/NOTIFY、JsonbExtensions、Auditor、SoftDelete、Sharding、ReadWriteRouter）
-    将逐步从 PalDDD.Dapper.PostgreSql 迁移（后续 PR）。
+    本包含 Store 中间固化类 + DI 扩展；PG 唤醒通知由 AddPalOrmPostgreSqlOutboxNotifier 提供。
+    Dapper 专属的 JsonbExtensions/Auditor/SoftDelete/Sharding/ReadWriteRouter 等按 ADR-043 明确移除，
+    不迁移（迁移指南见 docs/migration/6.0.0-single-stack-palorm.md）。
   -->
 
   <PropertyGroup>
@@ -17,9 +17,8 @@
     <IsTrimmable>true</IsTrimmable>
     <Description>Pal.DDD PalORM PostgreSQL 适配包（AOT + 源生成 + RETURNING/COPY）</Description>
     <GenerateDocumentationFile>false</GenerateDocumentationFile>
-    <!-- IL3058（三十五轮 B1 补理由）：方言 connector 包（MySqlConnector/Npgsql/Microsoft.Data.Sqlite）
-         传递的 AOT 分析器警告噪声；IsAotCompatible=true 声明基于核心包 PublishAot 验证，
-         方言级 AOT publish 仅 Sqlite 样例经 CI aot-verify 验证（MySql/PG 为缺口，docs/aot.md 已声明） -->
+    <!-- IL3058：方言 connector 包传递的 AOT 分析器警告噪声；PG/MySQL 方言的运行时 AOT 路径
+         由 CI palorm-aot-probe（真实 PG 18.6 / MySQL 8.4.11 服务容器 PublishAot + 实跑）证明。 -->
     <NoWarn>$(NoWarn);CS1591;CS1573;CA2007;IL3058</NoWarn>
   </PropertyGroup>
 

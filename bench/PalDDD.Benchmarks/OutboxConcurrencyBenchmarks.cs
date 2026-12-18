@@ -10,8 +10,6 @@
 // SeedOnly_800 提供趋势级减法锚。入口 --concurrency（MediumRun InProcess 同 --framework）。
 // ─────────────────────────────────────────────────────────────
 using BenchmarkDotNet.Attributes;
-using Microsoft.Data.Sqlite;
-using PalDDD.Dapper;
 using PalDDD.Transactions;
 
 namespace PalDDD.Benchmarks;
@@ -101,104 +99,5 @@ public class OutboxConcurrencyInMemoryBenchmarks
     {
         var (store, _) = await SeedAsync();
         return await DrainWaveAsync(store, workers);
-    }
-}
-
-[MemoryDiagnoser]
-// ⚠️ 同上注（--concurrency 入口模式级 ManualConfig）
-public class OutboxConcurrencyDapperSqliteBenchmarks : PersistenceBenchBase
-{
-    private const string DbName = "benchconcurrency";
-    private const int TotalMessages = 800;
-    private SqliteConnection _keeper = null!;
-    private SqliteConnection[] _workerConns = null!;
-    private DapperOutboxStore[] _workerStores = null!;
-
-    [GlobalSetup]
-    public async Task GlobalSetup()
-    {
-        _keeper = OpenSharedMemory(DbName);
-        await CreateSharedSchemaAsync(_keeper);
-
-        // 每 worker 独立连接 + 独立 store 实例（真实多实例形态：各自连接池抢租）
-        // Microsoft.Data.Sqlite 默认 Default Timeout=30s 映射 busy_timeout——并发写互撞
-        // 时等待重试而非 SQLITE_BUSY 抛出（共享内存库无 fsync，等待为纯锁竞争）
-        _workerConns = new SqliteConnection[8];
-        _workerStores = new DapperOutboxStore[8];
-        for (var w = 0; w < 8; w++)
-        {
-            _workerConns[w] = OpenSharedMemory(DbName);
-            _workerStores[w] = new DapperOutboxStore(_workerConns[w], DapperDbType.Sqlite);
-        }
-    }
-
-    [GlobalCleanup]
-    public void GlobalCleanup()
-    {
-        foreach (var conn in _workerConns) conn.Dispose();
-        _keeper.Dispose();
-    }
-
-    [Benchmark(Baseline = true)]
-    public async Task<int> Drain_Sequential() => await DrainWaveAsync(1);
-
-    [Benchmark]
-    public async Task<int> Drain_2Workers() => await DrainWaveAsync(2);
-
-    [Benchmark]
-    public async Task<int> Drain_4Workers() => await DrainWaveAsync(4);
-
-    [Benchmark]
-    public async Task<int> Drain_8Workers() => await DrainWaveAsync(8);
-
-    /// <summary>减法锚：清场 + 批量种子（无租约）。口径与 Drain_N 的清场/种子段完全一致。</summary>
-    [Benchmark]
-    public async Task<int> SeedOnly_800()
-    {
-        await ClearSharedSchemaAsync(_keeper);
-        return await _workerStores[0].AddMessagesAsync(BuildSeed());
-    }
-
-    private static List<OutboxMessage> BuildSeed()
-    {
-        var messages = new List<OutboxMessage>(TotalMessages);
-        for (var i = 0; i < TotalMessages; i++)
-            messages.Add(NewOutboxMessage());
-        return messages;
-    }
-
-    private async Task<int> DrainWaveAsync(int workers)
-    {
-        await ClearSharedSchemaAsync(_keeper);
-        await _workerStores[0].AddMessagesAsync(BuildSeed());
-
-        var tasks = new Task<int>[workers];
-        for (var w = 0; w < workers; w++)
-        {
-            var store = _workerStores[w];
-            var owner = $"worker-{w}";
-            tasks[w] = Task.Run(async () =>
-            {
-                var count = 0;
-                while (true)
-                {
-                    var batch = await store.LeasePendingMessagesAsync(
-                        BatchSize, owner, TimeSpan.FromSeconds(30), 10, default);
-                    if (batch.Count == 0) break;
-                    count += batch.Count;
-                }
-                return count;
-            });
-        }
-
-        var results = await Task.WhenAll(tasks);
-        var leased = 0;
-        foreach (var c in results) leased += c;
-
-        // 零重复不变量：同 InMemory 车道（真库层守卫 SQL 租约谓词在并发下的正确性）
-        if (leased != TotalMessages)
-            throw new InvalidOperationException(
-                $"并发租约不变量破坏：{workers} worker 租走 {leased} ≠ 种子 {TotalMessages}");
-        return leased;
     }
 }

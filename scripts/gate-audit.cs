@@ -75,10 +75,10 @@ var wiredNames = CollectWiredNames(root);
 
 // 本次实际探测的门禁——矩阵 PROBED 列与下方探针列表由本数组单向对齐，
 // 并在跑探针前断言一致（防两处清单漂移，同 E1/E2 目录清单教训）。
-string[] probedGates = ["secret-scan", "encoding-gate", "dapper-param-guard", "gate-lite", "verify-conventions", "ci-coverage",
+string[] probedGates = ["secret-scan", "encoding-gate", "gate-lite", "verify-conventions", "ci-coverage",
     "gate", "tech-debt", "doc-consistency", "test-gate", "verify-ai", "config-policy", "license-policy", "count-audit",
     "quality-baseline", "review-freshness", "xml-guard", "vuln-scan", "test-change-guard", "new-skip-guard", "perf-registry-check",
-    "changelog-check", "declaration-guard", "sql-comment-guard", "release-notes", "aot-matrix"];
+    "changelog-check", "declaration-guard", "sql-comment-guard", "release-notes", "aot-matrix", "doc-truth"];
 
 // 门禁覆盖形态声明（T-34，2026-09-22）：每个**已探针**门禁必须在此声明它覆盖哪些形态。
 // 为什么是机械要求而非文档建议：V25 的实证——一个已接线、能红、报错精确到行的门禁，
@@ -89,7 +89,6 @@ var gateForms = new Dictionary<string, string>(StringComparer.Ordinal)
 {
     ["secret-scan"] = "硬编码凭据模式（含零可扫描文件 fail-closed；ITM-694 扩：gho_/sk-proj-/AIza/xapp- 前缀族、URI user:pass@、环境变量 KEY=VALUE、AccountKey、扩展名 .pem/.key/.pfx/.sql/.razor/.resx、白名单子串收紧为整段）",
     ["encoding-gate"] = "E1-E5 编码形态（CRLF/BOM/mojibake/verified LF/源文件裸 LF）",
-    ["dapper-param-guard"] = "匿名 Dapper 参数枚举直传（CI #94 根因）",
     ["gate-lite"] = "根目录快速门禁（缺 src/ fail-closed）",
     ["verify-conventions"] = "V5 TODO / V8 模板段 / V9 命令引用 / V10 文档互链 / V11 决策文档 / V12 私网 IP / V31 AGENTS.md 行数预算（隔离探针：151 行必红）",
     ["ci-coverage"] = "覆盖率阈值比较方向 / NaN / 合并报告缺失（三者 fail-closed）；探针显式 --ci 固定 0.70 口径；**不覆盖**：本地 0.65 口径的 Docker 自动探测（由 ci-coverage --selftest 覆盖阈值分档）",
@@ -119,6 +118,7 @@ var gateForms = new Dictionary<string, string>(StringComparer.Ordinal)
     ["sql-comment-guard"] = "src/**.cs 字符串字面量（普通/逐字/插值/多行 raw）内 `--` 后跟空白，或同字面量含 SQL 关键字（SELECT/INSERT/UPDATE/DELETE/WHERE/FROM/JOIN/VALUES/INTO/SET/LIMIT/ORDER BY/GROUP BY）；隔离探针钉「SQL 字面量内嵌 -- 必红」与「干净 SQL 放行」两极；`a--b` 形态记 WARN 不阻断；**不覆盖**：跨表达式常量折叠（`sql + \"-- x\"`）、.sql 资源文件与 docs 示例、其他数据库注释分隔符（`#`）",
     ["release-notes"] = "从 CHANGELOG 顶部版本段派生 Release body（头条 ≤80 字 / 每条短标题 / 体量 ≤1400）；隔离探针钉「缺头条或无短标题必红」与「头条+短标题齐全放行」两极（--check，unreleased 段）；**不覆盖**：包清单实际产物推导（夹具无 release-packages，回退锚点包链接——由 release.yml 真跑承担）、标题格式/日期/tag 对账（属 changelog-check C1-C10）",
     ["aot-matrix"] = "docs/aot-matrix.json ↔ src csproj 分类完备性（漏归类/死条目/重复条目）、declaration 与实际 IsAotCompatible 对账、元包 ProjectReference 集 == aggregate=true 集、元包引用非 aggregate（尤其 unsupported）即红——隔离探针钉「注入 Kafka 引用必红」与「干净夹具放行」两极；**不覆盖**：真实 PublishAot 编译与运行（由 CI aot-verify 的 PalDDD.AotMetapackageSample 承担）",
+    ["doc-truth"] = "文档 marker 区块单源：版本徽章、README 概览计数、features 计数、AOT 矩阵摘要、release 当前包表；隔离探针钉「过期区块必红」与「--write 修复放行」两极；**不覆盖**：文档自由散文、历史评审文本与测试计数（分别由 count-audit/doc-consistency/CI 测试承担）",
     ["perf-registry-check"] = "bench/bench-registry.json ↔ --list flat 的类/方法/case/profile/预算/重复跑类/过滤器方法对账（--from-flat 隔离探针）；**不覆盖**：真实 bench 工程构建与 Program.cs 接线（由 eps-perf-check 与 CI 构建承担）",
 };
 
@@ -316,19 +316,6 @@ var probes = new List<Probe>
             // E5：.md 纯 LF（或混合）即违规——CRLF 是仓库规范（.gitattributes/.editorconfig）
             File.WriteAllBytes(Path.Combine(dir, "drifted.md"), "纯 LF 文档\n第二行\n"u8.ToArray());
             return ["drifted.md"];
-        }),
-    new(
-        Name: "dapper-param-guard 拒绝枚举直传（CI #94 根因回归守卫——2026-09-14 增）",
-        Gate: "dapper-param-guard",
-        ExpectExit: 1,
-        MustContainInStdout: "ProjectionCheckpointStatus",
-        Setup: dir =>
-        {
-            // CI #94 真实形态：匿名 Dapper 参数对象内枚举直传（未 (int) 化）
-            Directory.CreateDirectory(Path.Combine(dir, "src", "PalDDD.Dapper"));
-            File.WriteAllText(Path.Combine(dir, "src", "PalDDD.Dapper", "Probe.cs"),
-                "var p = new { status = ProjectionCheckpointStatus.Processing };\n");
-            return ["src/PalDDD.Dapper/Probe.cs"];
         }),
     new(
         Name: "verify-conventions 拒绝缺段决策文档（V11——2026-09-18 增）",
@@ -659,10 +646,9 @@ var probes = new List<Probe>
         }),
     // 负向对照：防正向探针因「门禁对任何输入都失败」而变绿。夹具两处细节：
     // ① 空 slnx 换成合法空解决方案——否则 `dotnet list` 还原失败，门禁恒红；
-    // ② 包取 Dapper 的**当前中央钉扎版本**（动态读 Directory.Packages.props）并带显式
-    //    版本——判定集非空、nuspec 可离线取证（restore 后必在缓存），门禁才真跑通到
-    //    判定结束。2026-12-11 修正：原写死 2.1.89，Dapper 升 2.1.100 后该版本既非声明
-    //    面也不在清空后的缓存里，负向对照被 fail-closed 拒（夹具随依赖升级自行失配）。
+    // ② 包取 Microsoft.Extensions.DependencyInjection 的**当前中央钉扎版本**（动态读
+    //    Directory.Packages.props）并带显式版本——判定集非空、nuspec 可离线取证（restore
+    //    后必在缓存），门禁才真跑通到判定结束。
     new(
         Name: "license-policy 放行白名单许可（负向对照）",
         Gate: "license-policy",
@@ -670,11 +656,11 @@ var probes = new List<Probe>
         MustContainInStdout: "全部通过",
         Setup: dir =>
         {
-            var dapperVersion = ReadPinnedVersion(root, "Dapper");
+            var depVersion = ReadPinnedVersion(root, "Microsoft.Extensions.DependencyInjection");
             File.WriteAllText(Path.Combine(dir, "PalDDD.slnx"), "<Solution></Solution>\n");
             Directory.CreateDirectory(Path.Combine(dir, "lib"));
             File.WriteAllText(Path.Combine(dir, "lib", "Lib.csproj"),
-                "<Project>\n  <ItemGroup>\n    <PackageReference Include=\"Dapper\" Version=\"" + dapperVersion + "\" />\n  </ItemGroup>\n</Project>\n");
+                "<Project>\n  <ItemGroup>\n    <PackageReference Include=\"Microsoft.Extensions.DependencyInjection\" Version=\"" + depVersion + "\" />\n  </ItemGroup>\n</Project>\n");
             return ["PalDDD.slnx", "lib/Lib.csproj"];
         }),
     // ── count-audit 隔离探针（2026-09-25 增，2026-09-25 文档清扫实证「计数静默漂移
@@ -696,6 +682,21 @@ var probes = new List<Probe>
         ExpectExit: 0,
         MustContainInStdout: "PASS count-audit",
         Setup: dir => SetupCountAuditFixture(dir, injectFalseClaim: false)),
+    // ── doc-truth 隔离探针（M1-10 增）：负向钉沉积区块必红，正向钉 --write 可修复。
+    //    两探针共用最小真源夹具；复用 CWD 系仓库根定位，无需 CopyScriptIntoIsolation。
+    new(
+        Name: "doc-truth 拒绝与真源不一致的生成区块",
+        Gate: "doc-truth",
+        ExpectExit: 1,
+        MustContainInStdout: "FAIL doc-truth",
+        Setup: dir => SetupDocTruthFixture(dir)),
+    new(
+        Name: "doc-truth --write 修复过期区块并放行（负向对照）",
+        Gate: "doc-truth",
+        ExpectExit: 0,
+        MustContainInStdout: "PASS doc-truth",
+        ExtraArgs: "-- --write",
+        Setup: dir => SetupDocTruthFixture(dir)),
     // ── quality-baseline 隔离探针（2026-10-18 审计 P1：新控制必须被证明会红）。
     // CWD 系（FindRepoRoot 向上找 PalDDD.slnx），用 --from-log 跳过真实构建；
     // 正例钉“超基线必红”，负向对照钉“等于基线放行”——不拿 selftest 冒充端到端。
@@ -1135,6 +1136,58 @@ static string[] SetupPerfRegistryFixture(string dir, bool removeCoreLane)
 // 四前缀引号 ID；④ pitfalls.md 一行粗体 ID（一至九章）+ 一行 PALORM-*（第十章）；
 // ⑤ ArchitectureBoundaryTests.cs 一处 await Assert.That；⑥ 负向 README 用与真值
 // 一致的声明（1 个包）——同时把「扫描面零声明」的 fail-closed 排除在外。
+static string[] SetupDocTruthFixture(string dir)
+{
+    var staged = new List<string>();
+
+    void Put(string rel, string content)
+    {
+        var path = Path.Combine(dir, rel);
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        File.WriteAllText(path, content);
+        staged.Add(rel);
+    }
+
+    Put("Directory.Build.props",
+        "<Project>\n  <PropertyGroup>\n    <VersionPrefix>1.0.0</VersionPrefix>\n  </PropertyGroup>\n</Project>\n");
+    Put("src/Probe/Probe.csproj",
+        "<Project Sdk=\"Microsoft.NET.Sdk\">\n  <PropertyGroup>\n    <TargetFramework>net11.0</TargetFramework>\n  </PropertyGroup>\n</Project>\n");
+    Put("test/Probe.Tests/Probe.Tests.csproj",
+        "<Project Sdk=\"Microsoft.NET.Sdk\">\n  <PropertyGroup>\n    <TargetFramework>net11.0</TargetFramework>\n    <IsPackable>false</IsPackable>\n  </PropertyGroup>\n</Project>\n");
+    Put("src/Probe/Sources.cs", "internal static class Sources { public const string Diag = \"PDDD001\"; }\n");
+    Put("src/Probe/PalDiagnostics.cs",
+        "using System.Diagnostics;\n"
+        + "using System.Diagnostics.Metrics;\n"
+        + "internal static class PalDiagnostics\n{\n"
+        + "    public static readonly Counter<long> C = Meter.CreateCounter<long>(\"probe\");\n"
+        + "    public static Activity? StartProbe() => null;\n"
+        + "}\n");
+    Put("docs/decisions/001-fixture.md", "# fixture ADR\n");
+    Put("docs/aot-matrix.json",
+        "{\n  \"schemaVersion\": 1,\n  \"packages\": [\n"
+        + "    {\"project\": \"Probe\", \"status\": \"supported\", \"declaration\": \"inherit\", \"aggregate\": true}\n"
+        + "  ]\n}\n");
+    void Marked(string rel, string body)
+    {
+        Put(rel, body);
+    }
+
+    const string todo = "TODO stale";
+    Marked("README.md",
+        "# Probe\n\n<!-- doc-truth:begin nuget-badge -->\n" + todo + "\n<!-- doc-truth:end nuget-badge -->\n\n"
+        + "<!-- doc-truth:begin overview -->\n" + todo + "\n<!-- doc-truth:end overview -->\n");
+    Marked("README.en.md",
+        "# Probe\n\n<!-- doc-truth:begin nuget-badge -->\n" + todo + "\n<!-- doc-truth:end nuget-badge -->\n\n"
+        + "<!-- doc-truth:begin overview -->\n" + todo + "\n<!-- doc-truth:end overview -->\n");
+    Marked("docs/features.md",
+        "# Features\n\n<!-- doc-truth:begin counts -->\n" + todo + "\n<!-- doc-truth:end counts -->\n");
+    Marked("docs/aot.md",
+        "# AOT\n\n<!-- doc-truth:begin matrix-summary -->\n" + todo + "\n<!-- doc-truth:end matrix-summary -->\n");
+    Marked("docs/release.md",
+        "# Release\n\n<!-- doc-truth:begin package-table -->\n" + todo + "\n<!-- doc-truth:end package-table -->\n");
+    return [.. staged];
+}
+
 static string[] SetupCountAuditFixture(string dir, bool injectFalseClaim)
 {
     var staged = new List<string>();
@@ -1180,7 +1233,7 @@ var probeFails = 0;
 // 正向：探针列表的 Gate 必须都在 probedGates 内（防探针测了未登记的门禁）。
 // 反向：probedGates 每项**必须被至少一个探针覆盖**——只登记不写探针时，
 // 矩阵 PROBED 列显示 yes 而实际从未探测（假绿）。中间态实证：加
-// dapper-param-guard 到 probedGates 后忘插探针，矩阵不报错且 PROBED=yes。
+// 某门禁登记到 probedGates 后忘插探针，矩阵不报错且 PROBED=yes。
 var drift = probes.Select(p => p.Gate).Distinct().Where(g => !probedGates.Contains(g, StringComparer.Ordinal)).ToList();
 if (drift.Count > 0)
 {
@@ -1514,7 +1567,7 @@ static string FindRepoRoot()
 }
 
 // 读取真实仓库的中央钉扎版本（探针夹具专用）：夹具若写死版本，依赖一升级就失配
-// ——2026-12-11 实证：Dapper 升 2.1.100 且缓存清空后，写死的 2.1.89 nuspec 不存在，
+// ——2026-12-11 实证：某包升版且缓存清空后，写死的旧版本 nuspec 不存在，
 // license-policy 负向对照被 fail-closed 拒，矩阵假红。前提：调用前本仓已 restore
 // （gate-audit 的常规运行前提）。
 static string ReadPinnedVersion(string repoRoot, string packageId)

@@ -5,7 +5,7 @@
   "statusDefinitions": {
     "supported": "库级 IsAotCompatible 为 true（显式或全局继承），有 JIT/发布验证或既有 CI 覆盖",
     "conditional": "路线 A 可用但带已记录边界：库级声明为 false 有明确原因，或方言/原生链路的 PublishAot 仅有部分实测",
-    "unsupported": "路线 A 不可用（EF Core 五包、Kafka/RabbitMQ、全量 Extension）",
+    "unsupported": "路线 A 不可用（Kafka/RabbitMQ、全量 Extension 等；旧 EF Core 五包已随 6.0.0 退役）",
     "tooling": "编译期分析器/源生成器或模板资产，不参与运行时",
     "metapackage": "仅聚合依赖的无源码元包"
   },
@@ -83,52 +83,12 @@
       "reason": "领域基元与诊断，零反射"
     },
     {
-      "project": "PalDDD.Dapper.MySql",
-      "status": "supported",
-      "declaration": "true",
-      "routeA": true,
-      "aggregate": false,
-      "reason": "Dapper 方言包：dapper-aot-probe CI 在真实 MySQL 上发布并实跑"
-    },
-    {
-      "project": "PalDDD.Dapper.PostgreSql",
-      "status": "supported",
-      "declaration": "true",
-      "routeA": true,
-      "aggregate": false,
-      "reason": "Dapper 方言包：dapper-aot-probe CI 在真实 PostgreSQL 上发布并实跑"
-    },
-    {
-      "project": "PalDDD.Dapper.Sqlite",
-      "status": "supported",
-      "declaration": "true",
-      "routeA": true,
-      "aggregate": false,
-      "reason": "Dapper 方言包：dapper-aot-probe CI 覆盖 SQLite"
-    },
-    {
-      "project": "PalDDD.Dapper",
-      "status": "supported",
-      "declaration": "true",
-      "routeA": true,
-      "aggregate": true,
-      "reason": "Dapper.AOT 拦截器接管调用点，三方言实测 33/33"
-    },
-    {
       "project": "PalDDD.DependencyInjection",
       "status": "supported",
       "declaration": "inherit",
       "routeA": true,
       "aggregate": true,
       "reason": "闭合 handler 注册路径已验证（AotSample §6）"
-    },
-    {
-      "project": "PalDDD.EventLog.EFCore",
-      "status": "unsupported",
-      "declaration": "false",
-      "routeA": false,
-      "aggregate": false,
-      "reason": "EF Core 官方 Native AOT 支持为实验性、动态查询不支持"
     },
     {
       "project": "PalDDD.EventLog",
@@ -144,7 +104,7 @@
       "declaration": "false",
       "routeA": false,
       "aggregate": false,
-      "reason": "全量元包，聚合全部能力与 EF/Kafka/RabbitMQ 依赖，整包不可 AOT"
+      "reason": "全量元包，聚合全部能力与 Kafka/RabbitMQ 等依赖，整包不可 AOT"
     },
     {
       "project": "PalDDD.Hosting.AspNetCore.OutboxHealth",
@@ -161,14 +121,6 @@
       "routeA": true,
       "aggregate": true,
       "reason": "FrameworkReference 程序集未标记 AOT 兼容致库级 IL3058 不可通过；应用级 PublishAot 由 AotSample §7（Kestrel/SSE 实跑）证明"
-    },
-    {
-      "project": "PalDDD.Idempotency.EFCore",
-      "status": "unsupported",
-      "declaration": "false",
-      "routeA": false,
-      "aggregate": false,
-      "reason": "EF Core 官方 Native AOT 支持为实验性"
     },
     {
       "project": "PalDDD.Idempotency",
@@ -204,19 +156,19 @@
     },
     {
       "project": "PalDDD.PalORM.MySql",
-      "status": "conditional",
+      "status": "supported",
       "declaration": "true",
       "routeA": true,
       "aggregate": false,
-      "reason": "PalORM 方言包声明 true；方言 provider（MySqlConnector）AOT 发布无 CI 保障（docs/aot.md 方言状态声明）"
+      "reason": "PalOrmAotProbe 在 CI palorm-aot-probe 对真实 MySQL 8.4.11 PublishAot + 实跑六组件 + UnitOfWork；M0-08 win-x64 本地实测亦通过"
     },
     {
       "project": "PalDDD.PalORM.PostgreSql",
-      "status": "conditional",
+      "status": "supported",
       "declaration": "true",
       "routeA": true,
       "aggregate": false,
-      "reason": "PalORM 方言包声明 true；Npgsql 链路的 Native AOT 发布无 CI 保障（docs/aot.md 方言状态声明）"
+      "reason": "PalOrmAotProbe 在 CI palorm-aot-probe 对真实 PostgreSQL 18.6 PublishAot + 实跑六组件 + UnitOfWork；M0-08 win-x64 本地实测亦通过"
     },
     {
       "project": "PalDDD.PalORM.Sqlite",
@@ -233,14 +185,6 @@
       "routeA": true,
       "aggregate": true,
       "reason": "源生成零反射；PalOrmSample CI PublishAot 覆盖核心链路"
-    },
-    {
-      "project": "PalDDD.Projections.EFCore",
-      "status": "unsupported",
-      "declaration": "false",
-      "routeA": false,
-      "aggregate": false,
-      "reason": "EF Core 官方 Native AOT 支持为实验性"
     },
     {
       "project": "PalDDD.Projections.EventLog",
@@ -267,14 +211,6 @@
       "reason": "模板资产包，不参与运行时；IsPackable=false"
     },
     {
-      "project": "PalDDD.Repository.EFCore",
-      "status": "unsupported",
-      "declaration": "false",
-      "routeA": false,
-      "aggregate": false,
-      "reason": "EF Core 官方 Native AOT 支持为实验性"
-    },
-    {
       "project": "PalDDD.Serialization.Evolution",
       "status": "supported",
       "declaration": "inherit",
@@ -297,14 +233,6 @@
       "routeA": true,
       "aggregate": true,
       "reason": "序列化抽象 + System.Text.Json 源生成路径"
-    },
-    {
-      "project": "PalDDD.Transactions.EFCore",
-      "status": "unsupported",
-      "declaration": "false",
-      "routeA": false,
-      "aggregate": false,
-      "reason": "EF Core 官方 Native AOT 支持为实验性"
     },
     {
       "project": "PalDDD.Transactions",

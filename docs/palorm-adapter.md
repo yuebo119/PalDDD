@@ -1,22 +1,18 @@
 # PalDDD.PalORM 适配层 — 设计与迁移指南
 
-> **版本**：v5.2（2026-08-16，二十一轮评审勘正：EventLog 列名/乐观锁列描述、补方言包与 SagaSnapshot 章节）
-> **状态**：核心层 + 三方言包（SQLite/PostgreSQL/MySQL）已落地，AOT 验证通过
-> **定位**：吸取 Dapper + EFCore 双方经验的第三条 ORM 适配路
+> **版本**：6.0.0（2026-12-18，单栈收敛：Dapper/EF Core 适配层删除，PalORM 成为唯一持久化栈）
+> **状态**：核心层 + 三方言包（SQLite/PostgreSQL/MySQL）已落地，CI `aot-verify` + `palorm-aot-probe` 三方言 NativeAOT 实跑通过
+> **定位**：PalDDD 唯一持久化栈（[ADR-043](decisions/043-persistence-single-stack.md)）；文中 Dapper/EF Core 对比均为 5.x 历史背景
 
 ---
 
-## 一、三轨并行定位
+## 一、单一持久化栈定位（6.0.0 起）
 
-PalDDD 同时维护三套 ORM 适配层，按场景选择：
+6.0.0 起 PalDDD 仅保留 PalORM 持久化栈；原 Dapper 4 包与 EF Core 5 包已删除（旧 NuGet 包保持可用并标 Deprecated）。迁移与历史对比见 [6.0.0 迁移指南](migration/6.0.0-single-stack-palorm.md) 与 [ADR-043](decisions/043-persistence-single-stack.md)。
 
-| 适配层 | 定位 | 何时选 | AOT |
-|---|---|---|---|
-| **PalDDD.Dapper** | 手写 SQL + Dapper.AOT 拦截器（`[module:DapperAot]` **已启用**，experiment/dapper-aot-full，34 调用点生成代码接管） | 手写 SQL / 极致性能与控制力 | ✅ 调用点级 NativeAOT（三方言实测；边界：绕过封装直用原生 API 不受支持） |
-| ~~`PalDDD.EntityFrameworkCore`~~ | ~~全功能 + EF Core 11 + 反射重~~ | ~~需要 Migration / LINQ / ChangeTracker~~ | ~~❌ 全员 `IsAotCompatible=false`~~ |
-| **PalDDD.PalORM** | PalORM 源生成 + 编译期 SQL + 真 AOT | AOT 发布 / 高性能 / 编译期类型安全 | ✅ **真 AOT**（`PublishAot=true` 验证） |
-
-> **注**：`PalDDD.EntityFrameworkCore` 适配层源码未入库（`src/PalDDD.EntityFrameworkCore/` 空目录已删除，见 OBS-068），仅 `nupkgs/` 有旧版 preview.1 包。当前推荐使用 PalDDD.PalORM。
+| 适配层 | 定位 | AOT |
+|---|---|---|
+| **PalDDD.PalORM + Sqlite / PostgreSql / MySql** | 源生成 + 编译期 SQL + 三方言 Provider 固化 | ✅ **真 AOT**（CI `aot-verify` + `palorm-aot-probe` 实跑） |
 
 ---
 
@@ -24,19 +20,19 @@ PalDDD 同时维护三套 ORM 适配层，按场景选择：
 
 ### 决策 1：命名约定 — 统一 snake_case
 
-与 PalDDD.Dapper 兼容（迁移成本最低）。**不使用** `WithNamingConvention`（PalORM 该选项不参与列名生成，仅供手写 SQL 调用），每属性显式 `[Column("snake_case")]`。
+沿用 snake_case 命名（与 5.x Dapper 栈兼容，迁移成本最低）。**不使用** `WithNamingConvention`（PalORM 该选项不参与列名生成，仅供手写 SQL 调用），每属性显式 `[Column("snake_case")]`。
 
 **EventLog 亦无例外**：`EventLogRow` 全列 snake_case（`global_position`/`stream_name`/`stream_version` 等，逐属性 `[Column]` 固化）。旧文档声称"EventLog 保留 PascalCase 列名（Dapper + EFCore 双实现历史一致）"与实现不符（二十一轮勘正）。
 
 ### 决策 2：枚举存储 — 统一 int
 
-替代 Dapper 的 string 字面量（Outbox/Inbox）和 EFCore 的默认 int。索引效率高，与 Saga 现状一致。
+5.x 时替代 Dapper 的 string 字面量与 EF Core 的默认 int；6.0.0 起统一为 int。索引效率高，与 Saga 现状一致。
 
 **破坏性变更**：需配套数据迁移脚本（见第六节）。
 
 ### 决策 3：Saga 模型 — 单 `saga_data` JSON 列
 
-开放泛型 `TState` 在编译期未知，`[OwnedJson(typeof(Ctx))]` 无法静态绑定 —— 保留 Dapper 风格的手写 `JsonSerializer.Serialize(state, _jsonTypeInfo)` 序列化整 `TState` 到 `saga_data` 列。
+开放泛型 `TState` 在编译期未知，`[OwnedJson(typeof(Ctx))]` 无法静态绑定 —— 保留手写 `JsonSerializer.Serialize(state, _jsonTypeInfo)` 序列化整 `TState` 到 `saga_data` 列。
 
 ### 决策 4：复合主键表 — 全程手写 SQL
 
@@ -44,7 +40,7 @@ PalDDD 同时维护三套 ORM 适配层，按场景选择：
 
 ### 决策 5：方言分发 — `DataSession<TProvider>` 编译期特化
 
-替代 Dapper 的 `DapperSqlDialect` 字符串 switch 和 EFCore 的 abstract base + virtual 方法。方言差异（如 `RETURNING` / `INSERT IGNORE`）通过 `TProvider.SupportsReturningClause` 静态属性分支。
+替代 5.x Dapper 的字符串 switch 与 EF Core 的 abstract base + virtual 方法。方言差异（如 `RETURNING` / `INSERT IGNORE`）通过 `TProvider.SupportsReturningClause` 静态属性分支。
 
 ### 决策 6：DI 模式 — 方言包中间类固化 TProvider
 
@@ -56,7 +52,7 @@ PalORM 的 `IDbProvider` 是纯 `static abstract` 接口（无实例成员），
 
 ### 决策 8：乐观锁 — `[ConcurrencyCheck]` 声明式（仅 int/long）
 
-PALORM012 约束：`[ConcurrencyCheck]` 仅支持非 nullable int/long（源生成器 emit `++` 自增）。**推翻** v4 方案的 DateTimeOffset 时间戳乐观锁假设 —— Inbox 用 `Attempts` 计数器替代 EFCore 的 `ProcessingStartedAt`。
+PALORM012 约束：`[ConcurrencyCheck]` 仅支持非 nullable int/long（源生成器 emit `++` 自增）。**推翻** v4 方案的 DateTimeOffset 时间戳乐观锁假设 —— Inbox 用 `Attempts` 计数器（5.x 曾替代 EF Core 的 `ProcessingStartedAt`）。
 
 ---
 
@@ -88,7 +84,7 @@ PALORM012 约束：`[ConcurrencyCheck]` 仅支持非 nullable int/long（源生�
 DI 切换示例：
 
 ```csharp
-// 原 Dapper
+// 5.x 原 Dapper 入口（6.0.0 已随 Dapper 包删除）
 services.AddPalDapperTransactions(DapperDbType.Sqlite, connectionString);
 
 // 切换为 PalORM（一行替换）
@@ -170,7 +166,7 @@ services.AddPalOrmPostgreSqlSagaSnapshot<OrderSagaState>(
 // SQLite: services.AddPalOrmSqliteSagaSnapshot<TState>(jsonTypeInfo)
 ```
 
-（Dapper 侧同款陷阱见 `MySqlServiceCollectionExtensions.AddPalMySqlSagaSnapshot` 与 `DapperServiceCollectionExtensions.AddPalDapperSagaSnapshot`。）
+（5.x Dapper 侧同类陷阱已随包删除；6.0.0 仅保留 PalORM 三方言 `AddPalOrm*SagaSnapshot<TState>`。）
 
 ---
 
@@ -189,7 +185,7 @@ dotnet publish samples/PalDDD.PalOrmSample/PalDDD.PalOrmSample.csproj \
 
 ### AOT 净收益
 
-| 当前 Dapper/EFCore 风险 | PalORM 替换后 |
+| 5.x Dapper/EF Core 历史风险 | PalORM 替换后 |
 |---|---|
 | Dapper `<NoWarn>IL3058;DAP005</NoWarn>` 假装 AOT | **消除**（真源生成） |
 | EFCore 全员 `IsAotCompatible=false` | **消除** |
@@ -200,7 +196,7 @@ dotnet publish samples/PalDDD.PalOrmSample/PalDDD.PalOrmSample.csproj \
 
 ---
 
-## 六、数据迁移脚本（Dapper → PalORM）
+## 六、历史数据迁移脚本（5.x / ≤1.1.0 存量库；6.0.0 单栈迁移见 docs/migration/6.0.0-single-stack-palorm.md）
 
 > **三十八轮统一（2026-08-21）**：Dapper 栈 outbox/inbox status 列已同步 int 化（对齐 PalORM/EFCore/Saga 系语义），docs/sql DDL 同步更新。本节脚本仅适用于**升级前旧版本（≤1.1.0 字符串状态）的存量数据库**——新部署直接使用现行 docs/sql DDL，无需本节。
 

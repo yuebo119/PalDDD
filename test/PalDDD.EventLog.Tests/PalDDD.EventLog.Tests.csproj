@@ -1,6 +1,6 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
-<!-- EventLog 测试 — 内存/EF Core/位置分配器 -->
+<!-- EventLog 测试 — 内存/位置分配器 -->
 
   <PropertyGroup>
     <OutputType>Exe</OutputType>
@@ -10,15 +10,11 @@
 
   <ItemGroup>
     <ProjectReference Include="..\..\src\PalDDD.Core\PalDDD.Core.csproj" />
-    <ProjectReference Include="..\..\src\PalDDD.EventLog.EFCore\PalDDD.EventLog.EFCore.csproj" />
     <ProjectReference Include="..\..\src\PalDDD.EventLog\PalDDD.EventLog.csproj" />
     <ProjectReference Include="..\PalDDD.Testing\PalDDD.Testing.csproj" />
   </ItemGroup>
 
   <ItemGroup>
-    <PackageReference Include="Microsoft.EntityFrameworkCore.InMemory" />
-    <!-- P1 回归（二十一轮）：关系型 provider 测试（堵 InMemory 掩盖 Ulid 映射缺陷的盲区） -->
-    <PackageReference Include="Microsoft.EntityFrameworkCore.Sqlite" />
     <PackageReference Include="TUnit" />
   </ItemGroup>
 

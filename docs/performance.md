@@ -3,10 +3,11 @@
 > 日期：2026-10-08（环境行 2026-10-18 校正：SDK rc.2 / BDN 0.16.0-preview.2；下方历史轮次保留当时环境）
 > 环境：Windows 10 x64（AMD Ryzen 9 8945HX，32 逻辑核）；.NET SDK 11.0.100-rc.2.26504.105；BenchmarkDotNet 0.16.0-preview.2（InProcessEmitToolchain）
 > 历史口径：2026-06-28 轮（SDK 11.0.100-preview.5）数字见下文「历史烟测归档」与「已有 BenchmarkDotNet 产物」
+> **6.0.0 单栈说明（2026-12-18）**：下文中 Dapper/EF Core 基准、三栈对比与 `verify-persist`/`persist-mark`/`delivery`/`sqlgen` 车道为 5.x 历史实测记录；6.0.0 起基准工程仅保留 InMemory + PalORM 栈的 22 个本地类 / 17 条车道（`bench/bench-registry.json` 单一真源）。2026-12-18 本地标准档复跑（`dotnet run --project bench/PalDDD.Benchmarks/PalDDD.Benchmarks.csproj -c Release -- --profile standard`）退出码 0，9 条车道 / 20 个基准运行全部完成，耗时约 471 秒（≤10 分钟预算），smoke 分配预算 6/6 通过；历史三栈对比数字保留为 5.x 历史记录，不作为 6.0.0 当前基线引用。
 
 ## 当前结论（2026-10-08 首轮；2026-10-18 口径校正见下）
 
-**2026-12-16 当前口径**：**36 个基准类**（Framework 5 + App 2 + Feature 5 + Infra 7 + Persistence 4 + SagaLane 1 + Concurrency 2 + Remote 5 + Delivery 4 + Stream 1；外部对比 2 类由 scripts/bench-compare.cs 临时项目按需运行，不计入本工程 36 类），入口以 `bench/PalDDD.Benchmarks/Program.cs` 为单一真源；`--smoke` 6/6 分配预算已接入 CI `perf-smoke`（每次提交）；BDN 0.16.0-preview.2 已恢复默认 Switcher 入口（2026-10-17），显式 InProcess 路径保留；EPSL v1.6 系统对账与修复见 `docs/review/review-2026-10-18-epsl-system.md`（当前系统版本 v1.7，2026-10-19 全局升位）。**2026-10-23 增**：车道、profile 与每类采样档的单一真源是 `bench/bench-registry.json`；`--profile standard|full|remote-smoke|remote-full` 的命令与预算见 `perf-budgets.md` §2.1，优化归因与前后对照见 `docs/review/perf-system-optimization-2026-10-23.md`。下面 2026-10-08 段保留首轮口径（22 类），不回溯改写。
+**2026-12-18 当前口径**：**22 个本地基准类 / 17 条车道**（6.0.0 单栈清理：删除 Dapper/EF Core 基准、持久化探针与旧车道；外部对比 2 类由 scripts/bench-compare.cs 临时项目按需运行，不计入工程类数），入口与车道单一真源为 `bench/bench-registry.json` 与 `bench/PalDDD.Benchmarks/Program.cs`；`--smoke` 6/6 分配预算已接入 CI `perf-smoke`（每次提交）；BDN 0.16.0-preview.2 已恢复默认 Switcher 入口（2026-10-17），显式 InProcess 路径保留；EPSL v1.6 系统对账与修复见 `docs/review/review-2026-10-18-epsl-system.md`（当前系统版本 v1.7，2026-10-19 全局升位）。**2026-10-23 增**：车道、profile 与每类采样档的单一真源是 `bench/bench-registry.json`；`--profile standard|full|remote-smoke|remote-full` 的命令与预算见 `perf-budgets.md` §2.1，优化归因与前后对照见 `docs/review/perf-system-optimization-2026-10-23.md`。下面 2026-10-08 段保留首轮口径（22 类），不回溯改写。
 
 ## T0-00 基线（2026-12-14，HEAD fff2e20）
 
@@ -22,7 +23,7 @@
 
 口径：`GC.GetTotalAllocatedBytes(precise: false)` 包裹单次回放；本机单进程、无并发负载。T2-01 数值化的预注册判定以 batch=1 行（分配 30,238 KB / 138 ms）为基线，目标分配下降 ≥30% 或耗时下降 ≥15%，任一带宽下降则回滚。跨批次绝对值只作趋势，判定按同会话交替 A/B。
 
-**测试与 AOT**：`verify-conventions` 全 16 个测试项目零失败；CI run `49206106029` 的 `aot-verify` success（AotMetapackageSample、CompressionNativeAotProbe 均 PublishAot 后实跑 all checks passed），`dapper-aot-probe` 与 `dialect-probe` success。本机 win-x64 原生链接仍缺 VS C++ 工具链，不作为发布判据。
+**测试与 AOT（历史轮次记录；6.0.0 起当前为 15 个测试项目）**：当时测试项目零失败；CI run `49206106029` 的 `aot-verify` success，`dapper-aot-probe` 与 `dialect-probe` success（6.0.0 起测试项目 15 个，探针改为 `palorm-aot-probe` 与 PalORM `MultiDialectTests`）。本机 win-x64 原生链接仍缺 VS C++ 工具链，不作为发布判据。
 
 
 2026-10-08 性能测试系统优化后，**22 个基准类（Framework 5 + App 2 + Infra 7 + Persistence 3 + SagaLane 1 + Concurrency 2 + Remote 2）全部具备正式报告入口**：`--framework` / `--app` / `--infra` / `--concurrency` / `--persist-pg` / `--persist-mysql` / `--persist` / `--persist-medium` / `--saga` / `--compression` 以模式级 ManualConfig（`Job.MediumRun` + InProcessEmitToolchain + MemoryDiagnoser）绕过 net11-rc moniker 限制（当时 BDN 0.15.8 默认 Switcher 入口不可用；2026-10-17 升 0.16.0-preview.2 后已恢复；根因与 jobs-union 双 job 坑详见 `bench/PalDDD.Benchmarks/Program.cs` 头注——类级 `[ShortRunJob]` 已全部移除，同 `--persist` 五十四轮先例）。`--smoke` 新增分配预算断言（Success/FromValue ≤1、Failed ≤50、RaiseEvent ≤140 B/op，超限退出码 1；变异验红实证：预算压至 1 时 RaiseEvent 判 ⛔ 退出码 1；R1 轮 2026-10-14 增 Start* 遥测入口 ≤1 B/op 两条——断言落 bench 进程：测试宿主订阅全局 ActivitySource 使 HasListeners 恒真，旧码 int tag 装箱 24.000/24.002 B/op 判红、守卫前置后 0 过）。
@@ -785,7 +786,7 @@ dotnet run scripts/eps-run.cs -- --list
 
 **并发干扰的实证**：2026-10-19 全量运行期间有另一会话同时构建/测试 Pal.DDD。`--infra` 三次分别死在 SagaState / Compression / Configuration，日志无异常、失败类随机漂移；全部单类独立运行通过，干净环境（无并发构建）复跑 7/7 通过。结论：BDN `InProcessEmitToolchain` 对并发负载敏感，失败先按环境态复测，不得直接改预算或判代码回归。编排器的预检/独占/重试就是这条经验的机械化载体。
 
-**本次复跑读数**：17 条本地车道全部通过（含 `--sqlgen` 11 基准 23 秒）；16 个测试项目 1717 用例 0 失败 76 跳过；分析器开启构建 0 警告 0 错误；`eps-perf-check` 37/37 类且全部接入 `Program.cs`。真库车道未跑（本机无 Docker）。
+**本次复跑读数（5.x 历史记录）**：当时 17 条本地车道全部通过；当时测试项目 1717 用例（6.0.0 起为 15 个测试项目；历史 37 类基准已随单栈清理为 22 个本地类）；分析器开启构建 0 警告 0 错误。真库车道未跑（本机无 Docker）。
 
 ## T2-04 PG 批量谓词模板化（2026-12-13，优化方案阶段 2）
 
@@ -890,7 +891,7 @@ MySQL（预算生效，4000 行 × 16 KB → 8 块）：span=3999 / tableRows=40
 | `--persist-pg` / `--persist-mysql` 真跑（2026-10-08，wslc 外部实例路径） | wslc 起一次性容器（postgres:18.6 / mysql:8.4.11，旁路端口 15432/13306，库名 palddd_bench_local 前缀守卫命中）+ 环境变量 `PALDDD_BENCH_PG_CONN`/`PALDDD_BENCH_MYSQL_CONN` | **首轮真库数字落地**：PG 8 项 3:24 exit 0；MySQL 复跑 8 项中 5 项有效 + 并发 N≥2 三项 InnoDB 死锁实录（3 处 0x80004005，见 PG/MySQL 基线注）。MySQL 首跑全红属库的显式安全门（批量导入要求 `AllowLoadLocalInfile=True` 由调用方显式决策 + 服务端 local_infile=1）——一次性容器上合规开启后复跑；修一处 bench 缺陷（OpenKeeper 重构后 OpenWorker 双重 Open） |
 | Native AOT 发布 | `dotnet publish samples/PalDDD.AotSample/PalDDD.AotSample.csproj --configuration Release --runtime win-x64 --self-contained true -p:PublishAot=true` | 通过 |
 | 全解决方案构建 | `dotnet build PalDDD.slnx --no-restore` | 通过；0 warning / 0 error |
-| 全测试项目测试 | `for p in $(find test -name '*.Tests.csproj' ! -path '*/obj/*' ! -path '*/bin/*' \| sort); do dotnet test "$p" --no-restore; done`（MTP 禁用 slnx 批量——握手 → exit 5） | 通过；869 passed / 2 failed / 6 skipped（历史快照：2026-06-28；2026-09-25 实测：16 项目 1502 用例 = 本机 1434 通过 + 68 跳过——60 项 Docker 依赖（PalORM 多方言 46 + Integration 14）由 CI Testcontainers 执行，另 8 项本机 RabbitMQ 预检不可达） |
+| 全测试项目测试 | `for p in $(find test -name '*.Tests.csproj' ! -path '*/obj/*' ! -path '*/bin/*' \| sort); do dotnet test "$p" --no-restore; done`（MTP 禁用 slnx 批量——握手 → exit 5） | 5.x 历史实测记录保留（当前 15 个测试项目）；6.0.0 M1 全量结果见 CHANGELOG 与验收记录 |
 | 压缩解压 span decoder A/B（`--compression` 基准，InProcess，16KB 负载） | `dotnet run -c Release --project bench/PalDDD.Benchmarks -- --compression`（改造前/后各两轮 + 真回滚验证一轮） | **改造否决，已回滚**（2026-09-25 特性审计三轮）：分配确定性劣化——GZip 解压 33,704→45,296 B（+34%）、Deflate 33,648→45,264 B（+35%），改造后两轮逐字节一致、回滚后逐字节还原（ArrayBufferWriter 增长序列超省掉的 MemoryStream）；耗时在噪声带内无改善（改造前自身跨轮 3.120→3.805(Median)/4.464 us，对照组 Brotli/GZip-Compress ±3% 稳定证可比）。**留档防重复提议**：`.NET 11 GZipDecoder/DeflateDecoder` 相对 `GZipStream+CopyWithLimit` 在本负载形态下无收益——未来 .NET decoder 优化或大负载场景可凭本基准复测（量具已入 bench） |
 | 全模式串行复跑（2026-10-09 晚，91c7aa9） | 13 模式 15 次运行全入口：smoke/qps/compare×2(MediatR-only+CAP opt-in)/framework/app/infra/concurrency/coverage/persist/saga/compression/persist-medium/persist-pg/persist-mysql | 通过：基准进程 15/15 exit 0（2 次容器环境态失败诊断后复跑达标）、161 项基准无 NA、MySQL 三栈死锁 0、wslc 容器零残留；结构性结论全部复现无回归；同晚计时层漂移实证与引用边界见「全模式复跑与环境漂移实证」段 |
 | 全量 strict 复跑（2026-10-10 晚，cbf68c5 同轮） | 12 条车道：persist-pg / persist-mysql（TRUNCATE 修复后重跑）/ compare（MediatR+CAP 双容器）/ framework / infra / app / concurrency 均 strict + coverage medium + persist / saga / qps / smoke；wslc 四容器（PG/双 MySQL/rabbit）跑后零残留 | 通过：全部 exit 0；MySQL 重跑后零 NA；死锁零复现；数字入「全量复跑轮」段，发布单表入 CHANGELOG `[Unreleased]`；两项新登记见「未完成项」5 |

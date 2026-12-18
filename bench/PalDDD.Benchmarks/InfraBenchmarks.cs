@@ -7,14 +7,6 @@ using Microsoft.Extensions.DependencyInjection;
 using PalDDD.Compression;
 using PalDDD.EventLog;
 using PalDDD.Transactions;
-using PalDDD.Dapper;
-using ConsistentHashSharding = PalDDD.Dapper.PostgreSql.ConsistentHashSharding;
-using ModShardingStrategy = PalDDD.Dapper.PostgreSql.ModShardingStrategy;
-using PostgreSqlAuditor = PalDDD.Dapper.PostgreSql.PostgreSqlAuditor;
-using PostgreSqlJsonb = PalDDD.Dapper.PostgreSql.PostgreSqlJsonb;
-using PostgreSqlSoftDelete = PalDDD.Dapper.PostgreSql.PostgreSqlSoftDelete;
-using SqliteFts = PalDDD.Dapper.Sqlite.SqliteFts;
-using SqliteJson = PalDDD.Dapper.Sqlite.SqliteJson;
 
 namespace PalDDD.Benchmarks;
 
@@ -281,96 +273,6 @@ public class SagaStateBenchmarks
             throw new InvalidOperationException(
                 $"应满额返回 {ActiveSagaCount} 条，实际 {list.Count} 条——种子不变量被破坏，基准数字失真");
         return list.Count;
-    }
-}
-
-// ═══════════════════════════════════════════════════════════
-// SQL 生成工具性能基准（静态方法，无 IO）
-// ═══════════════════════════════════════════════════════════
-[MemoryDiagnoser]
-// ⚠️ 无 [ShortRunJob]：--infra 入口传显式 MediumRun InProcess ManualConfig，类级 job
-// attribute 会与之 union 叠加出双 job——CsProj 工具链 job 在 net11-rc moniker 上触发
-// DotNetSdkValidator 崩溃（--persist/--compression 修复先例同款，见 Program.cs 注释）
-public class SqlGenBenchmarks
-{
-    [Benchmark(Baseline = true)]
-    public string PostgreSql_JsonbInclude()
-        => PostgreSqlJsonb.Include("payload", "Type", "OrderCreated");
-
-    [Benchmark]
-    public string Sqlite_JsonExtract()
-        => SqliteJson.Extract("payload", "Type");
-
-    [Benchmark]
-    public string Sqlite_JsonPath()
-        => SqliteJson.Path("a.b", "c[0]", "d e");
-
-    [Benchmark]
-    public string Sqlite_JsonObjectParameters()
-        => SqliteJson.ObjectParameters(("Type", "type"), ("Version", "version"));
-
-    [Benchmark]
-    public string PostgreSql_SoftDelete()
-        => PostgreSqlSoftDelete.Delete("outbox_messages", "id=1");
-
-    [Benchmark]
-    public string PostgreSql_AuditLog()
-        => PostgreSqlAuditor.AppendAuditLog("outbox_messages", "42", "UPDATE", newDataJson: "{}");
-
-    [Benchmark]
-    public string Sqlite_FtsCreateIndex()
-        => SqliteFts.CreateOutboxIndex("outbox_messages").ToSql();
-
-    [Benchmark]
-    public string Sqlite_FtsCreateEventLogIndex()
-        => SqliteFts.CreateEventLogIndex("events").ToSql();
-
-    [Benchmark]
-    public string Sqlite_FtsMatchParameter()
-        => SqliteFts.MatchParameter("events_fts", "q");
-
-    // 三十七轮 P2-6 修复：构造外置——ConsistentHash 构造含 2048 vnode + Array.Sort，
-    // 原基准把构造成本计入 GetShardId 测量（对齐 ITM-152/153 构造外置先例）
-    private ConsistentHashSharding? _consistentHash;
-    private ModShardingStrategy? _modStrategy;
-
-    [IterationSetup]
-    public void SetupSharding()
-    {
-        _consistentHash ??= new ConsistentHashSharding(8);
-        _modStrategy ??= new ModShardingStrategy(8);
-    }
-
-    [Benchmark]
-    public int Sharding_ModStrategy()
-        => (_modStrategy ?? new ModShardingStrategy(8)).GetShardId(Guid.NewGuid());
-
-    [Benchmark]
-    public int Sharding_ConsistentHash()
-        => (_consistentHash ?? new ConsistentHashSharding(8)).GetShardId(Guid.NewGuid());
-}
-
-// ═══════════════════════════════════════════════════════════
-// DI/Dapper 配置基准
-// ═══════════════════════════════════════════════════════════
-[MemoryDiagnoser]
-// ⚠️ 无 [ShortRunJob]：--infra 入口传显式 MediumRun InProcess ManualConfig，类级 job
-// attribute 会与之 union 叠加出双 job——CsProj 工具链 job 在 net11-rc moniker 上触发
-// DotNetSdkValidator 崩溃（--persist/--compression 修复先例同款，见 Program.cs 注释）
-public class ConfigurationBenchmarks
-{
-    [Benchmark]
-    public string DapperConfig_CreatePg()
-    {
-        var conn = DapperConfiguration.Create(DapperDbType.PostgreSql, "Host=localhost");
-        return conn.GetType().Name;
-    }
-
-    [Benchmark]
-    public string DapperConfig_CreateSqlite()
-    {
-        var conn = DapperConfiguration.Create(DapperDbType.Sqlite, "Data Source=:memory:");
-        return conn.GetType().Name;
     }
 }
 

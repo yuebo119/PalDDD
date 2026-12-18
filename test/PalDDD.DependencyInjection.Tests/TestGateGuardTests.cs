@@ -67,15 +67,7 @@ public sealed class TestGateGuardTests
     /// （[Arguments]/断言字面量），并非真实清理语句——bash 的行级启发式（排除 finally/IF EXISTS）
     /// 无法识别字符串语境，故以白名单固化当前实况。
     /// </summary>
-    private static readonly string[] s_knownDropTableHits =
-    [
-        "test/PalDDD.Integration.Tests/DapperBulkCopyTests.cs:11",
-        "test/PalDDD.Integration.Tests/DapperBulkCopyTests.cs:49",
-        "test/PalDDD.Integration.Tests/PostgreSqlShardingTests.cs:42",
-        "test/PalDDD.Integration.Tests/PostgreSqlSoftDeleteTests.cs:36",
-        "test/PalDDD.Integration.Tests/PostgreSqlSoftDeleteTests.cs:41",
-        "test/PalDDD.Integration.Tests/PostgreSqlSoftDeleteTests.cs:43",
-    ];
+    private static readonly string[] s_knownDropTableHits = [];
 
     /// <summary>
     /// T6 全量判定：DROP TABLE 行且不在 finally 关联（行含 finally 启发式）也无 IF EXISTS

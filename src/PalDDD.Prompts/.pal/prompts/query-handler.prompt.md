@@ -14,7 +14,7 @@
 - 查询必须是 `sealed record`（不可变数据载体）
 - 处理器实现 `IQueryHandler<TQuery, TResult>`，必须是 `sealed class`
 - 查询处理器**不修改领域状态** — 纯读操作
-- 直接使用 `DbContext` 或 Dapper 做查询（不需要经过领域模型）
+- 直接使用应用自有查询仓储或 PalORM 查询原语（不需要经过领域模型）
 - DI 注册：`services.AddPalQueryHandler<GetActiveOrdersQry, IReadOnlyList<OrderDto>, GetActiveOrdersHandler>()`（输出格式段完整链；示例段是另一组 OrderSummary 链，v55 勘正三元组混搭）
 
 ## 禁止
@@ -26,7 +26,6 @@
 ````csharp
 using PalDDD.Core;
 using PalDDD.CQRS;
-using Microsoft.EntityFrameworkCore; // 输出格式的 ToListAsync 扩展（v54 补）
 
 namespace YourDomain.Queries;
 
@@ -43,21 +42,20 @@ public sealed record OrderDto(
     string Status
 );
 
-// 查询处理器 — 直接查询数据库
+// 查询仓储 — 应用自有读侧抽象（实现可用 PalORM 手写 SQL 或自有查询）
+public interface IOrderQueryRepository
+{
+    ValueTask<IReadOnlyList<OrderDto>> ListActiveAsync(string customerName, CancellationToken ct);
+}
+
+// 查询处理器 — 依赖读侧抽象，不直接绑定具体 ORM
 public sealed class GetActiveOrdersHandler(
-    OrderDbContext db
+    IOrderQueryRepository repository
 ) : IQueryHandler<GetActiveOrdersQry, IReadOnlyList<OrderDto>>
 {
-    public async ValueTask<IReadOnlyList<OrderDto>> HandleAsync(
+    public ValueTask<IReadOnlyList<OrderDto>> HandleAsync(
         GetActiveOrdersQry query, CancellationToken ct)
-    {
-        return await db.Orders
-            .Where(o => o.CustomerName == query.CustomerName && o.Status == "active")
-            .Select(o => new OrderDto(
-                o.Id.ToString(), o.CustomerName, o.TotalAmount.Amount, o.Status))
-            .ToListAsync(ct)
-            .ConfigureAwait(false);
-    }
+        => repository.ListActiveAsync(query.CustomerName, ct);
 }
 ````
 

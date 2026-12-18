@@ -1,6 +1,6 @@
 # ADR 045：Hosting 生产化（OpenAPI、验证、幂等与授权边界）
 
-> 状态：**提案（2026-12-18，M0 决策草案，待评审）**
+> 状态：**已采纳（2026-12-18，按 6.x 路线方案完整实施批准）**
 > 日期：2026-12-18
 > 关联：[方案 §5.4](../design/palddd-6x-roadmap-2026-12-18.md)、任务 M0-03/M2、ADR-044
 > M0 探针（2026-12-18）：[m0-probe-results](../design/m0-probe-results-2026-12-18.md) M0-09 在 win-x64 NativeAOT 下通过 OpenAPI 文档、Minimal API 验证与手动绑定验证；实测约束：`Microsoft.Extensions.Validation` 为共享框架自动提供（显式包引用触发 NU1510）、需 `AddProblemDetails()`、需 `PublishAot=true` 启用源生成、手动绑定需 `[ValidatableType]`/元数据桥接、源生成 JSON 选项须对齐 HTTP 默认线格式。
@@ -10,7 +10,7 @@
 | 项 | 值 |
 |------|-----|
 | 落盘日期 | 2026-12-18 |
-| 评审状态 | 提案：待 M0-09 探针与用户确认 |
+| 评审状态 | 已采纳：2026-12-18 用户批准按 6.x 路线方案完整实施；M0 探针结果已归档 |
 | 兼容性 | 仅新增能力/重载与元数据；不改变既有 `MapCommand`/`MapQuery`/`MapStreamQuery` 基本行为；验证/幂等默认值需在 6.1 变更记录中明确 |
 | 触发原因 | Hosting 集成偏原语：无 OpenAPI 元数据、验证需手工接线、幂等无端点集成、授权策略组合不便，生产需重复封装 |
 

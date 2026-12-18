@@ -33,25 +33,6 @@
     <Folder Name="/src/Infra-PalORM/MySql/">
       <Project Path="src/PalDDD.PalORM.MySql/PalDDD.PalORM.MySql.csproj" />
     </Folder>
-    <Folder Name="/src/Infra-Dapper/">
-      <Project Path="src/PalDDD.Dapper/PalDDD.Dapper.csproj" />
-    </Folder>
-    <Folder Name="/src/Infra-Dapper/PostgreSql/">
-      <Project Path="src/PalDDD.Dapper.PostgreSql/PalDDD.Dapper.PostgreSql.csproj" />
-    </Folder>
-    <Folder Name="/src/Infra-Dapper/MySql/">
-      <Project Path="src/PalDDD.Dapper.MySql/PalDDD.Dapper.MySql.csproj" />
-    </Folder>
-    <Folder Name="/src/Infra-Dapper/Sqlite/">
-      <Project Path="src/PalDDD.Dapper.Sqlite/PalDDD.Dapper.Sqlite.csproj" />
-    </Folder>
-    <Folder Name="/src/Infra-EFCore/">
-      <Project Path="src/PalDDD.EventLog.EFCore/PalDDD.EventLog.EFCore.csproj" />
-      <Project Path="src/PalDDD.Idempotency.EFCore/PalDDD.Idempotency.EFCore.csproj" />
-      <Project Path="src/PalDDD.Projections.EFCore/PalDDD.Projections.EFCore.csproj" />
-      <Project Path="src/PalDDD.Repository.EFCore/PalDDD.Repository.EFCore.csproj" />
-      <Project Path="src/PalDDD.Transactions.EFCore/PalDDD.Transactions.EFCore.csproj" />
-    </Folder>
     <Folder Name="/src/Infra-Serialization/">
       <Project Path="src/PalDDD.Projections.EventLog/PalDDD.Projections.EventLog.csproj" />
       <Project Path="src/PalDDD.Serialization.Evolution/PalDDD.Serialization.Evolution.csproj" />
@@ -86,7 +67,6 @@
     <Project Path="test/PalDDD.Messaging.Integration.Tests/PalDDD.Messaging.Integration.Tests.csproj" />
     <Project Path="test/PalDDD.Messaging.Tests/PalDDD.Messaging.Tests.csproj" />
     <Project Path="test/PalDDD.Projections.EventLog.Tests/PalDDD.Projections.EventLog.Tests.csproj" />
-    <Project Path="test/PalDDD.Repository.EFCore.Tests/PalDDD.Repository.EFCore.Tests.csproj" />
     <Project Path="test/PalDDD.Serialization.Tests/PalDDD.Serialization.Tests.csproj" />
     <Project Path="test/PalDDD.Testing/PalDDD.Testing.csproj" />
     <Project Path="test/PalDDD.Transactions.Tests/PalDDD.Transactions.Tests.csproj" />

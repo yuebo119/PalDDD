@@ -1,8 +1,6 @@
 using System.Data;
 using System.Data.Common;
 using System.Globalization;
-using Microsoft.Data.Sqlite;
-using PalDDD.Dapper;
 using PalDDD.PalORM.Sqlite;
 using PalDDD.PalORM.Stores;
 using PalDDD.Transactions;
@@ -12,65 +10,37 @@ using PalORM.Sqlite;
 namespace PalDDD.Integration.Tests;
 
 /// <summary>
-/// 2026-11-07 审计 P1-B：Retention 的 <c>includeFailed</c> 在 Dapper / PalORM / EF 三栈的
-/// 端到端清理（SQLite 内存库）。
+/// 2026-11-07 审计 P1-B：Retention 的 <c>includeFailed</c> 在 PalORM 栈的端到端清理（SQLite 内存库）。
 /// <para>
-/// 机制：Failed 行的 <c>processed_at</c> 此前恒 null，而 <c>RetentionSql.InboxDelete</c> /
-/// <c>EfCoreRetentionStore.BuildInboxDelete</c> 的 includeFailed 谓词是
-/// <c>status IN (2,3) AND processed_at IS NOT NULL AND processed_at &lt; @cutoff</c>
+/// 机制：Failed 行的 <c>processed_at</c> 此前恒 null，而 <c>RetentionSql.InboxDelete</c>
+/// 的 includeFailed 谓词是 <c>status IN (2,3) AND processed_at IS NOT NULL AND processed_at &lt; @cutoff</c>
 /// ——即使开启 <c>includeFailed</c>，Failed 行也永不被清理（假 API）。
 /// </para>
 /// <para>
-/// 每栈插入 Processed-old / Failed-old / Failed-fresh 三行，依次断言：
+/// 插入 Processed-old / Failed-old / Failed-fresh 三行，依次断言：
 /// <c>includeFailed:false</c> 只删 Processed-old；<c>includeFailed:true</c> 再删 Failed-old；
 /// Failed-fresh 保留（时间窗口仍生效）。
 /// </para>
 /// </summary>
-// 与 dapper-global 组串行（Dapper 全局类型映射为进程级状态）。
-[TUnit.Core.NotInParallel("dapper-global")]
 public sealed class RetentionIncludeFailedTests
 {
     private static readonly DateTimeOffset Cutoff = new(2026, 10, 13, 0, 0, 0, TimeSpan.Zero);
 
     [Test]
-    public async Task Inbox_FailedRows_DeletedOnlyWhenIncludeFailed_ThreeStacks(CancellationToken ct)
+    public async Task Inbox_FailedRows_DeletedOnlyWhenIncludeFailed_PalOrm(CancellationToken ct)
     {
-        // ── Dapper SQLite（时间编码 "O" 字符串，sqliteProviderNative: false；物理名 snake_case）──
-        await using (var conn = new SqliteConnection("Data Source=:memory:"))
-        {
+        await using var session = await DataSession<SqliteProvider>.CreateAsync(
+            DbOptions.Development("Data Source=:memory:"), ct);
+        var conn = session.GetRawConnection();
+        if (conn.State != ConnectionState.Open)
             await conn.OpenAsync(ct);
-            var names = await CreateInboxTableSnakeAsync(conn, ct);
-            await SeedAsync(conn, names, static at => at.ToString("O", CultureInfo.InvariantCulture), ct);
-            var store = new DapperRetentionStore(conn, DapperDbType.Sqlite);
-            await AssertIncludeFailedAsync(store, conn, names, ct);
-        }
-
-        // ── PalORM SQLite（时间编码 DateTimeOffset 值，sqliteProviderNative: true；物理名 snake_case）──
-        await using (var session = await DataSession<SqliteProvider>.CreateAsync(
-            DbOptions.Development("Data Source=:memory:"), ct))
-        {
-            var conn = session.GetRawConnection();
-            if (conn.State != ConnectionState.Open)
-                await conn.OpenAsync(ct);
-            var names = await CreateInboxTableSnakeAsync(conn, ct);
-            await SeedAsync(conn, names, static at => at, ct);
-            var store = new PalOrmRetentionStore<SqliteProvider>(session);
-            await AssertIncludeFailedAsync(store, conn, names, ct);
-        }
-
-        // ── EF Core SQLite（默认 schema：InboxMessages/Id/Status/ProcessedAt，PascalCase）──
-        await using (var conn = new SqliteConnection("Data Source=:memory:"))
-        {
-            await conn.OpenAsync(ct);
-            var names = await CreateInboxTableEfAsync(conn, ct);
-            await SeedAsync(conn, names, static at => at, ct);
-            var store = new EfCoreRetentionStore(conn, RetentionDialect.Sqlite);
-            await AssertIncludeFailedAsync(store, conn, names, ct);
-        }
+        var names = await CreateInboxTableSnakeAsync(conn, ct);
+        await SeedAsync(conn, names, static at => at, ct);
+        var store = new PalOrmRetentionStore<SqliteProvider>(session);
+        await AssertIncludeFailedAsync(store, conn, names, ct);
     }
 
-    // 物理名三元组——Dapper/PalORM 的 RetentionSql 硬编码 snake_case，EF 硬编码 PascalCase，
-    // 两者不能共用一张表（下划线差异无法靠 SQLite 大小写不敏感抹平）。
+    // 物理名三元组——PalORM 的 RetentionSql 硬编码 snake_case。
     private sealed record InboxNames(string Table, string StatusColumn, string ProcessedAtColumn);
 
     private static async Task<InboxNames> CreateInboxTableSnakeAsync(DbConnection connection, CancellationToken ct)
@@ -82,17 +52,6 @@ public sealed class RetentionIncludeFailedTests
             await command.ExecuteNonQueryAsync(ct);
         }
         return new InboxNames("inbox_messages", "status", "processed_at");
-    }
-
-    private static async Task<InboxNames> CreateInboxTableEfAsync(DbConnection connection, CancellationToken ct)
-    {
-        await using (var command = connection.CreateCommand())
-        {
-            command.CommandText =
-                "CREATE TABLE InboxMessages (Id INTEGER PRIMARY KEY AUTOINCREMENT, Status INTEGER NOT NULL, ProcessedAt TEXT)";
-            await command.ExecuteNonQueryAsync(ct);
-        }
-        return new InboxNames("InboxMessages", "Status", "ProcessedAt");
     }
 
     private static async Task AssertIncludeFailedAsync(

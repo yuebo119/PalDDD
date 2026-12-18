@@ -8,7 +8,7 @@ name: Mutation
 # 2026-11-07（v4 批 F）扩面与已知边界：
 # - mutate 面在各自 project 内扩展（Transactions 增 RetryExecutor/OutboxWakeUpSignal，
 #   Compression 增 SystemCompressor）——不改 `project` 字段，不跨程序集；
-# - **零覆盖（必须明说）**：批 A/B/C 的 Messaging / CQRS / Transactions.EFCore 改动文件
+# - **零覆盖（必须明说）**：批 A/B/C 的 Messaging / CQRS 等改动文件
 #   不在这两份配置内，B5 的「基数/覆盖率」另一半未解决；那些改动的回归证据由各自的
 #   锁定测试与变异反事实承载，**不由本工作流承载**；
 # - CompileError 形态不计入有效信号（历史实测 422 个 CompileError 曾把基数压到个位数）；
@@ -26,7 +26,7 @@ name: Mutation
 #   thresholds.break=95 建立在 152 created→12 tested、2310 created→35 tested
 #   （422 CompileError）的基数上，个位数上无区分度，不能作为通过/失败条件。
 # - 「覆盖了多少」这一半仍未解决：本工作流只证明给定坏变异时测试能拒绝，
-#   不计算 mutation score。扩大到 Messaging/CQRS/EFCore 时另立范围。
+#   不计算 mutation score。扩大到 Messaging/CQRS 时另立范围。
 on:
   workflow_dispatch:
   schedule:

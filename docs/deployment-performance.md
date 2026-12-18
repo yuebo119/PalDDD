@@ -5,6 +5,7 @@
 > 数字来源：[docs/performance.md](performance.md)「旋钮实验三组」（2026-10-09/10 同晚容器
 > A/B 实测，含对照组）；引用绝对数字时须带环境标签（跨环境须复测）。
 > 本文档只收**部署面旋钮**；库内优化与基准口径见 performance.md 全文。
+> **6.0.0 单栈说明**：文中 Dapper 栈数据按 5.x 历史保留；当前唯一持久化栈为 PalORM（MySQL BulkCopy 路径同样要求连接串 `AllowLoadLocalInfile=true` 与服务端 `local_infile=ON`）。
 
 ## 一、GC 模式选型（Server GC vs Workstation GC）
 
@@ -64,11 +65,9 @@ harness 形态可参考，见 performance.md）。
 
 ### 3.2 大批量写入的 `AllowLoadLocalInfile`（部署要求，>16 行批量路径）
 
-- Dapper 栈 `AddMessagesAsync` 大批量（>16 行）走 MySqlBulkCopy（LOAD DATA LOCAL INFILE），
-  要求连接串 `AllowLoadLocalInfile=True` + 服务端 `local_infile=1`（该选项扩大服务端可访问
-  文件面，须由部署方显式决策——库不自动开启，缺失时 fail-fast 报错指引）。
-- ≤16 行的小批量自 2026-10-10 起走参数化多行 VALUES（单往返，无此要求）。
-- 启用条件：使用 Dapper 栈且有大批量写路径（如批量种子/回填）时开启；纯小批量负载不需要。
+- PalORM 栈 MySQL 批量路径在连接串显式 `AllowLoadLocalInfile=true` 且服务端 `local_infile=ON` 时走 BulkCopy（LOAD DATA LOCAL INFILE）；否则走参数化多值 INSERT。
+- `AllowLoadLocalInfile` 扩大服务端可访问文件面，须由部署方显式决定（库不自动开启）。
+- 启用条件：使用 PalORM MySQL 大批量写路径（批量种子/回填）且可接受该安全边界时开启；纯小批量负载不需要。
 
 ### 3.3 租约并发与版本矩阵（ADR-025）
 
@@ -99,8 +98,7 @@ harness 形态可参考，见 performance.md）。
   `DataSession` 从 `IDataSessionFactory<TProvider>` 租出/归还，省下每请求会话构造税并让
   复用槽、读连接跨请求存活；它池化的是会话包装，物理连接仍由 ADO.NET 驱动池管理，
   与上文的连接预热互补，不替代 `MinPoolSize`。
-- **Dapper 栈**：无库内预热入口，直接用驱动连接串（Npgsql / MySqlConnector 的
-  `Min Pool Size` + `Max Pool Size`）达成同款效果；进程级池语义同上。
+- **历史 5.x Dapper 栈（已删除）**：无库内预热入口，直接用驱动连接串配置池；6.0.0 起仅需使用 PalORM 预热参数与 `MinPoolSize` 配套。
 - **适用边界**：收益集中在**冷启动首请求尾延迟**（免首批建连串行化）；常驻进程稳态无收益
   （池已暖），重启频繁或弹性伸缩（缩容到零再拉起）的部署收益最大。预热条数建议 = 预期
   稳态并发数的下界，而非峰值。

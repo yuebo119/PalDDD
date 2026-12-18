@@ -3,7 +3,7 @@
 > 本规范定义 Pal.DDD 项目从代码变更到 NuGet 发布的标准流程。
 > 所有版本发布（含补丁版/小版本/大版本/Preview）必须遵守。
 >
-> **当前状态**：`VersionPrefix=3.3.0` / `VersionSuffix=`（空——见 `Directory.Build.props`）。**3.3.0 已发布**（tag `v3.3.0` → 本提交，2026-10-08）。**3.2.0 已发布**（tag `v3.2.0` → 本提交，2026-09-25）。**3.1.0 已发布**（tag `v3.1.0`，2026-09-23）。**3.0.0 已发布**（tag `v3.0.0`→`39fff08`，2026-09-20）。**2.2.0 已发布**（2026-09-15）。2.1.0 已于 2026-09-04 发布（tag `v2.1.0`→`0370c30`）。2.0.0 已于 2026-08-23 发布（tag `v2.0.0`→`a115c22`——发布时 CHANGELOG 的 `[Unreleased]` 未转正，内容后并入 `[2.1.0]` 段，**CHANGELOG 先行教训第二次**，见 §9 教训 2）。1.1.0 已于 2026-07-31 发布（tag `v1.1.0`→`b4d532f`；`[1.1.0]` 段为事后回填）。tag 之后的变更累积在 `[Unreleased]`，下个版本发布前需将 `VersionPrefix` 升位。
+> **当前状态**：`VersionPrefix=6.0.0` / `VersionSuffix=`（空——见 `Directory.Build.props`）。6.0.0 为发行前准备版本（单持久化栈 PalORM 收敛，tag 与 NuGet 发布待显式授权）；最近已发布版本为 5.0.0（2026-11-25，tag `v5.0.0`）。tag 之后的变更累积在 `[Unreleased]`，下个版本发布前需将 `VersionPrefix` 升位。
 
 ---
 
@@ -65,110 +65,41 @@
 
 ### 2.1 发布清单（按层级）
 
-DDD 项目分层（对照 conventions §4.2 解决方案分层）：
+<!-- doc-truth:begin package-table -->
+当前可打包 NuGet 包共 27 个（源项目 29 个，其中 2 个不打包）；包表与 AOT 状态由 `scripts/doc-truth.cs` 从 `src/` 与 `docs/aot-matrix.json` 生成。
 
-#### Domain 层（领域纯净层）
+| 包 ID | 项目路径 | AOT 状态 | 路线 A 元包聚合 |
+|---|---|---|---|
+| `PalDDD.Analyzers` | `src/PalDDD.Analyzers/PalDDD.Analyzers.csproj` | `tooling` | — |
+| `PalDDD.Analyzers.CodeFixes` | `src/PalDDD.Analyzers.CodeFixes/PalDDD.Analyzers.CodeFixes.csproj` | `tooling` | — |
+| `PalDDD.Aot` | `src/PalDDD.Aot/PalDDD.Aot.csproj` | `metapackage` | — |
+| `PalDDD.Base` | `src/PalDDD.Base/PalDDD.Base.csproj` | `metapackage` | — |
+| `PalDDD.CQRS` | `src/PalDDD.CQRS/PalDDD.CQRS.csproj` | `supported` | ✅ |
+| `PalDDD.Compression` | `src/PalDDD.Compression/PalDDD.Compression.csproj` | `supported` | ✅ |
+| `PalDDD.Compression.Native` | `src/PalDDD.Compression.Native/PalDDD.Compression.Native.csproj` | `conditional` | — |
+| `PalDDD.Core` | `src/PalDDD.Core/PalDDD.Core.csproj` | `supported` | ✅ |
+| `PalDDD.Core.SourceGen` | `src/PalDDD.Core.SourceGen/PalDDD.Core.SourceGen.csproj` | `tooling` | — |
+| `PalDDD.DependencyInjection` | `src/PalDDD.DependencyInjection/PalDDD.DependencyInjection.csproj` | `supported` | ✅ |
+| `PalDDD.EventLog` | `src/PalDDD.EventLog/PalDDD.EventLog.csproj` | `supported` | ✅ |
+| `PalDDD.Extension` | `src/PalDDD.Extension/PalDDD.Extension.csproj` | `unsupported` | — |
+| `PalDDD.Hosting.AspNetCore` | `src/PalDDD.Hosting.AspNetCore/PalDDD.Hosting.AspNetCore.csproj` | `conditional` | ✅ |
+| `PalDDD.Idempotency` | `src/PalDDD.Idempotency/PalDDD.Idempotency.csproj` | `supported` | ✅ |
+| `PalDDD.Messaging` | `src/PalDDD.Messaging/PalDDD.Messaging.csproj` | `supported` | ✅ |
+| `PalDDD.Messaging.Kafka` | `src/PalDDD.Messaging.Kafka/PalDDD.Messaging.Kafka.csproj` | `unsupported` | — |
+| `PalDDD.Messaging.RabbitMQ` | `src/PalDDD.Messaging.RabbitMQ/PalDDD.Messaging.RabbitMQ.csproj` | `unsupported` | — |
+| `PalDDD.PalORM` | `src/PalDDD.PalORM/PalDDD.PalORM.csproj` | `supported` | ✅ |
+| `PalDDD.PalORM.MySql` | `src/PalDDD.PalORM.MySql/PalDDD.PalORM.MySql.csproj` | `supported` | — |
+| `PalDDD.PalORM.PostgreSql` | `src/PalDDD.PalORM.PostgreSql/PalDDD.PalORM.PostgreSql.csproj` | `supported` | — |
+| `PalDDD.PalORM.Sqlite` | `src/PalDDD.PalORM.Sqlite/PalDDD.PalORM.Sqlite.csproj` | `supported` | — |
+| `PalDDD.Projections` | `src/PalDDD.Projections/PalDDD.Projections.csproj` | `supported` | ✅ |
+| `PalDDD.Projections.EventLog` | `src/PalDDD.Projections.EventLog/PalDDD.Projections.EventLog.csproj` | `supported` | ✅ |
+| `PalDDD.Serialization` | `src/PalDDD.Serialization/PalDDD.Serialization.csproj` | `supported` | ✅ |
+| `PalDDD.Serialization.Evolution` | `src/PalDDD.Serialization.Evolution/PalDDD.Serialization.Evolution.csproj` | `supported` | ✅ |
+| `PalDDD.Serialization.MemoryPack` | `src/PalDDD.Serialization.MemoryPack/PalDDD.Serialization.MemoryPack.csproj` | `conditional` | — |
+| `PalDDD.Transactions` | `src/PalDDD.Transactions/PalDDD.Transactions.csproj` | `supported` | ✅ |
+<!-- doc-truth:end package-table -->
 
-| 包 ID | 项目路径 | 公开发布 |
-|-------|---------|:------:|
-| `PalDDD.Core` | `src/PalDDD.Core/` | ✅ |
-
-#### App-Abstractions 层
-
-| 包 ID | 项目路径 | 公开发布 |
-|-------|---------|:------:|
-| `PalDDD.Serialization` | `src/PalDDD.Serialization/` | ✅ |
-| `PalDDD.Serialization.Evolution` | `src/PalDDD.Serialization.Evolution/` | ✅ |
-| `PalDDD.Messaging` | `src/PalDDD.Messaging/` | ✅ |
-| `PalDDD.Compression` | `src/PalDDD.Compression/` | ✅ |
-| `PalDDD.Compression.Native` | `src/PalDDD.Compression.Native/` | ✅ |
-
-#### App-Core 层
-
-| 包 ID | 项目路径 | 公开发布 |
-|-------|---------|:------:|
-| `PalDDD.CQRS` | `src/PalDDD.CQRS/` | ✅ |
-| `PalDDD.EventLog` | `src/PalDDD.EventLog/` | ✅ |
-| `PalDDD.Transactions` | `src/PalDDD.Transactions/` | ✅ |
-| `PalDDD.Idempotency` | `src/PalDDD.Idempotency/` | ✅ |
-| `PalDDD.Projections` | `src/PalDDD.Projections/` | ✅ |
-
-#### Infra-EFCore 层（非 AOT 适配器）
-
-| 包 ID | 项目路径 | 公开发布 |
-|-------|---------|:------:|
-| `PalDDD.EntityFrameworkCore` | ~~`src/PalDDD.EntityFrameworkCore/`~~（空目录已删除，见 OBS-068） | ⚠️ 仅旧 preview.1 nupkg |
-| `PalDDD.Repository.EFCore` | `src/PalDDD.Repository.EFCore/` | ✅ |
-| `PalDDD.Transactions.EFCore` | `src/PalDDD.Transactions.EFCore/` | ✅ |
-| `PalDDD.EventLog.EFCore` | `src/PalDDD.EventLog.EFCore/` | ✅ |
-| `PalDDD.Idempotency.EFCore` | `src/PalDDD.Idempotency.EFCore/` | ✅ |
-| `PalDDD.Projections.EFCore` | `src/PalDDD.Projections.EFCore/` | ✅ |
-
-#### Infra-Dapper 层（⚠️ 声明层 AOT 兼容、运行时反射，见 [aot.md](aot.md)）
-
-| 包 ID | 项目路径 | 公开发布 |
-|-------|---------|:------:|
-| `PalDDD.Dapper` | `src/PalDDD.Dapper/` | ✅ |
-| `PalDDD.Dapper.PostgreSql` | `src/PalDDD.Dapper.PostgreSql/` | ✅ |
-| `PalDDD.Dapper.Sqlite` | `src/PalDDD.Dapper.Sqlite/` | ✅ |
-| `PalDDD.Dapper.MySql` | `src/PalDDD.Dapper.MySql/` | ✅ |
-
-#### Infra-PalORM 层（真 AOT，推荐）
-
-| 包 ID | 项目路径 | 公开发布 |
-|-------|---------|:------:|
-| `PalDDD.PalORM` | `src/PalDDD.PalORM/` | ✅ |
-| `PalDDD.PalORM.PostgreSql` | `src/PalDDD.PalORM.PostgreSql/` | ✅ |
-| `PalDDD.PalORM.MySql` | `src/PalDDD.PalORM.MySql/` | ✅ |
-| `PalDDD.PalORM.Sqlite` | `src/PalDDD.PalORM.Sqlite/` | ✅ |
-
-#### PalORM 第三方依赖（独立项目，非 PalDDD src）
-
-| 包 ID | NuGet 版本 | 说明 |
-|-------|:--:|------|
-| `PalORM.Core` | 7.8.0 | PalORM 引擎核心 |
-| `PalORM.SourceGen` | 7.8.0 | PalORM 源生成器 |
-| `PalORM.PostgreSql` | 7.8.0 | PG 方言 Provider |
-| `PalORM.MySql` | 7.8.0 | MySQL 方言 Provider |
-| `PalORM.Sqlite` | 7.8.0 | SQLite 方言 Provider |
-
-#### Infra-Messaging 层（非 AOT 适配器）
-
-| 包 ID | 项目路径 | 公开发布 |
-|-------|---------|:------:|
-| `PalDDD.Messaging.Kafka` | `src/PalDDD.Messaging.Kafka/` | ✅ |
-| `PalDDD.Messaging.RabbitMQ` | `src/PalDDD.Messaging.RabbitMQ/` | ✅ |
-
-#### Infra-Other 层
-
-| 包 ID | 项目路径 | 公开发布 |
-|-------|---------|:------:|
-| `PalDDD.Serialization.MemoryPack` | `src/PalDDD.Serialization.MemoryPack/` | ✅ |
-| `PalDDD.Projections.EventLog` | `src/PalDDD.Projections.EventLog/` | ✅ |
-
-#### Hosting 层
-
-| 包 ID | 项目路径 | 公开发布 |
-|-------|---------|:------:|
-| `PalDDD.Hosting.AspNetCore` | `src/PalDDD.Hosting.AspNetCore/` | ✅ |
-| `PalDDD.DependencyInjection` | `src/PalDDD.DependencyInjection/` | ✅ |
-
-#### 分析器（编译期工具）
-
-| 包 ID | 项目路径 | 公开发布 |
-|-------|---------|:------:|
-| `PalDDD.Analyzers` | `src/PalDDD.Analyzers/` | ✅ |
-| `PalDDD.Analyzers.CodeFixes` | `src/PalDDD.Analyzers.CodeFixes/` | ✅ |
-| `PalDDD.Core.SourceGen` | `src/PalDDD.Core.SourceGen/` | ✅（analyzer 包，通过 Base 元包传递） |
-
-#### Metapackages（元包，只含 PackageReference）
-
-| 包 ID | 项目路径 | 公开发布 |
-|-------|---------|:------:|
-| `PalDDD.Base` | `src/PalDDD.Base/` | ✅（领域+序列化+压缩+分析器 组合） |
-| `PalDDD.Extension` | `src/PalDDD.Extension/` | ✅（CQRS+EventLog+Outbox+Saga+Projection+DI 组合） |
-| `PalDDD.Aot` | `src/PalDDD.Aot/` | ✅（路线 A：AOT 核心包集聚合；成员与排除项见 `docs/aot-matrix.json`） |
-| `PalDDD.Prompts` | `src/PalDDD.Prompts/` | ❌ AI 模板，非运行时库（见 §2.2） |
+> 上表为 6.0.0 当前发布面（27 个可打包包）。5.x 的 Dapper 4 包与 EF Core 5 包已按 [ADR-043](decisions/043-persistence-single-stack.md) 退役删除，旧包保持 NuGet 可安装并标 Deprecated；迁移见 [6.0.0 迁移指南](migration/6.0.0-single-stack-palorm.md)。
 
 ### 2.2 禁止打包的项目（❌ 永不发布到 NuGet）
 
@@ -258,7 +189,7 @@ dotnet build PalDDD.slnx -c Release --no-incremental -warnaserror
 
 # 3. 单元 + 集成测试全绿
 # 逐项目跑（slnx 批量触发 MTP 握手 exit 5——ci.yml 自述实证；v60 勘正原命令不可执行）
-for p in $(find test -name "*.Tests.csproj" | sort); do dotnet test "$p" --no-restore --no-build; done # v62：find 生成全 16 项目（原手列 11 项漏 Compression/Core.Abstractions/Messaging.Integration/PalORM/Repository.EFCore）
+for p in $(find test -name "*.Tests.csproj" | sort); do dotnet test "$p" --no-restore --no-build; done # v62：find 生成全 15 项目（原手列 11 项漏 Compression/Core.Abstractions/Messaging.Integration/PalORM）
 
 # 4. 规范验证
 dotnet run scripts/verify-conventions.cs
@@ -287,7 +218,7 @@ rm -rf /tmp/release-preview && mkdir -p /tmp/release-preview
 for csproj in src/*/*.csproj; do
     dotnet pack "$csproj" -c Release --no-build -o /tmp/release-preview --nologo
 done
-ls /tmp/release-preview/*.nupkg | wc -l   # 应等于 36（可打包项目数；PalDDD.Prompts 与 PalDDD.Hosting.AspNetCore.OutboxHealth 显式 IsPackable=false）
+ls /tmp/release-preview/*.nupkg | wc -l   # 应等于 27（可打包项目数；PalDDD.Prompts 与 PalDDD.Hosting.AspNetCore.OutboxHealth 显式 IsPackable=false）
 ```
 
 ### 4.2 nuspec 元数据检查
@@ -373,7 +304,7 @@ on:
 | 1 | Resolve version | 从 tag/input 解析版本号 | 解析失败 → exit |
 | 2 | Verify version matches props | tag/input 版本 vs Directory.Build.props 的 VersionPrefix+VersionSuffix **组合全版本**（2026-10-26：preview tag 不再被前缀比对误拒；grep -oP 改 POSIX sed 脱离 PCRE 依赖） | 不一致 → exit（防误发） |
 | 3 | Restore + Build | 全量构建，warnings as errors | 编译失败 → exit |
-| 4 | Unit + Integration tests | 单步骤全 16 测试项目（含 Testcontainers PG/MySQL/RabbitMQ/Kafka，v62 勘正：原拆两步与 workflow 实态不符） | 测试失败 → exit |
+| 4 | Unit + Integration tests | 单步骤全 15 测试项目（含 Testcontainers PG/MySQL/RabbitMQ/Kafka，v62 勘正：原拆两步与 workflow 实态不符） | 测试失败 → exit |
 | 5 | AOT publish 验证 | release.yml：PalOrmSample 单入口 `dotnet publish -p:PublishAot=true` + 实跑（ci.yml 的 aot-verify job 另覆盖 AotSample，共双 sample——二者引用图不重叠） | AOT 失败 → exit |
 | 5.5 | Verify CHANGELOG entry | `scripts/changelog-check.cs -- <版本>`（2026-10-26 增，对齐 Pal.ORM M1-3：校验前置到 pack/push 之前，此前 release 路径无任何 CHANGELOG 校验）；C1–C10，含顶部版本对账/段日期 == tag 提交日/条目非空 | FAIL → exit（漏转正/日期失实在推送 NuGet 前拦截） |
 | 6 | Pack | 全部公开发布项目 | pack 失败 → exit |
@@ -505,7 +436,7 @@ git push origin v1.1.0
 | 1 | 发布时未建 CHANGELOG 段（事后回填） | 1.1.0（2026-07-31） | **CHANGELOG 先行，tag 后打**（§5.1 打 tag 前核对 `[版本号]` 段已转正） |
 | 2 | 发布时 `[Unreleased]` 未转正 `[2.0.0]` 段（同款教训第二次）——tag 打完 CHANGELOG 头部仍指向上版 | 2.0.0（2026-08-23） | §5.1 步骤 2 增加核对项：`grep "^## " CHANGELOG.md` 首段必须是 `[Unreleased]` + 新 `[版本号]` 段；升版本同次提交内完成转正（见 2.1.0 发布提交形态） |
 | 3 | release.yml pack 阶段 TreatWarningsAsErrors 阻塞（NU5104 preview 依赖/NU5128 元包无 lib 均为预期） | 2.0.0 发布流水线（main a115c22/ae0c912/64c4d3d 三连修） | 构建阶段 `-warnaserror` 与 pack 阶段分离；NoWarn 命令行属性保底（Directory.Build.props 的 NoWarn 在 CI pack 阶段偶不生效） |
-| 4 | Dapper 四包 + EFCore 五包 + DependencyInjection 共 10 项目曾因 NU5104 未 pack（包数断言抓出） | 同上 | §6.2 step 7 包数量断言 36（防漏发的机械防线；source of truth 为 count-audit 的 packable 推导） |
+| 4 | 历史 5.x 曾有 10 项目依赖问题；6.0.0 单栈后为 27 个可打包包 | 同上 | §6.2 step 7 包数量断言 27（防漏发的机械防线；source of truth 为 doc-truth 与 count-audit 的 packable 推导） |
 | 5 | §4.1 #6 pack 循环 `for proj in $(ls src/)` 在输出带 `/` 后缀的 shell 环境（Git Bash `ls -F` 类行为）下拼错路径**静默空转 0 包**（无报错、无失败计数） | 2.2.0（2026-09-15） | 命令改 glob 直接枚举 `src/*/*.csproj`（不依赖 `ls` 行为）；**教训 4 的包数断言正是本次空转的探测器**（当时 0 ≠ 35 暴露） |
 | 6 | PR 检查绿在 head SHA，但 tag 打在**合并提交**（新 SHA）上，该 SHA 的 build-and-test 尚未跑完 → release.yml「Verify CI passed」步查 0 条已完成检查而拒绝发布（M2-3 防线按设计生效，零包推送、无半成品；API 重跑该 run 即过） | 3.2.0（2026-09-25 首发被拒，同日重跑成功） | §5.1 步骤 1.5：打 tag 前确认 **tag 将指向的 SHA**（合并后的 main HEAD）已有 `completed/success` 的 build-and-test——PR 全绿 ≠ 该 SHA 绿；等 CI 收敛再打 tag，或首发被拒后重跑 run（无需动 tag） |
 
@@ -537,7 +468,7 @@ git checkout -b feature/xxx
 # ... 编辑代码 ...
 dotnet build PalDDD.slnx --no-incremental
 # 逐项目跑（slnx 批量触发 MTP 握手 exit 5——ci.yml 自述实证；v60 勘正原命令不可执行）
-for p in $(find test -name "*.Tests.csproj" | sort); do dotnet test "$p" --no-restore --no-build; done # v62：find 生成全 16 项目（原手列 11 项漏 Compression/Core.Abstractions/Messaging.Integration/PalORM/Repository.EFCore）
+for p in $(find test -name "*.Tests.csproj" | sort); do dotnet test "$p" --no-restore --no-build; done # v62：find 生成全 15 项目（原手列 11 项漏 Compression/Core.Abstractions/Messaging.Integration/PalORM）
 
 # 3. 升版本（同一次提交）
 # 编辑 Directory.Build.props: <VersionSuffix></VersionSuffix> → preview.2

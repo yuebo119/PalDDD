@@ -1,7 +1,4 @@
 using System.Data;
-using Microsoft.Data.Sqlite;
-using Microsoft.EntityFrameworkCore;
-using PalDDD.Dapper;
 using PalDDD.PalORM.Sqlite;
 using PalDDD.Transactions;
 using PalORM;
@@ -10,8 +7,8 @@ using PalORM.Sqlite;
 namespace PalDDD.Integration.Tests;
 
 /// <summary>
-/// Inbox 四栈契约矩阵（2026-10-21 契约盘点 R2 后续项 P1）：
-/// 同一组断言在 InMemory / Dapper SQLite / PalORM SQLite / EF SQLite 上各跑一遍。
+/// Inbox 双栈契约矩阵（2026-10-21 契约盘点 R2 后续项 P1）：
+/// 同一组断言在 InMemory / PalORM SQLite 上各跑一遍。
 /// 锁定的条款：首次认领返回 Processing、重复认领返回 null、完成后返回 null、
 /// 失败后可立即重入且 Attempts 递增。改坏任一栈的认领/失败语义即红。
 /// </summary>
@@ -28,16 +25,9 @@ public sealed class InboxCrossStackMatrixTests
     ];
 
     [Test]
-    public async Task Inbox_FourStacks_SameClaimAndFailureContract(CancellationToken ct)
+    public async Task Inbox_TwoStacks_SameClaimAndFailureContract(CancellationToken ct)
     {
         await AssertContractAsync(new InMemoryInboxStore(), ct);
-
-        await using (var conn = new SqliteConnection("Data Source=:memory:"))
-        {
-            await conn.OpenAsync(ct);
-            await ExecuteAsync(conn, ct);
-            await AssertContractAsync(new DapperInboxStore(conn, DapperDbType.Sqlite), ct);
-        }
 
         await using (var session = await DataSession<SqliteProvider>.CreateAsync(
             DbOptions.Development("Data Source=:memory:"), ct))
@@ -51,20 +41,10 @@ public sealed class InboxCrossStackMatrixTests
 
         // SQLite 内存库按连接隔离：必须复用同一个打开的连接，否则 EnsureCreated 与
         // 后续保存落在不同数据库（no such table）。
-        await using (var conn = new SqliteConnection("Data Source=:memory:"))
-        {
-            await conn.OpenAsync(ct);
-            var options = new DbContextOptionsBuilder<ProbeInboxDbContext>()
-                .UseSqlite(conn)
-                .Options;
-            await using var context = new ProbeInboxDbContext(options);
-            await context.Database.EnsureCreatedAsync(ct);
-            await AssertContractAsync(context, ct);
-        }
     }
 
     /// <summary>
-    /// 2026-11-07 审计 P1-B：<c>MarkFailedAsync</c> 必须写 <c>ProcessedAt</c>（四栈同口径）。
+    /// 2026-11-07 审计 P1-B：<c>MarkFailedAsync</c> 必须写 <c>ProcessedAt</c>（双栈同口径）。
     /// <para>
     /// 修复前 Failed 行 <c>processed_at</c> 恒 null，而 Retention 的 <c>includeFailed</c>
     /// 谓词是 <c>status IN (2,3) AND processed_at IS NOT NULL AND processed_at &lt; @cutoff</c>
@@ -77,13 +57,6 @@ public sealed class InboxCrossStackMatrixTests
     {
         await AssertFailedWritesProcessedAtAsync(new InMemoryInboxStore(), ct);
 
-        await using (var conn = new SqliteConnection("Data Source=:memory:"))
-        {
-            await conn.OpenAsync(ct);
-            await ExecuteAsync(conn, ct);
-            await AssertFailedWritesProcessedAtAsync(new DapperInboxStore(conn, DapperDbType.Sqlite), ct);
-        }
-
         await using (var session = await DataSession<SqliteProvider>.CreateAsync(
             DbOptions.Development("Data Source=:memory:"), ct))
         {
@@ -94,17 +67,7 @@ public sealed class InboxCrossStackMatrixTests
             await AssertFailedWritesProcessedAtAsync(new SqliteInboxStore(session), ct);
         }
 
-        // SQLite 内存库按连接隔离：必须复用同一个打开的连接（同 Inbox_FourStacks 用例）。
-        await using (var conn = new SqliteConnection("Data Source=:memory:"))
-        {
-            await conn.OpenAsync(ct);
-            var options = new DbContextOptionsBuilder<ProbeInboxDbContext>()
-                .UseSqlite(conn)
-                .Options;
-            await using var context = new ProbeInboxDbContext(options);
-            await context.Database.EnsureCreatedAsync(ct);
-            await AssertFailedWritesProcessedAtAsync(context, ct);
-        }
+        // SQLite 内存库按连接隔离：必须复用同一个打开的连接（同 Inbox_TwoStacks 用例）。
     }
 
     private static async Task AssertFailedWritesProcessedAtAsync(IInboxStore store, CancellationToken ct)
@@ -116,7 +79,7 @@ public sealed class InboxCrossStackMatrixTests
 
         await store.MarkFailedAsync(message, "boom", ct);
 
-        // 精确断言写入值（不用 IsNotNull——弱断言棘轮只许下调）：四栈统一取处理开始时间。
+        // 精确断言写入值（不用 IsNotNull——弱断言棘轮只许下调）：双栈统一取处理开始时间。
         await Assert.That(message.ProcessedAt).IsEqualTo(message.ProcessingStartedAt ?? message.ReceivedAt)
             .Because("MarkFailedAsync 必须写 ProcessedAt，否则 Retention includeFailed 永远清不掉 Failed 行");
     }
@@ -156,5 +119,4 @@ public sealed class InboxCrossStackMatrixTests
         }
     }
 
-    private sealed class ProbeInboxDbContext(DbContextOptions options) : InboxDbContext(options);
 }

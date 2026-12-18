@@ -1,6 +1,6 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
-<!-- 集成测试桶 — EF Core 适配器/Dapper Store/Idempotency/Projections/Evolution 端到端验证 -->
+<!-- 集成测试桶 — PalORM Store/Idempotency/Projections/Evolution/请求宿主端到端验证 -->
 
   <PropertyGroup>
     <OutputType>Exe</OutputType>
@@ -10,18 +10,11 @@
 
   <ItemGroup>
     <ProjectReference Include="..\..\src\PalDDD.Core\PalDDD.Core.csproj" />
-    <ProjectReference Include="..\..\src\PalDDD.Idempotency.EFCore\PalDDD.Idempotency.EFCore.csproj" />
     <ProjectReference Include="..\..\src\PalDDD.Idempotency\PalDDD.Idempotency.csproj" />
-    <ProjectReference Include="..\..\src\PalDDD.Projections.EFCore\PalDDD.Projections.EFCore.csproj" />
     <ProjectReference Include="..\..\src\PalDDD.Projections\PalDDD.Projections.csproj" />
     <ProjectReference Include="..\..\src\PalDDD.Serialization\PalDDD.Serialization.csproj" />
     <ProjectReference Include="..\..\src\PalDDD.Serialization.Evolution\PalDDD.Serialization.Evolution.csproj" />
-    <ProjectReference Include="..\..\src\PalDDD.Transactions.EFCore\PalDDD.Transactions.EFCore.csproj" />
     <ProjectReference Include="..\..\src\PalDDD.Transactions\PalDDD.Transactions.csproj" />
-    <ProjectReference Include="..\..\src\PalDDD.Dapper\PalDDD.Dapper.csproj" />
-    <ProjectReference Include="..\..\src\PalDDD.Dapper.MySql\PalDDD.Dapper.MySql.csproj" />
-    <ProjectReference Include="..\..\src\PalDDD.Dapper.PostgreSql\PalDDD.Dapper.PostgreSql.csproj" />
-    <ProjectReference Include="..\..\src\PalDDD.Dapper.Sqlite\PalDDD.Dapper.Sqlite.csproj" />
     <ProjectReference Include="..\PalDDD.Testing\PalDDD.Testing.csproj" />
     <!-- 2026-09-25：PublicApiSnapshotTests 自 PalDDD.Core.Tests 迁入（快照覆盖扩展
          decision-2026-09-25-publicapi-snapshot-scope-expansion）——以下为快照锚点所需的
@@ -29,7 +22,6 @@
     <ProjectReference Include="..\..\src\PalDDD.CQRS\PalDDD.CQRS.csproj" />
     <ProjectReference Include="..\..\src\PalDDD.DependencyInjection\PalDDD.DependencyInjection.csproj" />
     <ProjectReference Include="..\..\src\PalDDD.EventLog\PalDDD.EventLog.csproj" />
-    <ProjectReference Include="..\..\src\PalDDD.EventLog.EFCore\PalDDD.EventLog.EFCore.csproj" />
     <ProjectReference Include="..\..\src\PalDDD.Messaging\PalDDD.Messaging.csproj" />
     <ProjectReference Include="..\..\src\PalDDD.Projections.EventLog\PalDDD.Projections.EventLog.csproj" />
     <ProjectReference Include="..\..\src\PalDDD.Compression\PalDDD.Compression.csproj" />
@@ -43,12 +35,9 @@
     <ProjectReference Include="..\..\src\PalDDD.PalORM.Sqlite\PalDDD.PalORM.Sqlite.csproj" />
     <ProjectReference Include="..\..\src\PalDDD.Messaging.Kafka\PalDDD.Messaging.Kafka.csproj" />
     <ProjectReference Include="..\..\src\PalDDD.Messaging.RabbitMQ\PalDDD.Messaging.RabbitMQ.csproj" />
-    <ProjectReference Include="..\..\src\PalDDD.Repository.EFCore\PalDDD.Repository.EFCore.csproj" />
   </ItemGroup>
 
   <ItemGroup>
-    <PackageReference Include="Microsoft.EntityFrameworkCore.InMemory" />
-    <PackageReference Include="Microsoft.EntityFrameworkCore.Sqlite" />
     <PackageReference Include="Microsoft.Data.Sqlite" />
     <PackageReference Include="TUnit" />
     <!-- ITM-650 探针：Inbox 时间戳 token 精度的 PG/MySQL Testcontainers 验证（对齐 PalORM.Tests 同款引用） -->
@@ -56,10 +45,5 @@
     <PackageReference Include="Testcontainers.MySql" />
   </ItemGroup>
 
-  <PropertyGroup>
-    <!-- 测试项目不参与 AOT：Dapper.AOT 的 DAP005 只对发布程序集有意义（干净重建时才触发，
-         2026-10-21 契约盘点核实此前属增量构建掩盖的潜伏错误）。 -->
-    <NoWarn>$(NoWarn);DAP005</NoWarn>
-  </PropertyGroup>
 
 </Project>

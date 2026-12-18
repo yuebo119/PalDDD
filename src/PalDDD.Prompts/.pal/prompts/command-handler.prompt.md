@@ -20,7 +20,7 @@
 - DI 注册：`services.AddPalCommandHandler<SubmitOrder, Unit, SubmitOrderHandler>()`
 
 ## 禁止
-- ❌ 不在处理器中直接操作 `DbContext` — 通过自定义仓储封装
+- ❌ 不在处理器中直接操作数据库连接/ORM 会话 — 通过业务仓储或 PalORM Store 封装
 - ❌ 不使用 `Assembly.GetTypes()` 注册 Handler — 显式注册
 - ❌ 不在命令中放置业务逻辑 — 命令是数据载体（DTO）
 - ❌ 不使用 `async void` — 始终 `async ValueTask<T>`

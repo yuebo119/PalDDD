@@ -15,7 +15,7 @@
 //   PDDD 规则数：grep -roh 输出裸匹配串（无文件名），原管道 grep -v obj 对
 //     "PDDD0n" 串是 no-op——本版含 obj 一起搜（实测 obj 下无 PDDD 串，计数不变）；
 //   AOT 计数：只匹配属性行 ^\s*<IsAotCompatible>…（自审计 A7 修复口径），
-//     避免Description 散文污染；true 侧仅显式声明 true 的项目（8 个 Dapper/PalORM），
+//     避免Description 散文污染；true 侧仅显式声明 true 的项目（PalORM 系等），
 //     其余 14 个核心项目经 Directory.Build.props 全局 true 继承；
 //   异常过滤：原管道 grep -v obj / grep -v bin / grep -v .pal 过滤的是
 //     "路径:行号:内容" 整行（无斜杠的子串过滤）——本版按同口径拼整行后过滤，

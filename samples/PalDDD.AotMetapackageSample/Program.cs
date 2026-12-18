@@ -1,5 +1,4 @@
 using PalDDD.Core;
-using PalDDD.Dapper;
 using PalDDD.PalORM.Stores;
 using PalDDD.Serialization;
 using PalDDD.Serialization.Json;
@@ -9,7 +8,7 @@ using System.Text.Json.Serialization;
 // ═══════════════════════════════════════════════════════════════
 // PalDDD.Aot 元包 PublishAot 样本（T3-09）
 // 只引用元包，验证路线 A 的聚合依赖图在 Native AOT 下可发布、可运行：
-// 序列化往返 + Outbox 租约标记 + Inbox 幂等 + PalORM/Dapper 程序集可加载。
+// 序列化往返 + Outbox 租约标记 + Inbox 幂等 + PalORM 程序集可加载。
 // ═══════════════════════════════════════════════════════════════
 
 var failures = 0;
@@ -56,9 +55,8 @@ var duplicate = await inbox.TryStartProcessingAsync(
 Check("inbox first attempt", first is not null);
 Check("inbox deduplication", duplicate is null);
 
-// ── 4. PalORM/Dapper 核心程序集经元包到达且类型可保留（typeof 防裁剪）──
+// ── 4. PalORM 核心程序集经元包到达且类型可保留（typeof 防裁剪）──
 Check("PalORM core assembly reachable", typeof(PalOrmSagaStateStore<,>).Assembly.GetName().Name == "PalDDD.PalORM");
-Check("Dapper core assembly reachable", typeof(DapperOutboxStore).Assembly.GetName().Name == "PalDDD.Dapper");
 
 if (failures != 0)
     Environment.Exit(1);

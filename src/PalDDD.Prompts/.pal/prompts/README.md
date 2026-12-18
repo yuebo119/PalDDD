@@ -46,7 +46,7 @@
 
 1. **零反射** — `MakeGenericType` / `Activator.CreateInstance` / `Assembly.GetTypes()` 禁止
 2. **AOT 兼容** — `JsonSerializerIsReflectionEnabledByDefault=false`，源生成 JSON
-3. **不做 IRepository<T>** — `DbContext` 就是 UoW+Repository
+3. **不做 IRepository<T>** — 用 PalORM Session/Store 与面向业务语义的专用仓储
 4. **显式注册** — Handler 通过 `AddPalCommandHandler<T>()` 注册，零 Assembly Scanning
 5. **ConfigureAwait(false)** — 所有基础设施层 await 必须调用
 

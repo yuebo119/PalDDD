@@ -1,9 +1,9 @@
 # ADR 043：持久化单栈收敛到 PalORM
 
-> 状态：**提案（2026-12-18，M0 决策草案，待评审）**
+> 状态：**已采纳（2026-12-18，按 6.x 路线方案完整实施批准）**
 > 日期：2026-12-18
 > 关联：[方案 §5.1](../design/palddd-6x-roadmap-2026-12-18.md)、[任务 M0-01/M1](../design/palddd-6x-roadmap-tasks-2026-12-18.md)、ADR-020（被本文替代）、ADR-049
-> M0 探针（2026-12-18）：[m0-probe-results](../design/m0-probe-results-2026-12-18.md) M0-08 在 win-x64 上用 SQLite/真实 PostgreSQL 18.6/真实 MySQL 8.4.11 完成七组件 NativeAOT 实跑通过；linux-x64 CI 守卫待 M1-02 落地。
+> M0 探针（2026-12-18）：[m0-probe-results](../design/m0-probe-results-2026-12-18.md) M0-08 在 win-x64 上用 SQLite/真实 PostgreSQL 18.6/真实 MySQL 8.4.11 完成七组件 NativeAOT 实跑通过；M1-02 已落 `samples/PalDDD.PalOrmAotProbe` 与 CI `palorm-aot-probe` job（linux-x64 真实 PG 18.6 / MySQL 8.4.11 `PublishAot` + 实跑），并作为 6.0.0 删除 Dapper 栈的前置证据。
 > 替代：ADR-020《三栈并行策略与 Dapper 栈退役路线》（含“EF Core 长期共存”承诺）
 
 ## 消费状态
@@ -11,7 +11,7 @@
 | 项 | 值 |
 |------|-----|
 | 落盘日期 | 2026-12-18 |
-| 评审状态 | 提案：待 M0-08 探针与用户确认后转「已采纳」 |
+| 评审状态 | 已采纳：2026-12-18 用户批准按 6.x 路线方案完整实施；M0 探针结果已归档 |
 | 兼容性 | 6.0.0 删除 Dapper 4 包 + EF Core 5 包属于 SemVer Major；已有包版本保留并标记 Deprecated |
 | 触发原因 | 项目战略确定为仅保留 PalORM 栈；三栈并行的维护与文档成本高于收益 |
 
@@ -32,15 +32,22 @@
 | **C 分阶段退役（推荐）** | 5.x 冻结并标 Deprecated；M0-08 补 PalORM 三方言六组件 AOT 探针；逐项裁决 Dapper 独有方言能力；6.0.0 删除 9 包并发布迁移指南；旧 NuGet 保留并标 Deprecated | 保住 AOT 承诺与迁移路径；删除面一次性清偿 | 需要投入 PalORM 三方言 AOT 探针与迁移文档；6.0.0 是破坏性版本 | **采纳** |
 | D 拆到独立仓库 | 把 Dapper/EF 栈移到另一仓库维护 | 主仓聚焦 | 无外部维护者，版本/兼容/CI 仍需成本，NuGet 命名与依赖协调复杂 | 否决（如有外部维护者可重评） |
 
-### Dapper 独有方言能力处置表（M1-01 逐项落地）
+### Dapper 独有方言能力处置表（M1-01 已落地，2026-12-18）
 
-| 能力 | 候选去向 |
-|---|---|
-| PG 通知器（`PalOrmPostgreSqlOutboxNotifier`） | 已迁入 PalORM；记录 5 次重连上限 vs Dapper 无限重连差异 |
-| SQLite FTS5/JSON1 | 已双栈（PalORM 已有）；保留 PalORM 实现 |
-| SQLite PRAGMA 分级优化 | 迁 PalORM 或明确移除（M1-01 定） |
-| PG JSONB / MultiHost / ReadWriteRouter / Sharding / SoftDelete / Auditor / ReportHelper / Pipeline / DataSourceRegistration | 逐项三选一：迁 PalORM / 明确移除（CHANGELOG Removed + 迁移说明）/ 后续可选 |
-| MySQL MultiHost / PerformanceOptimizer | 同上 |
+所有 Dapper 独有方言包（`PalDDD.Dapper*`）已随 6.0.0 删除；本表逐项记录去向，确保无静默丢失能力。
+
+| 能力 | 去向 | 落地说明 / 迁移指引 |
+|---|---|---|
+| PG 通知器（`PalOrmPostgreSqlOutboxNotifier`） | 保留 PalORM 实现 | 已存在 PalORM 版本；重连策略为 5 次上限 vs Dapper 版无限重连（差异见 `docs/palorm-adapter.md`）；Dapper 实现随包删除 |
+| SQLite FTS5/JSON1 | 保留 PalORM 实现 | `PalDDD.PalORM.Sqlite` 提供 FTS5/JSON1 门面；共享核心 `src/PalDDD.Shared` 保留；Dapper 门面随包删除，迁移见 `docs/migration/6.0.0-single-stack-palorm.md` |
+| SQLite PRAGMA 分级优化（WAL/Production/InMemory） | 明确移除 | 不迁移到 PalORM；宿主自行在连接串/启动 SQL 配置 `PRAGMA journal_mode=WAL` 等所需设置 |
+| PG JSONB 操作符辅助 | 明确移除 | Dapper 专用 SQL 片段；需要时由宿主自行拼接参数化 SQL，6.0.0 不提供 PalORM 等价 API |
+| PG MultiHost / ReadWriteRouter / DataSourceRegistration | 明确移除 | Dapper/Npgsql 数据源层封装；PalORM 暂无等价路由 API，宿主可自行构造 `NpgsqlDataSource` 与连接策略，迁移指南已说明 |
+| PG Sharding（一致性哈希/取模） | 明确移除 | 属 Dapper PostgreSql 分片辅助；宿主自行实现分片路由，不迁移 |
+| PG SoftDelete / Auditor / ReportHelper | 明确移除 | 由应用层显式 SQL / 领域字段实现，不迁移到 PalORM |
+| PG Pipeline（单往返批处理） | 明确移除 | PalORM 已有批量写入路径；Dapper Pipeline 专用 API 不迁移 |
+| MySQL MultiHost / PerformanceOptimizer | 明确移除 | 连接串与服务器侧连接池/负载均衡由宿主负责，不迁移 |
+| 共享源码与 DDL | 保留 | `src/PalDDD.Shared`（FTS/JSON SQL 核心等）与 `docs/sql`（PalORM DDL 真源）保留；EF Core 5 包/Dapper 4 包源项目删除 |
 
 ## 决策
 

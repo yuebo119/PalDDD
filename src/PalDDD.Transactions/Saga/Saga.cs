@@ -481,34 +481,58 @@ public abstract class Saga<TState> where TState : SagaState, new()
 
         var observer = SagaExecutionObserver.Current;
 
-        // ── 分发：根据 DispatchKind 选择执行路径 ──
-        switch (step.DispatchKind)
+        // M1-09：Saga 真实状态转换 span（低基数：Saga 类型名 + from/to 状态名；无监听器短路零分配）。
+        var activity = PalActivitySource.StartSagaTransition(GetType().Name, current.CurrentState, current.CurrentState);
+        try
         {
-            case StepDispatchKind.FanOut:
-                return await ExecuteFanOutStepAsync(
-                    current, stepKey, step, wasCompleted, startedAt, observer, ct).ConfigureAwait(false);
+            TState result;
 
-            case StepDispatchKind.ChildSaga:
+            // ── 分发：根据 DispatchKind 选择执行路径 ──
+            switch (step.DispatchKind)
+            {
+                case StepDispatchKind.FanOut:
+                    result = await ExecuteFanOutStepAsync(
+                        current, stepKey, step, wasCompleted, startedAt, observer, ct).ConfigureAwait(false);
+                    break;
+
+                case StepDispatchKind.ChildSaga:
 #pragma warning disable IL2026, IL3050 // ChildSaga dispatch uses reflection; safe in non-AOT scenarios
-                return await ExecuteChildSagaStepAsync(
-                    current, stepKey, step, wasCompleted, startedAt, observer, ct).ConfigureAwait(false);
+                    result = await ExecuteChildSagaStepAsync(
+                        current, stepKey, step, wasCompleted, startedAt, observer, ct).ConfigureAwait(false);
 #pragma warning restore IL2026, IL3050
+                    break;
 
-            case StepDispatchKind.Interrupt:
-                // v29 P3：wasCompleted 死参数移除——ExecuteInterruptStep 挂起语义不产出 Completed
-                // 终态（置 AwaitingHumanDecision），其余分发路径用于 Completed 指标判重的该参数
-                // 在本路径从未被读取；私有方法单调用点，签名同步收敛
-                return ExecuteInterruptStep(
-                    current, stepKey, (InterruptStep)step, startedAt, observer);
+                case StepDispatchKind.Interrupt:
+                    // v29 P3：wasCompleted 死参数移除——ExecuteInterruptStep 挂起语义不产出 Completed
+                    // 终态（置 AwaitingHumanDecision），其余分发路径用于 Completed 指标判重的该参数
+                    // 在本路径从未被读取；私有方法单调用点，签名同步收敛
+                    result = ExecuteInterruptStep(
+                        current, stepKey, (InterruptStep)step, startedAt, observer);
+                    break;
 
-            case StepDispatchKind.Dynamic:
-                return await ExecuteDynamicStepAsync(
-                    current, stepKey, (DynamicStep)step, @event, wasCompleted, startedAt, observer, ct).ConfigureAwait(false);
+                case StepDispatchKind.Dynamic:
+                    result = await ExecuteDynamicStepAsync(
+                        current, stepKey, (DynamicStep)step, @event, wasCompleted, startedAt, observer, ct).ConfigureAwait(false);
+                    break;
 
-            default:
-                // Normal — 标准重试循环
-                return await ExecuteNormalStepAsync(
-                    current, stepKey, step, @event, wasCompleted, startedAt, observer, ct).ConfigureAwait(false);
+                default:
+                    // Normal — 标准重试循环
+                    result = await ExecuteNormalStepAsync(
+                        current, stepKey, step, @event, wasCompleted, startedAt, observer, ct).ConfigureAwait(false);
+                    break;
+            }
+
+            activity?.SetTag("pal.saga.to", result.CurrentState);
+            return result;
+        }
+        catch (Exception ex)
+        {
+            activity?.SetStatus(System.Diagnostics.ActivityStatusCode.Error, ex.GetType().Name);
+            throw;
+        }
+        finally
+        {
+            activity?.Dispose();
         }
     }
 
@@ -1098,7 +1122,22 @@ public abstract class Saga<TState> where TState : SagaState, new()
             throw new InvalidOperationException(
                 $"HandleEventAsync 命中步骤 '{match.Value.Key}' 是 {match.Value.Step.DispatchKind} 类型，仅支持在编排器 When(...) 注册的普通步骤上直接事件处理；特殊步骤须走 ProcessEventAsync。");
 
-        return (TState)await match.Value.Step.ExecuteAsync(current, @event, ct).ConfigureAwait(false);
+        var activity = PalActivitySource.StartSagaTransition(GetType().Name, current.CurrentState, current.CurrentState);
+        try
+        {
+            var result = (TState)await match.Value.Step.ExecuteAsync(current, @event, ct).ConfigureAwait(false);
+            activity?.SetTag("pal.saga.to", result.CurrentState);
+            return result;
+        }
+        catch (Exception ex)
+        {
+            activity?.SetStatus(System.Diagnostics.ActivityStatusCode.Error, ex.GetType().Name);
+            throw;
+        }
+        finally
+        {
+            activity?.Dispose();
+        }
     }
 
     /// <summary>查找匹配步骤（不执行）：先精确匹配 (state, eventType)，再通配 (state, null)。</summary>

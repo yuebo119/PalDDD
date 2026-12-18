@@ -21,7 +21,7 @@ services.AddPalCoreStack();
 
 领域事件 dispatcher 在调用 handler 时会创建 `Event Dispatch` activity，并带有 `pal.event` tag；handler 调用结果会记录 `paldd.event_handlers.handled` / `paldd.event_handlers.failed`。应用层可通过 OpenTelemetry `AddSource(PalActivitySource.Name)` 将事件处理 trace 与命令、Outbox/Inbox、投影或 saga 链路关联。
 
-`AddPalPipelineBehaviors()` 只注册验证和日志行为。Pal.DDD 不提供 `[Transaction]` attribute、自动事务管道或通用 Repository 包装；命令需要事务时，在 handler 内显式调用 `IUnitOfWork`，或把一致性边界交给 EF Core transaction、`SaveChangesInterceptor` 和 Outbox。
+`AddPalPipelineBehaviors()` 只注册验证和日志行为。Pal.DDD 不提供 `[Transaction]` attribute、自动事务管道或通用 Repository 包装；命令需要事务时，在 handler 内显式调用 `IUnitOfWork`，或把一致性边界交给应用层 `IUnitOfWork` 事务与 Outbox。
 
 ### 横切能力的归属（该不该做成管道行为）
 
@@ -74,7 +74,7 @@ public sealed class Order : AggregateRoot<OrderId>
 }
 ```
 
-`RaiseEvent` 是 protected API，领域事件由实体内部产生，并由 EF Core interceptor 或应用层收集派发。
+`RaiseEvent` 是 protected API，领域事件由实体内部产生，6.0.0 起由 PalORM 路径经 `DomainEventOutboxBridge.PersistAsync` 或应用层收集器写入 Outbox。
 
 ## 定义命令和 handler
 
@@ -213,7 +213,7 @@ public sealed class CreateOrderHandler(IUnitOfWork unitOfWork)
 }
 ```
 
-如果使用 `OutboxDomainEventInterceptor`，领域事件会在 `SaveChanges` 事务中写入 Outbox，再由后台 processor 发布。不要把事务策略藏在 request attribute 中，也不要把 EF Core 的查询能力包进通用 `IRepository<T>`；需要封装持久化时，定义面向业务语义的专用仓储或直接使用应用 `DbContext`。
+6.0.0 起持久化仅 PalORM 栈：领域事件通过 `DomainEventOutboxBridge.PersistAsync(aggregates, outboxStore, ct)` 与业务写入置于同一 `IUnitOfWork` 事务写入 Outbox，再由后台 processor 发布。不要把事务策略藏在 request attribute 中，也不要把查询能力包进通用 `IRepository<T>`；需要封装持久化时，定义面向业务语义的专用仓储或直接使用 PalORM `DataSession<TProvider>`/Store。
 
 命令需要返回结果时用泛型重载，省掉「先声明结果变量、再在委托内赋值」的样板（`SaveChanges` 与 `Commit` 由本方法统一调用，`work` 内不必再调）：
 
@@ -233,7 +233,7 @@ public sealed class CreateOrderHandler(AppDbContext db, IUnitOfWork unitOfWork)
 
 两个重载（无返回值 / 泛型返回值）的事务语义、回滚失败聚合规则完全一致；上例的手写 Begin/Commit/Rollback 与它是同一件事的展开形态。
 
-> ⚠️ **不支持嵌套事务（3.0.0 起三栈统一 fail-fast，ADR-023）**：事务已活动时再调 `BeginTransactionAsync` 会抛 `InvalidOperationException`（此前 EF Core 与 PalORM 两栈为静默 no-op——嵌套调用时内层 `CommitAsync` 提交的是外层事务，导致静默原子性破坏）。需要在既有事务内执行工作的调用方，请直接执行工作委托或自行编排提交边界，不要嵌套调用本方法。
+> ⚠️ **不支持嵌套事务（3.0.0 起统一 fail-fast，ADR-023）**：事务已活动时再调 `BeginTransactionAsync` 会抛 `InvalidOperationException`（历史部分栈为静默 no-op，嵌套调用时内层 `CommitAsync` 提交的是外层事务，导致静默原子性破坏）。需要在既有事务内执行工作的调用方，请直接执行工作委托或自行编排提交边界，不要嵌套调用本方法。
 
 ## 注册 JSON 消息序列化
 
@@ -310,9 +310,9 @@ var answer = await RetryExecutor.ExecuteAsync(
 
 ## 使用 Outbox
 
-> ⚠️ **事务前提（TX1，2026-09-20）**：Outbox 模式的原子性由「业务数据写入与消息行写入在**同一数据库事务**内提交」保证——这是**使用方职责**：调用方必须在业务 DbContext 事务/UnitOfWork 内写入 outbox 消息行（v4.0 ③ 起为 `await AddMessageAsync` + 同事务 `SaveChanges`），框架的后台发布器只负责事务提交后的可靠投递。若消息行与业务数据不同事务，将失去 exactly-once-write 保证（业务回滚但消息已入队 → 幽灵消息）。
+> ⚠️ **事务前提（TX1，2026-09-20）**：Outbox 模式的原子性由「业务数据写入与消息行写入在**同一数据库事务**内提交」保证——这是**使用方职责**：调用方必须在业务 `IUnitOfWork` 事务内写入 outbox 消息行（`await AddMessageAsync` 与业务写入同事务提交），框架的后台发布器只负责事务提交后的可靠投递。若消息行与业务数据不同事务，将失去 exactly-once-write 保证（业务回滚但消息已入队 → 幽灵消息）。
 
-> ⚠️ **跨栈误配警示（2026-09-20 补）**：EF 业务上下文配 Dapper/PalORM 的 `IPalOutboxStore` 时，`AddMessageAsync` 是**即时 INSERT**——无活动 ambient 事务即独立自动提交，与业务写入**不在同一事务**：业务回滚后 outbox 行仍在（孤儿消息）。这是跨栈混配的误配场景，不是默认路径（默认 EF + EF 流里 outbox 行进同一 `SaveChanges` 事务）。要么保持栈一致，要么确保 Dapper/PalORM store 与业务写入共享同一 `IUnitOfWork`/`DbTransaction`。
+> ⚠️ **同事务警示（6.0.0 单栈）**：`IPalOutboxStore.AddMessageAsync` 是**即时 INSERT**——无活动 ambient 事务即独立自动提交，与业务写入**不在同一事务**：业务回滚后 outbox 行仍在（孤儿消息）。请确保 PalORM Outbox Store 与业务写入共享同一 `IUnitOfWork`/`DataSession<TProvider>` 活动事务；`DomainEventOutboxBridge.PersistAsync` 只构造并写入消息，不自行开启事务。
 
 ```csharp
 using PalDDD.Transactions;
@@ -321,12 +321,11 @@ services.AddPalOutbox();
 ```
 
 **投递延迟（2026-10-22）**：`AddPalOutbox` 同时注册进程内唤醒信号 `IOutboxWakeUpSignal`。内置四栈
-Store（Dapper/PalORM/EF/InMemory）在消息行写入成功后通知 `OutboxProcessor` 立即续批，
+Store（PalORM/InMemory）在消息行写入成功后通知 `OutboxProcessor` 立即续批，
 `PollInterval`（默认 500ms）降为兜底与跨实例写入的发现节奏——端到端排队延迟从半个轮询周期
 降到一次租约往返加一次发布。信号是加速通道而非投递保证（跨进程写入不触发本地信号，信号
 丢失/重复/合并均不影响正确性）；被唤醒但当轮租到 0 条时（写入方事务尚未提交）处理循环用
-20ms 短间隔自愈重试一次。覆盖范围：Dapper/PalORM/InMemory 的 `AddMessageAsync`/`AddMessagesAsync`，
-以及 EF 拦截器的领域事件路径；EF 上下文上直接 `OutboxMessages.Add`（未挂拦截器）与各栈
+20ms 短间隔自愈重试一次。覆盖范围：PalORM/InMemory 的 `AddMessageAsync`/`AddMessagesAsync`；
 `RequeueDeadAsync` 仍按 `PollInterval` 轮询。替换实现另行注册 `IOutboxWakeUpSignal` 即可
 （`TryAddSingleton` 先注册者胜出）；不注册则退回纯轮询，行为仍正确。
 
@@ -337,30 +336,15 @@ Store（Dapper/PalORM/EF/InMemory）在消息行写入成功后通知 `OutboxPro
 - `IMessageBroker`
 - `IPalOutboxStore`
 
-`IPalOutboxStore.LeasePendingMessagesAsync` 必须提供原子租约语义。EF Core 各方言 base context 以方言原生的原子 UPDATE/`SKIP LOCKED` 形态实现。
+`IPalOutboxStore.LeasePendingMessagesAsync` 必须提供原子租约语义。PalORM 三方言以方言原生的原子 UPDATE / RETURNING / SKIP LOCKED / 版本探针形态实现。
 
-生产环境可从 `PalDDD.Transactions.EFCore` 派生 `OutboxDbContext`，或按方言派生 `PostgreSqlOutboxDbContext`/`MySqlOutboxDbContext`/`SqliteOutboxDbContext`（ADR-012 方言粒度）以复用原子租约获取；SQL Server base context（零测试覆盖的未验证方言）已随 v5.0.0 移除，需要 SQL Server 请自行派生 `OutboxDbContext`（参照 `UPDLOCK`/`READPAST` 原子租约形态）并补测试。适配器会配置 pending 查询索引、payload 必填、trace/correlation 字段长度和错误字段长度；`MarkProcessedAsync` 会清理 lease/retry 状态，`ReleaseForRetryAsync` 会释放 lease 并设置 `NextAttemptAt`。终态写的 fencing 契约自 v4.0 ②（ADR-026）跨栈统一：租约 token 拒绝时零 DB 写 + 零内存变异；成功时 DB 全套更新 + 入参对象全套回写（EF 栈仅对 Detached 快照回写，跟踪实体自动跳过——并发令牌守卫）。
+生产环境使用 `PalDDD.PalORM` 的 `PalOrmOutboxStore` 及三方言 Store（`SqliteOutboxStore`/`PostgreSqlOutboxStore`/`MySqlOutboxStore`）；表结构以 `docs/sql/{sqlite,postgresql,mysql}/000_schema.sql` 为 DDL 真源。Store 通过原子租约 SQL 领取待发消息，`MarkProcessedAsync` 清理 lease/retry 状态，`ReleaseForRetryAsync` 释放 lease 并设置 `NextAttemptAt`。终态写 fencing 契约：租约 token 拒绝时零 DB 写 + 零内存变异；成功时 DB 全套更新 + 入参对象全套回写。旧 EF Core/Dapper Store 入口已随 6.0.0 删除（ADR-043）。
 
 **并行发布（3.0.0 起）**：`OutboxOptions.MaxDegreeOfParallelism`（默认 1，经 `AddPalOutbox(o => o.MaxDegreeOfParallelism = n)` 配置）>1 时，批内消息按分区交由 per-worker scope（独立 store/DbContext 实例）并行完成「反序列化 → 发布 → 标记」，吞吐随并行度提升；租约/fencing 互斥不受影响。**前提**：① broker 发布须线程安全（Kafka producer 天然支持；RabbitMQ 单 channel 并发发布的 7.x 语义已核实——publisher-confirms 仅护帧发送段、确认等待不串行）；② 消费方幂等（并行加速下乱序提交概率上升）。直构造 `OutboxBatchProcessor` 的调用方不受影响（`IServiceScopeFactory` 为可选尾参；并行度 >1 且缺失时运行期 fail-fast 并给出指引）。
 
 **自动投递策略（2026-10-19，ADR-033）**：`DeliveryMode.Auto` 默认开启。broker 声明 `SupportsConcurrentPublish` 时发布窗口至少 16（`MaxInFlightPublishes` 显式更大的值参与取大）；store 实现 `IBatchMarkOutboxStore` 时终态标记阈值提升到 `min(BatchSize, 400)`（`BatchSize` 默认 100，即有效值 100；上限 400 是现有分块宽），并在 `BatchMarkFlushInterval`（默认 1 秒）到点时冲刷，重复窗口不再由整批时长放大。两个选项自身的默认值都是 1，`Serial` 模式下才逐字生效；Auto 会按能力提升，不是「默认逐条确认」。broker 同时实现 `SupportsRawPublish` 时，Outbox 直接发送持久化字节，跳过反序列化与再序列化。需要逐条确认的旧行为时显式配置 `DeliveryMode = Serial`。Kafka 窗口化要求幂等 producer：调用方未显式配置 `EnableIdempotence`/`Acks`/`MaxInFlight`/`MessageSendMaxRetries` 时框架默认开启幂等（acks=all），因此 Kafka 默认具备升窗条件；显式设置任一项则保持调用方取舍，此时仅在 `EnableIdempotence=true` 时升窗。
 
-EF 栈的 `IPalOutboxStore` / `IInboxStore` / `ISagaStateStore<T>` / `IIdempotencyStore` / `IProjectionCheckpointStore` 由各适配器包的 `AddPal*EfCore` 扩展注册（与 Dapper/PalORM 栈的 `AddPal*` 入口对称）。这些扩展**不**注册 `DbContext` 本身（provider 选择权在调用方），需与 `AddDbContext` 配套：
-
-```csharp
-services.AddPalOutboxEfCore<AppOutboxDbContext>();       // IPalOutboxStore
-services.AddPalInboxEfCore<AppInboxDbContext>();         // IInboxStore
-services.AddPalSagaStateEfCore<AppSagaDbContext, OrderSagaState>();  // ISagaStateStore<T>
-services.AddPalIdempotencyEfCore<AppIdempotencyDbContext>();         // IIdempotencyStore
-services.AddPalProjectionsEfCore<AppProjectionDbContext>();          // IProjectionCheckpointStore
-
-services.AddDbContext<AppOutboxDbContext>(o => o.UseNpgsql(connectionString));
-// ... 其余上下文同理
-```
-
-Store 映射的生命周期为 **Scoped**，与 `AddDbContext` 默认一致（`DbContext` 非线程安全，不得 Singleton）。
-
-Dapper 栈的 store 构造函数（`new DapperOutboxStore(...)` 等）在构造期校验两项配置：连接串非空、`DapperDbType` 与连接类型一致（`SqliteConnection`/`NpgsqlConnection`/`MySqlConnection`）。不一致会立即抛 `ArgumentException` 并给出期望形态——避免等到首次查询才以 provider 语法错误或 `no such table` 的形式暴露。连接串必须在构造 store 前设置。
+6.0.0 起持久化 Store 注册统一走 PalORM 方言包的 `AddPalOrmSqlite` / `AddPalOrmPostgreSql` / `AddPalOrmMySql`（Scoped `DataSession<TProvider>` 驱动六 Store 与 `IUnitOfWork` 环境事务）；旧 `AddPal*EfCore` / Dapper Store 注册入口已随适配包删除。
 
 ### 死信语义与运维（F4 补，2026-09-19）
 
@@ -449,15 +433,15 @@ await using var subscription = await consumer.StartAsync(
     maxDelay: TimeSpan.FromMilliseconds(50));
 ```
 
-消息 ID 默认取 `MessageConsumeContext.MessageId`（Kafka 消息 Key / RabbitMQ `BasicProperties.MessageId`，发布侧由框架写入）；broker 不提供消息 ID 时传入 `messageIdSelector`，两者都无则启动后首批快速失败。store 实现 `IBatchInboxStore` 时批量路径按实现方策略执行：Dapper PG/SQLite 每批一次认领 + 一次完成往返，Dapper MySQL 为逐条 CAS（每消息 2 次往返，2026-10-22 R14 起：原块级时间戳令牌在同刻碰撞下会重复认领）；否则自动回落逐条 `TryProcessAsync`。**当前实现 `IBatchInboxStore` 的是 Dapper 与 InMemory；PalORM 与 EF 的 Inbox store 回落逐条**（每消息 2 次往返），`InboxProcessor` 会在该 processor 实例首次批量调用时记录一次 Information 说明回落（含 store 类型与消费者名），此后不再重复。broker 仍是 at-most-once：批内失败的条目被标记 Failed，不会由 broker 重投。
+消息 ID 默认取 `MessageConsumeContext.MessageId`（Kafka 消息 Key / RabbitMQ `BasicProperties.MessageId`，发布侧由框架写入）；broker 不提供消息 ID 时传入 `messageIdSelector`，两者都无则启动后首批快速失败。store 实现 `IBatchInboxStore` 时批量路径按实现方策略执行，否则自动回落逐条 `TryProcessAsync`（每消息 2 次往返）。6.0.0 起仅 InMemory 实现 `IBatchInboxStore`，PalORM Inbox Store 回落逐条；`InboxProcessor` 在首次批量调用时记录一次 Information 说明回落（含 store 类型与消费者名）。broker 仍是 at-most-once：批内失败的条目被标记 Failed，不会由 broker 重投。
 
-生产环境可引用 `PalDDD.Transactions.EFCore` 程序集，`using PalDDD.Transactions;` 后派生 `InboxDbContext`，并通过 DI 将该上下文作为 `IInboxStore` 使用。适配器会配置 `(ConsumerName, MessageId)` 唯一索引、processed 时间索引和 lease 状态索引；已处理消息返回 `null`，未超时 `Processing` 消息返回 `null`，失败或超时消息会重新进入 `Processing` 以支持 broker 重投递。
+生产环境使用 `PalDDD.PalORM` 的 `PalOrmInboxStore` 及三方言 Store；`docs/sql/{dialect}/000_schema.sql` 定义 `(ConsumerName, MessageId)` 唯一索引、processed 时间索引与 lease 状态索引。已处理消息返回 `null`，未超时 `Processing` 消息返回 `null`，失败或超时消息会重新进入 `Processing` 以支持 broker 重投递。
 
-## 使用 Saga EF Core Store
+## 使用 Saga PalORM Store
 
-生产环境可引用 `PalDDD.Transactions.EFCore` 程序集，`using PalDDD.Transactions;` 后派生 `SagaStateDbContext<TState>`，并通过 DI 将该上下文作为 `ISagaStateStore<TState>` 使用。适配器会配置 `SagaId` 主键、active/lease 查询索引、`Version` 并发令牌，并用 source-generated JSON converter 持久化 `StepStartedAt` 和 `ExecutedStepKeys`，避免 reflection-based serialization fallback。
+生产环境使用 `PalDDD.PalORM` 的 `PalOrmSagaStateStore<TProvider, TState>` 及三方言 Store（`SqliteSagaStateStore<TState>` / `PostgreSqlSagaStateStore<TState>` / `MySqlSagaStateStore<TState>`）；表结构由 `docs/sql/{dialect}/000_schema.sql` 定义（`SagaId` 主键、active/lease 索引与 `Version` 乐观并发）。
 
-> ⚠️ **Dapper 栈快照是必传项而非可选项**（decision-2026-09-19-saga-snapshot-failfast）：`DapperSagaStateStore<TState>` 不注册 `JsonTypeInfo<TState>` 时，`SaveChangesAsync` 会**抛异常**（fail-fast）——未注册的旧版本会静默把 `saga_data` 写 NULL（业务字段全部丢失，2026-09-19 收口）。注册方式：DI 路径 `services.AddPalDapperSagaSnapshot(jsonTypeInfo)`，或构造函数第三参直传。EF 栈用 source-generated converter，无此项要求。
+> ⚠️ **PalORM 持久化快照必传**：未注册 source-generated `JsonTypeInfo<TState>` 时 `SaveChangesAsync` 会 fail-fast 抛异常（旧版本曾静默写 NULL，已收口）。注册方式：`services.AddPalOrmSqliteSagaSnapshot<TState>()` / `AddPalOrmPostgreSqlSagaSnapshot<TState>()` / `AddPalOrmMySqlSagaSnapshot<TState>()`，或构造 Store 时传入源生成元数据。旧 EF Core/Dapper Saga Store 入口已随 6.0.0 删除（ADR-043）。
 
 ## 使用 EventLog
 
@@ -499,36 +483,12 @@ await eventLog.AppendAsync(
 
 读取时，`ReadStreamAsync` 按 stream version 回放单流事件，`ReadAllAsync` 按 global position 回放全局事件。生产 store 必须把 expected version 检查实现为原子操作，避免并发写入丢失更新。
 
-> ⚠️ **两种消费路径的提交序约束（2026-09-20 补）**：
+> ⚠️ **提交序与批量事务约定（6.0.0 PalORM 单栈）**：
 > - **`ReadStreamAsync` 的 stream version 流内严格连续**，是检查点消费的安全路径。
-> - **`ReadAllAsync` 的 global position 分配序可与事务提交序倒挂**：事务 A 先分配到低位、事务 B 后分配到高位但先提交时，按全局位置推进检查点的消费方读到 B 的高位即推进，A 提交后其事件被永久跳过。EF 栈因分配器行锁使并发分配串行化而不可达；**PalORM/Dapper 栈的 global position 为 DB 自增（自增不加行锁），该窗口可达**（两栈已分别以 v29 P3 声明）。用全局位置做检查点时，要求各追加方提交延迟相近，或改用 `ReadStreamAsync`。
-> - **Dapper/PalORM 栈的批量追加在未传事务时，中途失败会留下前半批**（部分写入，`DapperEventLog` P2 定案声明）——批量追加必须包在调用方事务内；EF 栈内部事务自动回滚，不受此影响。
+> - **`ReadAllAsync` 只返回提交水位以内的位置**：PalORM 维护 `event_log_watermark` 表（建表 DDL 见 `docs/sql/migration-2026-12-13-event-log-watermark.md`）；`global_position` 为 DB 自增，分配序与提交序可能倒挂，消费方须支持按游标续读，或改用 `ReadStreamAsync`。
+> - **批量追加未传调用方事务时中途失败可能留下前半批**——需要整批原子时把追加包在调用方 `IUnitOfWork` 事务内。
 
-生产环境可从 `PalDDD.EventLog.EFCore` 派生 `EventLogDbContext`，并通过 DI 将该上下文作为 `IEventLog` 使用：
-
-```csharp
-using Microsoft.EntityFrameworkCore;
-using PalDDD.EventLog;
-
-// ⚠️ 派生上下文必须显式接收并转发 reserver——否则每实例新建一个，Hi/Lo chunk 缓存
-// 永不跨请求共享（每次 append 都走 allocator 行 SELECT + CAS UPDATE，且每次消耗
-// 整个 chunk 的位置）。详见下方 AddPalEventLogEfCore 说明。
-public sealed class AppEventLogDbContext(
-    DbContextOptions<AppEventLogDbContext> options,
-    EventLogPositionReserver reserver)
-    : EventLogDbContext(options, positionReserver: reserver);
-
-services.AddPalEventLogEfCore<AppEventLogDbContext>();   // 把 reserver 注册为 Singleton
-services.AddDbContext<AppEventLogDbContext>(options =>
-{
-    options.UseNpgsql(connectionString);   // 示例用已验证方言 PostgreSQL
-});
-services.AddScoped<IEventLog>(sp => sp.GetRequiredService<AppEventLogDbContext>());
-```
-
-`AddPalEventLogEfCore<TContext>()` 把 `EventLogPositionReserver` 注册为 **Singleton**（`TryAdd` 语义，不覆盖调用方自己的注册）。EF Core 经 `ActivatorUtilities` 从 DI 解析派生上下文的构造参数，因此注册后所有请求上下文共享同一 chunk 缓存——这正是 Hi/Lo 分配器的设计前提。区块大小可调：`AddPalEventLogEfCore<AppEventLogDbContext>(chunkSize: 500)`。
-
-适配器会配置 `GlobalPosition` 主键、`(StreamName, StreamVersion)` 唯一索引和 `EventId` 唯一索引，并持久化 payload、metadata、审计字段和 trace context。`GlobalPosition` 由 `EventLogPositionReserver` 的 Hi/Lo 段分配器管理，而非数据库自增 identity。分配器缓存 chunk（默认 1000 个位置）在进程内，仅当 chunk 耗尽时通过乐观 CAS（Revision 并发令牌）更新持久化 allocator 行；关系型 provider 下 append 使用默认隔离级别（ReadCommitted），stream 级别并发由唯一索引保障。
+生产环境使用 `PalDDD.PalORM` 及方言包的 EventLog Store（`SqliteEventLog` / `PostgreSqlEventLog` / `MySqlEventLog`），通过 DI 注册为 `IEventLog`；表结构以 `docs/sql/{dialect}/000_schema.sql` 为真源（含 `event_log_watermark` 迁移 DDL）。`AppendAsync` 在追加事务内同步推进提交水位；核心 `PalDDD.EventLog` 包保持不依赖具体持久化实现。旧 `EventLogDbContext` / Dapper EventLog 入口已随 6.0.0 删除。
 
 `AppendAsync` 还会发出 `EventLog Append` span。它使用同一个 `PalActivitySource.Name`，仅包含 `pal.eventlog.event_count` 标签——流名、stream version 与 global position 等高基数信息（含聚合 ID）已按 ITM-229 标准从 tag 移除，位置信息由 `AppendEventsResult` 返回值承载。
 
@@ -561,38 +521,9 @@ await EventStreamJsonLines.ImportAsync(stream, ct);
 
 ## 使用 SQLite FTS5 与 JSON1
 
-`PalDDD.Dapper.Sqlite` 与 `PalDDD.PalORM.Sqlite` 提供同语义的 FTS5/JSON1 片段与索引定义 API（ADR-032）。两个包共享 `src/PalDDD.Shared` 内部核心，PalORM 包不依赖 Dapper。
+`PalDDD.PalORM.Sqlite` 提供 FTS5/JSON1 片段与索引定义 API（ADR-032），SQL 核心与 `src/PalDDD.Shared` 共享；6.0.0 起 Dapper 门面已随 Dapper 栈删除（ADR-043），以下仅保留 PalORM 用法。
 
-### 建索引（Dapper）
-
-```csharp
-var definition = SqliteFts.CreateOutboxIndex("outbox_messages");
-await SqliteFts.ValidateAsync(connection, definition); // 校验源表列与主键形态
-foreach (var statement in definition.Statements)
-    await connection.ExecuteAsync(statement);
-```
-
-`CreateOutboxIndex` / `CreateEventLogIndex` 使用 standalone 索引（映射表 + 触发器），TEXT/ULID 主键与 BLOB payload 都可用；`payload` 默认以 `CAST(... AS TEXT)` 入索引。需要 INTEGER 主键 + TEXT 列的 external-content 索引时用 `CreateExternalContentIndex`，`ValidateAsync` 会在 TEXT 主键上提前抛错。standalone 索引只由后续 DML 触发器维护，源表已有数据时创建后须执行 `definition.RebuildStatements()`（PalORM 为 `RebuildIndexAsync`）回填，否则存量行搜不到。
-
-### 查询（Dapper）
-
-```csharp
-var sql = $"SELECT s.* FROM outbox_messages s {definition.JoinClause()} " +
-          $"WHERE {SqliteFts.MatchParameter(definition.IndexName, "q")} " +
-          SqliteFts.OrderByRank(definition.IndexName);
-var rows = await connection.QueryAsync<OutboxRow>(sql, new { q = "urgent" });
-```
-
-`MatchParameter` 生成 `MATCH @q`，用户输入不要用 `MatchLiteral`。JSON 谓词：
-
-```csharp
-var sql = $"SELECT * FROM outbox_messages WHERE {SqliteJson.EqualsParameter("payload", "type", "Type")}";
-var rows = await connection.QueryAsync<OutboxRow>(sql, new { type = "Order.Created" });
-```
-
-JSON 路径始终引号化，键可以直接包含 `.`、`[`、`]`、空格；键内双引号与反斜杠按 JSON 路径规则转义，单引号按 SQL 字面量规则翻倍。
-
-### 建索引与查询（PalORM）
+### 建索引与查询
 
 ```csharp
 await using var session = await DataSession<SqliteProvider>.CreateAsync(
@@ -674,7 +605,7 @@ var processed = await processor.ProcessAsync(
 
 生产环境应提供数据库实现的 `IProjectionCheckpointStore`，用唯一约束保护 `(ProjectionName, SourceName, Position)`。
 
-处理器在 handler 执行期间按 `processingTimeout / 3` 心跳续租（store 实现 `IProjectionLeaseRenewalStore` 时；内建 InMemory/Dapper/PalORM/EF 四栈均已实现），慢 handler 不会因超过 `processingTimeout` 被另一 worker 重租并发投影。自定义 store 未实现该能力时保持原语义：handler 必须在 `processingTimeout` 内完成，否则租约到期后可能被重租。
+处理器在 handler 执行期间按 `processingTimeout / 3` 心跳续租（store 实现 `IProjectionLeaseRenewalStore` 时；内建 InMemory 与 PalORM 三方言 Store 均已实现），慢 handler 不会因超过 `processingTimeout` 被另一 worker 重租并发投影。自定义 store 未实现该能力时保持原语义：handler 必须在 `processingTimeout` 内完成，否则租约到期后可能被重租。
 
 从 EventLog stream 重建 projection 时，使用 adapter 包把已记录事件转换为 replay source：
 
@@ -703,7 +634,7 @@ adapter 会校验 `RecordedEvent` 的 wire name、schema version 和 content typ
 
 同一重建边界还会记录 `paldd.projection.replayed` metric，应用层可通过 OpenTelemetry `AddMeter(PalActivitySource.Name)` 采集回放量。
 
-生产环境可从 `PalDDD.Projections.EFCore` 派生 `ProjectionCheckpointDbContext`，并通过 DI 将该上下文作为 `IProjectionCheckpointStore` 使用。适配器会配置 `(ProjectionName, SourceName, Position)` 复合主键、projection/source/status 查询索引和 `Revision` 单调并发令牌（v53 勘正：原称 UpdatedAt 时间戳令牌，与代码不符），用于跨实例投影幂等处理与重建 checkpoint reset。
+生产环境使用 `PalDDD.PalORM` 的 `PalOrmProjectionCheckpointStore` 及三方言 Store；DDL 以 `docs/sql/{dialect}/000_schema.sql` 为真源，并包含 `projection_checkpoint_epochs` / `projection_checkpoint_cursors` / `projection_checkpoint_incomplete_ranges`（对应迁移 DDL 见 `docs/sql/migration-2026-12-1*.md`）。检查点以 `(ProjectionName, SourceName, Position)` 复合主键与 `Revision` 单调令牌保护跨实例幂等处理与重建 reset。
 
 ## 使用 Command Idempotency
 
@@ -735,7 +666,7 @@ if (execution.Status == IdempotencyExecutionStatus.Cached)
 
 同一执行边界还会记录 `paldd.idempotency.executed`、`paldd.idempotency.cached`、`paldd.idempotency.skipped` 和 `paldd.idempotency.failed` metrics，应用层可通过 OpenTelemetry `AddMeter(PalActivitySource.Name)` 采集。
 
-生产环境可从 `PalDDD.Idempotency.EFCore` 派生 `IdempotencyDbContext`，并通过 DI 将该上下文作为 `IIdempotencyStore` 使用。适配器会配置 `(OperationName, Key)` 复合主键、过期时间索引、lease 状态索引和 `Revision` 单调并发令牌（v53 勘正：原称 `UpdatedAt` 时间戳令牌，与代码不符），用于跨实例幂等消费与 API retry 去重。过期记录的物理清理由应用侧负责（框架不启动后台清理任务，仅保证逻辑过期）。
+生产环境使用 `PalDDD.PalORM` 的 `PalOrmIdempotencyStore` 及三方言 Store；`docs/sql/{dialect}/000_schema.sql` 定义 `(OperationName, Key)` 复合主键、过期时间索引、lease 状态索引与 `Revision` 单调令牌。过期记录的物理清理由应用侧负责（框架不启动后台清理任务，仅保证逻辑过期）。
 
 ## 使用 Schema Evolution
 

@@ -58,5 +58,5 @@
 | `dotnet build -c Release -p:EnableQualityAnalyzers=true -p:TreatWarningsAsErrors=false` | 0 警告 |
 | `scripts/quality-baseline.cs` | 基线 0，棘轮 0 == 0 |
 | 默认 `dotnet build -c Release` | 0 警告 0 错误 |
-| 16 个测试项目 | 全部通过（Compression 46/46，Stryker 100%） |
+| 15 个测试项目（6.0.0 后口径；本文为 2026-10-18 历史记录） | 全部通过 |
 | CI | `quality-analyzers` job 以 0 为基线；`semgrep` job 0 findings；`mutation` job 手动触发 |

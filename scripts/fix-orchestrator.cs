@@ -160,7 +160,7 @@ if (changed.Count > 0)
         .ToList();
     if (guarded.Count > 0)
     {
-        Console.WriteLine("  [模式族: 参数守卫] 你为以下参数加了守卫——姊妹栈同参数是否有同款（ITM-659 教训：EFCore 派生类 override 架空基类守卫）：");
+        Console.WriteLine("  [模式族: 参数守卫] 你为以下参数加了守卫——姊妹栈同参数是否有同款（ITM-659 教训：派生类 override 可架空基类守卫）：");
         foreach (var prm in guarded)
         {
             Console.WriteLine($"    参数 {prm} 的其余用法（无守卫的调用/签名处）：");

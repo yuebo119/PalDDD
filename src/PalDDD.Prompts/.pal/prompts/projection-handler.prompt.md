@@ -31,8 +31,13 @@ using PalDDD.Projections;
 
 namespace YourDomain.Projections;
 
+public interface IOrderSummaryStore
+{
+    ValueTask UpsertAsync(OrderSummary summary, CancellationToken ct);
+}
+
 [BoundedContext("ordering")]
-public sealed class OrderProjectionHandler : IProjectionHandler<OrderSubmitted>
+public sealed class OrderProjectionHandler(IOrderSummaryStore store) : IProjectionHandler<OrderSubmitted>
 {
     public string ProjectionName => "ordering.order-projection";
 
@@ -41,17 +46,15 @@ public sealed class OrderProjectionHandler : IProjectionHandler<OrderSubmitted>
         ProjectionContext context,
         CancellationToken ct)
     {
-        // 将事件数据写入读模型
-        await using var db = new OrderReadDbContext();
-        db.OrderSummaries.Add(new OrderSummary
+        // 将事件数据写入读模型（应用自有存储抽象；可用 PalORM 手写 SQL 实现）
+        await store.UpsertAsync(new OrderSummary
         {
             OrderId = @event.OrderId,
             CustomerName = @event.CustomerName,
             Amount = @event.Amount,
             Status = "Submitted",
             OccurredAt = context.OccurredAt
-        });
-        await db.SaveChangesAsync(ct).ConfigureAwait(false);
+        }, ct).ConfigureAwait(false);
     }
 }
 ````

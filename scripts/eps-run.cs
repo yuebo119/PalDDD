@@ -769,16 +769,16 @@ static int SelfTest()
     Case("--profile 未知名称必红", ParseArgs(["--profile", "nope"]).Error is not null);
     Case("--changed 只允许 standard", ParseArgs(["--full", "--changed"]).Error is not null);
     Case("--include-remote 只允许 full", ParseArgs(["--profile", "standard", "--include-remote"]).Error is not null);
-    Case("full profile 16 条执行车道", Registry.Profile("full").Count() == 16);
+    Case("full profile 11 条执行车道", Registry.Profile("full").Count() == 11);
     Case("standard profile 9 条车道", Registry.Profile("standard").Count() == 9);
-    Case("remote-full 4 条", Registry.Profile("remote-full").Count() == 4);
+    Case("remote-full 2 条", Registry.Profile("remote-full").Count() == 2);
     Case("remote-smoke 2 条", Registry.Profile("remote-smoke").Count() == 2);
     Case("gate 只有 smoke", Registry.Profile("gate").Select(l => l.Name).SequenceEqual(["smoke"]));
     Case("strict 只有 strict-core", Registry.Profile("strict").Select(l => l.Name).SequenceEqual(["strict-core"]));
     Case("每条车道 flag 唯一", Registry.Lanes.Select(l => l.Flag).Distinct(StringComparer.Ordinal).Count() == Registry.Lanes.Count);
     Case("远程车道超时来自注册表", Registry.Lane("persist-mysql").TimeoutMinutes == 90 && Registry.Lane("persist").TimeoutMinutes == 45);
     Case("路径匹配 core", PathMatches("src/PalDDD.Core/**", "src/PalDDD.Core/Entity.cs"));
-    Case("路径匹配不误伤", !PathMatches("src/PalDDD.Core/**", "src/PalDDD.Dapper/Store.cs"));
+    Case("路径匹配不误伤", !PathMatches("src/PalDDD.Core/**", "src/PalDDD.Other/Store.cs"));
     Case("路径匹配单星号", PathMatches("src/PalDDD.*/x.cs", "src/PalDDD.Core/x.cs") && !PathMatches("src/PalDDD.*/x.cs", "src/PalDDD.Core/sub/x.cs"));
 
     var budgetTargets = new Dictionary<string, int>(StringComparer.Ordinal) { ["standard"] = 600 };

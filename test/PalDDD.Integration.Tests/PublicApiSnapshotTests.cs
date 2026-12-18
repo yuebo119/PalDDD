@@ -43,17 +43,8 @@ public sealed class PublicApiSnapshotTests
         typeof(global::PalDDD.Compression.CompressionProvider).Assembly,            // PalDDD.Compression
         typeof(global::PalDDD.Compression.NativeCompressionServiceCollectionExtensions).Assembly, // PalDDD.Compression.Native（复用父命名空间）
         typeof(global::PalDDD.Serialization.MemoryPack.MemoryPackMessageSerializer).Assembly, // PalDDD.Serialization.MemoryPack
-        typeof(global::PalDDD.EventLog.StoredEvent).Assembly,                       // PalDDD.EventLog.EFCore（复用父命名空间）
-        typeof(global::PalDDD.Idempotency.IdempotencyDbContext).Assembly,           // PalDDD.Idempotency.EFCore（复用父命名空间）
-        typeof(global::PalDDD.Projections.ProjectionCheckpointDbContext).Assembly,  // PalDDD.Projections.EFCore（复用父命名空间）
-        typeof(global::PalDDD.Repository.EFCore.UnitOfWork<>).Assembly,             // PalDDD.Repository.EFCore
-        typeof(global::PalDDD.Transactions.MySqlOutboxDbContext).Assembly,          // PalDDD.Transactions.EFCore（复用父命名空间）
         typeof(global::PalDDD.Hosting.AspNetCore.ExceptionMiddleware).Assembly,    // PalDDD.Hosting.AspNetCore
         typeof(global::PalDDD.Hosting.AspNetCore.OutboxHealth.OutboxHealthServiceCollectionExtensions).Assembly, // PalDDD.Hosting.AspNetCore.OutboxHealth
-        typeof(global::PalDDD.Dapper.DapperOutboxStore).Assembly,                   // PalDDD.Dapper
-        typeof(global::PalDDD.Dapper.MySql.MySqlMultiHost).Assembly,                // PalDDD.Dapper.MySql
-        typeof(global::PalDDD.Dapper.PostgreSql.PostgreSqlAuditor).Assembly,        // PalDDD.Dapper.PostgreSql
-        typeof(global::PalDDD.Dapper.Sqlite.SqliteServiceCollectionExtensions).Assembly, // PalDDD.Dapper.Sqlite
         typeof(global::PalDDD.PalORM.PalOrmPreWarmHostedService<>).Assembly,        // PalDDD.PalORM
         typeof(global::PalDDD.PalORM.MySql.MySqlPalOrmExtensions).Assembly,         // PalDDD.PalORM.MySql
         typeof(global::PalDDD.PalORM.PostgreSql.PostgreSqlPalOrmExtensions).Assembly, // PalDDD.PalORM.PostgreSql

@@ -45,11 +45,8 @@ services.AddPalJsonSerialization(catalog =>
     catalog.Add(AppJsonContext.Default.OrderConfirmed);
 });
 
-// 持久化 — 选择 Dapper（真 AOT，源生成 SQL）或 EF Core（非 AOT 适配器层）
-services.AddPalDapperTransactions(DapperDbType.PostgreSql, connectionString);
-// 或 EF Core：OrderDbContext 继承方言 Outbox 基类并挂拦截器
-//   services.AddDbContext<OrderDbContext>((sp, o) => o.UseNpgsql(cs).UsePalOutboxInterceptor(sp));
-//   services.AddPalOutboxUnitOfWorkForContext<OrderDbContext>();
+// 持久化 — 6.0.0 起唯一 PalORM 栈（按方言选 AddPalOrmSqlite / AddPalOrmPostgreSql / AddPalOrmMySql）
+services.AddPalOrmPostgreSql(connectionString);
 
 // Outbox + Inbox + Saga
 services.AddPalOutbox();
@@ -84,5 +81,4 @@ app.MapPalHealthChecks();
 | 场景 | 最小引用 |
 |------|---------|
 | 仅 CQRS | `PalDDD.Core` + `PalDDD.CQRS` + `PalDDD.DependencyInjection` |
-| DDD 全栈 Dapper | `PalDDD.Base` + `PalDDD.Extension` + `PalDDD.Dapper` + 方言包 |
-| DDD 全栈 EF Core | `PalDDD.Base` + `PalDDD.Extension` + `5 个 EF Core 分立包（EventLog/Idempotency/Transactions/Projections/Repository）` |
+| DDD 全栈（唯一持久化栈） | `PalDDD.Base` + `PalDDD.Extension` + `PalDDD.PalORM` + 方言包（Sqlite/PostgreSql/MySql） |

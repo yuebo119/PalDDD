@@ -113,14 +113,6 @@ if (ACMR.Any(p => p.EndsWith(".md", StringComparison.Ordinal)))
     FAIL += RunGate("scripts/verify-conventions.cs", ["--quick"], "⛔ verify-conventions 静态检查未通过");
 }
 
-// ─── 7. dapper-param-guard（Dapper 参数枚举直传；src/PalDDD.Dapper* 入暂存集时
-//         触发。来源：CI #94——Dapper.AOT 枚举直传 PG 拒绝，本地 SQLite 盲区）───
-if (ALL.Any(p => p.StartsWith("src/PalDDD.Dapper", StringComparison.Ordinal)))
-{
-    Console.WriteLine("🔧 dapper-param-guard（Dapper 源码在暂存集）…");
-    FAIL += RunGate("scripts/dapper-param-guard.cs", [], "⛔ dapper-param-guard 失败——匿名参数含枚举直传（改 (int) 强转）");
-}
-
 // ─── 8. config-policy（dependabot 词表/结构 + Directory.Build Exec 副作用 +
 //         Actions 引用钉 SHA + CI requirements 平台标记；触发用 ALL 含删除：
 //         策略文件被删也触发，门禁 fail-closed 报"须显式裁决"）───
@@ -288,8 +280,7 @@ static int RunSelftest()
     Case(IsXmlPath("a/b.csprojx"), false, "扩展名前缀不误触");
 
     // 触发条件组合判定（原 bash 各段条件的语义等价抽查）
-    var sampleAll = new[] { "src/PalDDD.Dapper/foo.cs", "docs/x.md" };
-    Case(sampleAll.Any(p => p.StartsWith("src/PalDDD.Dapper", StringComparison.Ordinal)), true, "Dapper 前缀触发（ALL）");
+    var sampleAll = new[] { "src/PalDDD.Core/foo.cs", "docs/x.md" };
     Case(sampleAll.Any(p => p.EndsWith(".cs", StringComparison.Ordinal)), true, ".cs 存在触发 guard");
     var sampleMdr = new[] { "test/OldTests.cs" };
     Case(sampleMdr.Any(p => p.StartsWith("test/", StringComparison.Ordinal)), true, "test/ 删除触发 test-change-guard");

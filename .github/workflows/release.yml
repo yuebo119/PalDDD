@@ -102,7 +102,7 @@ jobs:
       # test-gate（这些只在 ci.yml 的 build-and-test 里）。本地 `git tag` + push 可打出
       # 从未经 CI 的 commit 的 tag，带缺陷的包会以"已发布"状态流出。
       # R11 F13：原实现只查 build-and-test 一个 job——coverage/aot-verify/semgrep/
-      # quality-analyzers/dialect-probe/dapper-aot-probe 红或被跳过仍会发布。现按
+      # quality-analyzers/dialect-probe/palorm-aot-probe 红或被跳过仍会发布。现按
       # ci.yml 的 job 全集逐个要求最近一次 completed 结论为 success。
       # 新增 CI job 时必须同步本清单（test-gate 的 T-DEF-4 仍守护超时项）。
       # workflow_dispatch 手动发布跳过该检查（显式人工意图，可能是重跑/补发）。
@@ -119,7 +119,7 @@ jobs:
           # 取到它，就把「分支推送上已经全绿」误判为非 success，发布被无谓拒绝。
           RUNS=$(gh api "repos/${{ github.repository }}/commits/$SHA/check-runs")
           FAILED=""
-          for JOB in build-and-test aot-verify dapper-aot-probe quality-analyzers semgrep coverage dialect-probe; do
+          for JOB in build-and-test aot-verify palorm-aot-probe quality-analyzers semgrep coverage dialect-probe; do
             CONCLUSION=$(printf '%s' "$RUNS" | jq -r --arg name "$JOB" \
               '[.check_runs[] | select(.name == $name and .status == "completed")]
                | sort_by(.completed_at) | if length == 0 then "" else last.conclusion end')

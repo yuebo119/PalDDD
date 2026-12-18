@@ -9,7 +9,6 @@ using System.Text.Json.Serialization;
 using BenchmarkDotNet.Attributes;
 using Microsoft.Extensions.DependencyInjection;
 using PalDDD.CQRS;
-using PalDDD.Dapper;
 using PalDDD.Serialization;
 using PalDDD.Serialization.Json;
 using PalDDD.Transactions;

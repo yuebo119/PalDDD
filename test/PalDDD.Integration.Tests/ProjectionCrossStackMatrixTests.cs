@@ -1,7 +1,4 @@
 using System.Data.Common;
-using Microsoft.Data.Sqlite;
-using Microsoft.EntityFrameworkCore;
-using PalDDD.Dapper;
 using PalDDD.PalORM.Sqlite;
 using PalDDD.Projections;
 using PalORM;
@@ -10,8 +7,8 @@ using PalORM.Sqlite;
 namespace PalDDD.Integration.Tests;
 
 /// <summary>
-/// Projections 四栈契约矩阵（2026-10-21 契约盘点 R5）：
-/// InMemory / Dapper SQLite / PalORM SQLite / EF SQLite 跑同一组断言。
+/// Projections 双栈契约矩阵（2026-10-21 契约盘点 R5）：
+/// InMemory / PalORM SQLite 跑同一组断言。
 /// 锁定条款：首次认领返回 Processing、活跃租约拒绝并发、完成后同位置拒绝、
 /// 失败可重认领、Reset 后同位置可重新开始。
 /// </summary>
@@ -26,16 +23,9 @@ public sealed class ProjectionCrossStackMatrixTests
     ];
 
     [Test]
-    public async Task Projection_FourStacks_SameCheckpointContract(CancellationToken ct)
+    public async Task Projection_TwoStacks_SameCheckpointContract(CancellationToken ct)
     {
         await AssertContractAsync(new InMemoryProjectionCheckpointStore(), ct);
-
-        await using (var conn = new SqliteConnection("Data Source=:memory:"))
-        {
-            await conn.OpenAsync(ct);
-            await ExecuteAsync(conn, ct);
-            await AssertContractAsync(new DapperProjectionCheckpointStore(conn, DapperDbType.Sqlite), ct);
-        }
 
         await using (var session = await DataSession<SqliteProvider>.CreateAsync(
             DbOptions.Development("Data Source=:memory:"), ct))
@@ -47,16 +37,6 @@ public sealed class ProjectionCrossStackMatrixTests
             await AssertContractAsync(new SqliteProjectionCheckpointStore(session), ct);
         }
 
-        await using (var conn = new SqliteConnection("Data Source=:memory:"))
-        {
-            await conn.OpenAsync(ct);
-            var options = new DbContextOptionsBuilder<ProbeProjectionContext>()
-                .UseSqlite(conn)
-                .Options;
-            await using var context = new ProbeProjectionContext(options);
-            await context.Database.EnsureCreatedAsync(ct);
-            await AssertContractAsync(context, ct);
-        }
     }
 
     private static async Task AssertContractAsync(IProjectionCheckpointStore store, CancellationToken ct)
@@ -87,7 +67,7 @@ public sealed class ProjectionCrossStackMatrixTests
         var afterReset = await store.TryStartAsync("matrix-projection", "matrix-source", "pos-1", now.AddSeconds(6), timeout, ct);
         await Assert.That(afterReset).IsTypeOf<ProjectionCheckpoint>();
 
-        // T1-07：四栈三态能力——Started / HeldByOther / AlreadyCompleted 可区分。
+        // T1-07：双栈三态能力——Started / HeldByOther / AlreadyCompleted 可区分。
         var three = (IProjectionStartStateStore)store;
         var s1 = await three.TryStartWithOutcomeAsync(
             "matrix-projection", "matrix-source", "pos-3", now.AddSeconds(7), timeout, ct);
@@ -115,5 +95,4 @@ public sealed class ProjectionCrossStackMatrixTests
         }
     }
 
-    private sealed class ProbeProjectionContext(DbContextOptions options) : ProjectionCheckpointDbContext(options);
 }

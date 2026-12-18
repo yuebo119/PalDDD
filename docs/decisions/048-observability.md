@@ -1,6 +1,6 @@
 # ADR 048：可观测性补齐（Activity 接线、Observability 包与 OTel 边界）
 
-> 状态：**提案（2026-12-18，M0 决策草案，待评审）**
+> 状态：**已采纳（2026-12-18，按 6.x 路线方案完整实施批准）**
 > 日期：2026-12-18
 > 关联：[方案 §5.7](../design/palddd-6x-roadmap-2026-12-18.md)、任务 M0-06/M1/M2、`src/PalDDD.Core/PalDiagnostics.cs`
 > M0 探针（2026-12-18）：[m0-probe-results](../design/m0-probe-results-2026-12-18.md) M0-10 以 OpenTelemetry 1.22.0（Extensions.Hosting + OTLP Exporter）完成 win-x64 NativeAOT 发布 0 警告与 Provider/Activity/Meter 初始化实跑；真实 OTLP collector 导出链路待 M2-07 补充验证。
@@ -10,7 +10,7 @@
 | 项 | 值 |
 |------|-----|
 | 落盘日期 | 2026-12-18 |
-| 评审状态 | 提案：OTel AOT 分支待 M0-10 探针确认 |
+| 评审状态 | 已采纳：2026-12-18 用户批准按 6.x 路线方案完整实施；M0 探针结果已归档 |
 | 兼容性 | 接线两个未接线 Activity 工厂为行为增量（新增 span）；新增包与指标/活动计数同步文档 |
 | 触发原因 | 当前无 OTel exporter/ServiceDefaults 包；14 个 Activity 工厂中 2 个未接线；指标/日志/SLO 需应用自行组织 |
 

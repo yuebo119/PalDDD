@@ -1,8 +1,5 @@
 using System.Data.Common;
 using System.Text.Json.Serialization;
-using Microsoft.Data.Sqlite;
-using Microsoft.EntityFrameworkCore;
-using PalDDD.Dapper;
 using PalDDD.PalORM.Sqlite;
 using PalDDD.Transactions;
 using PalORM;
@@ -12,8 +9,8 @@ using PalUlid = ByteAether.Ulid.Ulid;
 namespace PalDDD.Integration.Tests;
 
 /// <summary>
-/// Saga 四栈契约矩阵（2026-10-21 契约盘点 R5）：
-/// InMemory / Dapper SQLite / PalORM SQLite / EF SQLite 跑同一组断言。
+/// Saga 双栈契约矩阵（2026-10-21 契约盘点 R5）：
+/// InMemory / PalORM SQLite 跑同一组断言。
 /// 锁定条款：缺失返回 null、新状态可保存、按 ID 读回一致、活跃态可租约、
 /// 租约后终态保存生效。EF 栈按文档要求经 ChangeTracker 写入（新实体先 Add）。
 /// </summary>
@@ -25,20 +22,9 @@ public sealed partial class SagaCrossStackMatrixTests
     ];
 
     [Test]
-    public async Task Saga_FourStacks_SameStateAndLeaseContract(CancellationToken ct)
+    public async Task Saga_TwoStacks_SameStateAndLeaseContract(CancellationToken ct)
     {
         await AssertContractAsync(new InMemoryHarness(new InMemorySagaStateStore<MatrixSagaState>()), ct);
-
-        await using (var conn = new SqliteConnection("Data Source=:memory:"))
-        {
-            await conn.OpenAsync(ct);
-            await ExecuteAsync(conn, ct);
-            var store = new DapperSagaStateStore<MatrixSagaState>(
-                conn,
-                jsonTypeInfo: MatrixSagaJsonContext.Default.MatrixSagaState,
-                dbType: DapperDbType.Sqlite);
-            await AssertContractAsync(new StoreHarness(store), ct);
-        }
 
         await using (var session = await DataSession<SqliteProvider>.CreateAsync(
             DbOptions.Development("Data Source=:memory:"), ct))
@@ -52,16 +38,6 @@ public sealed partial class SagaCrossStackMatrixTests
             await AssertContractAsync(new StoreHarness(store), ct);
         }
 
-        await using (var conn = new SqliteConnection("Data Source=:memory:"))
-        {
-            await conn.OpenAsync(ct);
-            var options = new DbContextOptionsBuilder<ProbeSagaContext>()
-                .UseSqlite(conn)
-                .Options;
-            await using var context = new ProbeSagaContext(options);
-            await context.Database.EnsureCreatedAsync(ct);
-            await AssertContractAsync(new EfHarness(context), ct);
-        }
     }
 
     private static async Task AssertContractAsync(ISagaHarness harness, CancellationToken ct)
@@ -145,32 +121,6 @@ public sealed partial class SagaCrossStackMatrixTests
             => store.LeaseActiveSagasAsync(owner, TimeSpan.FromMinutes(1), 10, ct);
     }
 
-    private sealed class EfHarness(ProbeSagaContext context) : ISagaHarness
-    {
-        private ISagaStateStore<MatrixSagaState> Store => context;
-
-        public ValueTask<int> CreateAsync(MatrixSagaState state, CancellationToken ct)
-        {
-            // EF 栈按接口文档经 ChangeTracker 写入：新实体先 Add。
-            if (context.Entry(state).State == EntityState.Detached)
-                context.SagaStates.Add(state);
-            return Store.SaveChangesAsync(state, ct);
-        }
-
-        public ValueTask<int> SaveAsync(MatrixSagaState state, CancellationToken ct)
-        {
-            if (context.Entry(state).State == EntityState.Detached)
-                context.SagaStates.Attach(state);
-            return Store.SaveChangesAsync(state, ct);
-        }
-
-        public ValueTask<MatrixSagaState?> GetAsync(PalUlid id, CancellationToken ct)
-            => Store.GetByIdAsync(id, ct);
-
-        public ValueTask<IReadOnlyList<MatrixSagaState>> LeaseAsync(string owner, CancellationToken ct)
-            => Store.LeaseActiveSagasAsync(owner, TimeSpan.FromMinutes(1), 10, ct);
-    }
-
     public sealed class MatrixSagaState : SagaState
     {
         public string Payload { get; set; } = string.Empty;
@@ -179,5 +129,4 @@ public sealed partial class SagaCrossStackMatrixTests
     [JsonSerializable(typeof(MatrixSagaState))]
     private sealed partial class MatrixSagaJsonContext : JsonSerializerContext;
 
-    private sealed class ProbeSagaContext(DbContextOptions options) : SagaStateDbContext<MatrixSagaState>(options);
 }

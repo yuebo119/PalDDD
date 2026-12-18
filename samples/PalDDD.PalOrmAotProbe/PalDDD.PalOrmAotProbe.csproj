@@ -1,0 +1,36 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    PalDDD.PalOrmAotProbe — PalORM 三方言 NativeAOT 全链路探针（M1-02）
+    ════════════════════════════════════════════════════════════
+    用法（仓库根执行）：
+      dotnet run (项目 samples/PalDDD.PalOrmAotProbe/PalDDD.PalOrmAotProbe.csproj，Release) 参数 sqlite .
+      同上 参数 postgres .
+      同上 参数 mysql .
+    外部库凭据经 PALDDD_TEST_PG / PALDDD_TEST_MYSQL 环境变量传入（不落仓库）；
+    CI palorm-aot-probe job 使用真实 PostgreSQL 18.6 / MySQL 8.4.11 服务容器。
+    覆盖：Outbox / Inbox / Saga / EventLog / Idempotency / ProjectionCheckpoint + UnitOfWork。
+  -->
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <RootNamespace>PalDDD.PalOrmAotProbe</RootNamespace>
+    <AssemblyName>PalDDD.PalOrmAotProbe</AssemblyName>
+    <IsPackable>false</IsPackable>
+    <IsAotCompatible>true</IsAotCompatible>
+    <IsTrimmable>true</IsTrimmable>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <JsonSerializerIsReflectionEnabledByDefault>false</JsonSerializerIsReflectionEnabledByDefault>
+    <OptimizationPreference>Speed</OptimizationPreference>
+    <GenerateDocumentationFile>false</GenerateDocumentationFile>
+    <!-- SQLite/PG/MySQL 驱动程序集未声明 AOT 兼容（上游），项目级抑制与 PalOrmSample 同口径 -->
+    <NoWarn>$(NoWarn);CA1303;CA1050;CA1515;IL3058</NoWarn>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\PalDDD.PalORM.PostgreSql\PalDDD.PalORM.PostgreSql.csproj" />
+    <ProjectReference Include="..\..\src\PalDDD.PalORM.MySql\PalDDD.PalORM.MySql.csproj" />
+    <ProjectReference Include="..\..\src\PalDDD.PalORM.Sqlite\PalDDD.PalORM.Sqlite.csproj" />
+  </ItemGroup>
+
+</Project>

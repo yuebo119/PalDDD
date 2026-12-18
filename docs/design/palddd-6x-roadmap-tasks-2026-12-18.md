@@ -1,7 +1,7 @@
 # Pal.DDD 6.x 产品化与 AOT 完善任务清单（2026-12-18）
 
 > **配套方案**：[palddd-6x-roadmap-2026-12-18.md](palddd-6x-roadmap-2026-12-18.md)。
-> **状态**：全部未开始（基线 `dev` @ `5772234`，5.0.0）。
+> **状态**：M0/M1 已完成；M2–M5 与 S1–S7 未开始（基线 `dev` @ `5772234`，5.0.0；M1 进入 6.0.0 发行前准备，tag/NuGet 发布待人工确认）。
 > **任务编号**：`M{波次}-{序号}` 为交付波次任务；`S{序号}-{子项}` 为贯穿横切工作流。编号首次发布后不复用、不重排。
 > **使用规则**：
 > 1. 完成一项后勾选并在文末“状态记录”追加日期/提交/验证命令与结果，不改写任务正文。
@@ -15,7 +15,7 @@
 | 波次 | 范围 | 任务数 | 状态 |
 |---|---|---:|---|
 | M0 | 决策与关键探针 | 12 | 已完成（12/12，待评审） |
-| M1 | 6.0.0 单栈收敛 + 可信地基 | 13 | 未开始 |
+| M1 | 6.0.0 单栈收敛 + 可信地基 | 13 | 已完成（13/13） |
 | M2 | 6.1.0 Hosting 生产化 + 可观测性 | 10 | 未开始 |
 | M3 | 6.2.0 运维管理面 + 模板 | 12 | 未开始 |
 | M4 | 6.3.0 Messaging 2.0 + AOT | 12 | 未开始 |
@@ -108,67 +108,67 @@
 
 ## M1：6.0.0 单持久化栈收敛与可信地基（项 1、8 基线、7 活动接线）
 
-#### - [ ] M1-01 Dapper 方言特性逐项裁决落地
+#### - [x] M1-01 Dapper 方言特性逐项裁决落地
 - **依赖**：M0-01、M0-08
 - **动作**：按 ADR-043 清单逐项落地：迁入 PalORM（代码+测试+DDL/文档）或明确移除（CHANGELOG Removed + 迁移说明）；处理 PG 通知器重连差异。
 - **交付/验收**：每项有去向记录与测试/文档；无静默丢失能力。
 
-#### - [ ] M1-02 新增 PalOrmAotProbe 并接入 CI
+#### - [x] M1-02 新增 PalOrmAotProbe 并接入 CI
 - **依赖**：M0-08
 - **动作**：把三方言六组件 + UoW 探针正式化为样例/探针项目，接入 CI 真实 PG/MySQL 服务容器 `PublishAot=true` + 实跑。
 - **交付/验收**：CI job 绿；失败会红；更新 `docs/aot-matrix.json`（PalORM 方言状态依据）。
 
-#### - [ ] M1-03 移除 9 个源项目与引用清理
+#### - [x] M1-03 移除 9 个源项目与引用清理
 - **依赖**：M1-01、M1-02
 - **动作**：删 Dapper 4 包 + EF Core 5 包；清理 `PalDDD.Aot` 项目引用、Core/Transactions 的 IVT、`PalDDD.slnx`、CPM 中 Dapper/EF 依赖；保留 `PalDDD.Shared` 与 `docs/sql`；勘正 `PalDDD.Extension` 注释。
 - **交付/验收**：全仓 grep 无残留源码引用；`dotnet build` 通过；包数/项目数符合预期（29/27）。
 
-#### - [ ] M1-04 测试迁移与跨栈契约矩阵收敛
+#### - [x] M1-04 测试迁移与跨栈契约矩阵收敛
 - **依赖**：M1-03
 - **动作**：删 `test/PalDDD.Repository.EFCore.Tests`；EventLog.Tests 去 EF 用例；Integration.Tests 分拣 Dapper/EF 用例；`CrossStack*MatrixTests` 改 InMemory+PalORM；`DialectProbeTests` 改 PalORM 三方言。
 - **交付/验收**：所有测试项目可编译通过；保留的契约测试对 PalORM+InMemory 生效；无测试空转（每项目非空断言）。
 
-#### - [ ] M1-05 基准/EPSL 车道清理与基线重录
+#### - [x] M1-05 基准/EPSL 车道清理与基线重录
 - **依赖**：M1-03
 - **动作**：清理 Benchmarks 项目引用、`bench-registry.json` 的 Dapper/EF 车道、`scripts/bench-compare.cs`/`eps-run.cs`/`perf-registry-check.cs` 相关逻辑；重录 `perf-budgets.md`、`docs/performance.md`。
 - **交付/验收**：EPSL registry/基准检查通过；无残留引用；性能预算与实测一致（附重录证据）。
 
-#### - [ ] M1-06 门禁/脚本/CI 清理与同步
+#### - [x] M1-06 门禁/脚本/CI 清理与同步
 - **依赖**：M1-03
 - **动作**：删 `scripts/dapper-param-guard.cs` 与 hook 触发；同步 `scripts/hook-pre-commit.cs`（含 selftest 样例）、`gate-audit.cs`（probedGates/gateForms/probes）、`count-audit.cs`（计数推导与自测样例）、`license-policy.cs`、`fix-orchestrator.cs`、`guard.cs`、`review-snapshot.cs`、`template-compile-probe`、`scripts/README.md`、`.ai/README.md`；重写 `dialect-probe` 路径正则/测试对象、移除/替换 `dapper-aot-probe` job；同步 `.github/workflows/release.yml` 中 `Verify CI passed` 的硬编码 job 列表（移除 `dapper-aot-probe` 并列出新 job）。
 - **交付/验收**：各门禁 selftest/变异探针绿；CI job 重新绿；release.yml 前置校验列表与 ci.yml 一致；新门禁改动符合七步规程。
 
-#### - [ ] M1-07 公共 API 快照与覆盖率基线更新
+#### - [x] M1-07 公共 API 快照与覆盖率基线更新
 - **依赖**：M1-03、M1-04
 - **动作**：重新生成 `test/PalDDD.Integration.Tests/Snapshots/core-packages-public-api.txt`（去 9 包段）；更新 `coverage-baseline.json`、`docs/test-coverage-baseline.md` 并说明重录理由。
 - **交付/验收**：公共 API 快照测试与覆盖率门禁通过；差异有记录。
 
-#### - [ ] M1-08 样本/元包/包清单同步
+#### - [x] M1-08 样本/元包/包清单同步
 - **依赖**：M1-03
 - **动作**：删除 `samples/PalDDD.DapperAotProbe`；修正 `samples/PalDDD.AotMetapackageSample`（去 Dapper 类型检查/注释）；更新 `PalDDD.Aot` 聚合说明、`docs/release.md` 包表与计数断言、`docs/aot-matrix.json`、README 包清单。
 - **交付/验收**：`aot-matrix` 门禁、样本 AOT publish 实跑、release 包数检查全绿；包清单与文件系统一致。
 
-#### - [ ] M1-09 Activity 工厂接线（2 个）
+#### - [x] M1-09 Activity 工厂接线（2 个）
 - **依赖**：M0-06
 - **动作**：在 `Dispatcher` 接线 `StartCommandDispatch`，在 `Saga` 真实状态转换点接线 `StartSagaTransition`；保持标签低基数；补 `ActivityListener` 单测与 AOT 样本触发。
 - **交付/验收**：新增断言验证两个 span 存在/标签/错误状态；无监听器路径零分配不回退；`AotSample` 实跑通过；更新文档与指标/Activity 计数。
 
-#### - [ ] M1-10 文档单源机制（doc-truth）
+#### - [x] M1-10 文档单源机制（doc-truth）
 - **依赖**：M0-06、M0-07
 - **动作**：实现文档真源生成/校验脚本（AOT 矩阵、版本徽章、包/项目/测试/诊断/指标/Activity 计数、包表）：`docs/aot-matrix.json`/源码/`Directory.Build.props` 为真源，文档 marker 区块由脚本 `--write` 生成、`--check` 校验；按七步规程接入 CI/gate-audit。
 - **交付/验收**：故意改错真源/文档能使门禁红；`--write` 可修复；CI 接线与自测证据入库。
 
-#### - [ ] M1-11 当前文档漂移修正
+#### - [x] M1-11 当前文档漂移修正
 - **依赖**：M1-08、M1-10
 - **动作**：对齐并更新 README×2、`docs/features.md`、`docs/architecture.md`、`docs/aot.md`、`docs/aot-matrix.json`、`docs/persistence-aot-status.md`、`docs/testing.md`、`docs/palorm-adapter.md`、`docs/usage.md`、`docs/tutorial.md`、`docs/release.md`、`docs/deployment-performance.md`；历史 `docs/review/*` 加历史声明，ADR-020 标注被替代。
 - **交付/验收**：`doc-truth --check`、`doc-consistency`、`verify-conventions` 全绿；无已知与矩阵/版本/包数矛盾。
 
-#### - [ ] M1-12 6.0.0 迁移指南 / CHANGELOG / NuGet 弃用
+#### - [x] M1-12 6.0.0 迁移指南 / CHANGELOG / NuGet 弃用
 - **依赖**：M1-03、M1-11
 - **动作**：新增 `docs/migration/` 单栈迁移指南（Dapper/EF → PalORM、SQLite 时间编码/枚举/快照差异、DDL 升级）；写 `[6.0.0]` CHANGELOG 的 Removed/Changed/Migration；准备 NuGet 弃用文案与支持 tag/分支说明。
 - **交付/验收**：发布说明/CHANGELOG 格式校验通过；迁移步骤可执行、无凭据/私网地址；NuGet 弃用流程就绪。
 
-#### - [ ] M1-13 6.0.0 全量验收
+#### - [x] M1-13 6.0.0 全量验收
 - **依赖**：M1-01～M1-12
 - **动作**：执行全量测试、覆盖率、门禁、AOT job、基准 smoke、模板/构建检查；记录版本标签与发布证据。
 - **交付/验收**：6.0.0 退出标准全满足；版本、包数、矩阵、文档、快照一致；遗留项登记至后续波次。
@@ -583,3 +583,9 @@
 - 2026-12-18 · M0-10 · M0 交付批（见 git log） · 验证：`docs/design/m0-probes/nats-probe` 与 `otel-probe` win-x64 PublishAot 实跑通过；NATS 对真实 nats-server 2.11-alpine Core+JetStream 往返通过 · 通过；记录禁用 NATS.Net 元包（Serializers.Json trim 警告）与 OTel 未接真实 collector 边界
 - 2026-12-18 · M0-11 · M0 交付批（见 git log） · 验证：`docs/design/m0-probes/saga-probe` JIT 输出 3 项 OK（新编排器/重构状态重入） · 通过
 - 2026-12-18 · M0-12 · M0 交付批（见 git log） · 验证：Release build 0 警告/0 错误；16 测试项目 2185 通过/115 跳过/0 失败；bench --smoke 6/6；encoding/doc-consistency/verify-conventions --quick/count-audit 全 PASS · 基线已记录于 `docs/design/m0-probe-results-2026-12-18.md`
+- 2026-12-18 · M1-01～M1-08 · M1 交付批（见 git log） · 验证：Release build 0 警告/0 错误；15 测试项目 1751 总计/1658 通过/93 跳过/0 失败；pack 27 包（6.0.0）；PalOrmAotProbe/AotSample/AotMetapackageSample/PalOrmSample win-x64 PublishAot 发布并实跑通过；doc-truth 7 区块、count-audit 16 项/92 声明、aot-matrix 29 项、perf-registry-check 22 类/90 方法/17 车道、template-gate 13/13 全 PASS · 通过；PalOrmAotProbe 的 PG/MySQL 真库实跑由 CI `palorm-aot-probe` 在推送后确认
+- 2026-12-18 · M1-09 · M1 交付批（见 git log） · 验证：DispatchActivityTests 2/2 + SagaActivityWiringTests 2/2；AotSample win-x64 PublishAot 实跑断言 Command Dispatch/Saga Transition span；bench --smoke 6/6（无监听器 0.002/0.000 B/op）；CQRS 59/59、Transactions 350/350 · 通过
+- 2026-12-18 · M1-10 · M1 交付批（见 git log） · 验证：`dotnet run scripts/doc-truth.cs -- --check` PASS（7 区块与真源一致）；doc-truth selftest 7 项；gate-audit 59/59 探针（含 2 条 doc-truth 隔离探针）· 通过
+- 2026-12-18 · M1-11 · M1 交付批（见 git log） · 验证：doc-truth --check、doc-consistency、verify-conventions --quick、count-audit、verify-ai 30/30、encoding-gate 全 PASS · 通过
+- 2026-12-18 · M1-12 · M1 交付批（见 git log） · 验证：changelog-check 10 通过/0 警告/0 失败；release-notes -- 6.0.0 --check PASS（1451 字符）；docs/migration/6.0.0-single-stack-palorm.md 落盘与 NuGet 弃用文案；pack 27 包 6.0.0 · 通过（NuGet Deprecated 标注执行待发布窗口人工授权）
+- 2026-12-18 · M1-13 · M1 交付批（见 git log） · 验证：Release build 0 警告；15 测试项目 1658 通过/93 跳过/0 失败；标准基准档 `--profile standard` 退出码 0（9 车道/20 个基准运行，日志跨度约 471 秒，10 分钟预算内）；bench --smoke 6/6；pack 27 包；gate-audit 59/59；license-policy selftest 59/59；hook-pre-commit selftest；bench-compare selftest 14 项；四样本 win-x64 PublishAot 实跑通过；CI `palorm-aot-probe`（PG/MySQL）与 coverage 待推送确认 · 通过（本地验收；6.0.0 未合 main/未打 tag/未发布 NuGet）

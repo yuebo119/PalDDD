@@ -777,7 +777,7 @@ static int SelfTest(Policy policy, DateOnly today)
     Case("禁令命中 Verify.TUnit 33.0.1", BanReason("Verify.TUnit", "33.0.1", bans) is not null);
     Case("禁令命中 Verify 33.0.0-preview.1（预发布也算）", BanReason("Verify", "33.0.0-preview.1", bans) is not null);
     Case("禁令负例 Verify.TUnit 32.0.1 → 不命中（当前钉住的版本）", BanReason("Verify.TUnit", "32.0.1", bans) is null);
-    Case("禁令负例 无关包 Dapper → 不命中", BanReason("Dapper", "2.1.89", bans) is null);
+    Case("禁令负例 无关包 Example.Lib → 不命中", BanReason("Example.Lib", "1.0.0", bans) is null);
     Case("禁令 fail-closed：版本解析不出 → 命中", BanReason("Verify", "abc", bans) is not null);
     Case("禁令大小写不敏感", BanReason("verify.tunit", "33.0.1", bans) is not null);
     Case("禁令边界：主版本 33 命中、32 不命中",
@@ -785,7 +785,7 @@ static int SelfTest(Policy policy, DateOnly today)
 
     // ── Judge：核心纯函数的正负例 ──
     Case("Judge 白名单命中 → Allow",
-        Judge("Dapper", "2.1.89", new LicenseEvidence(LicenseKind.Expression, "MIT"), policy, today).Result is Verdict.Allow);
+        Judge("Example.Lib", "1.0.0", new LicenseEvidence(LicenseKind.Expression, "MIT"), policy, today).Result is Verdict.Allow);
     Case("Judge 注入商业许可包 → 必红（非白名单）",
         Judge("EvilCorp", "1.0.0", new LicenseEvidence(LicenseKind.Expression, "LicenseRef-Commercial"), policy, today).Result is Verdict.NotAllowListed);
     Case("Judge 禁令命中优先于白名单（MIT 也拦）",

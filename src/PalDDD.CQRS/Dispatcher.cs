@@ -9,6 +9,7 @@
 // 💡 为什么 Freeze() → GetFrozenEntries()？消除重复的双重检查锁定。
 //
 using Microsoft.Extensions.DependencyInjection;
+using PalDDD.Core.Diagnostics;
 using System.Collections.Frozen;
 using System.Runtime.CompilerServices;
 
@@ -307,26 +308,41 @@ public sealed class Dispatcher
         if (!GetFrozenEntries().TryGetValue(requestType, out var entry))
             throw new HandlerNotFoundException(requestType);
 
-        // 2026-10-19 性能实施轮：HTTP 端点传入 ASP.NET 请求作用域时直接复用，避免在
-        // 请求作用域内再建一层 scope；同时保证中间件与 handler 解析到同一个 scoped 实例
-        //（原实现每请求两个 DbContext/连接的最坏形态由此消除）。
-        if (requestServices is not null)
-            return await entry.Executor(requestServices, request, ct).ConfigureAwait(false);
+        // M1-09：命令/查询分发 span（低基数组件类型名；无监听器时工厂短路零分配）。
+        // 标签只放请求/处理器类型名，不放请求 ID 或业务键。
+        var activity = PalActivitySource.StartCommandDispatch(requestType.Name, entry.HandlerType.Name);
+        try
+        {
+            // 2026-10-19 性能实施轮：HTTP 端点传入 ASP.NET 请求作用域时直接复用，避免在
+            // 请求作用域内再建一层 scope；同时保证中间件与 handler 解析到同一个 scoped 实例
+            //（原实现每请求两个 DbContext/连接的最坏形态由此消除）。
+            if (requestServices is not null)
+                return await entry.Executor(requestServices, request, ct).ConfigureAwait(false);
 
-        // v4.0 ①（ADR-026）：实例注册路径免 scope——handler 即注册实例、行为从根容器解析，
-        // 无 per-request scope 创建（零行为分发 160B 中的最大剩余项）
-        if (!entry.NeedsScope)
-            return await entry.Executor(_rootProvider!, request, ct).ConfigureAwait(false);
+            // v4.0 ①（ADR-026）：实例注册路径免 scope——handler 即注册实例、行为从根容器解析，
+            // 无 per-request scope 创建（零行为分发 160B 中的最大剩余项）
+            if (!entry.NeedsScope)
+                return await entry.Executor(_rootProvider!, request, ct).ConfigureAwait(false);
 
-        // R20（2026-12-15 评审）：自建作用域必须异步释放——仅实现 IAsyncDisposable 的
-        // Scoped handler 在同步 Dispose 时抛 InvalidOperationException（handler 已执行但
-        // 释放失败）。CreateAsyncScope 的释放对 IDisposable/IAsyncDisposable 均正确。
-        // 超时语义（ADR-038/040）：超时只放弃等待，仍在运行的处理器与作用域由被放弃任务
-        // 持有至其自行完成（框架不强制中断，也不等待其收尾再释放）。
-        await using var scope = _scopeFactory.CreateAsyncScope();
-        var services = scope.ServiceProvider;
-        // ITM-218 修复（三十二轮）：补 ConfigureAwait(false)（见 SendAsync）
-        return await entry.Executor(services, request, ct).ConfigureAwait(false);
+            // R20（2026-12-15 评审）：自建作用域必须异步释放——仅实现 IAsyncDisposable 的
+            // Scoped handler 在同步 Dispose 时抛 InvalidOperationException（handler 已执行但
+            // 释放失败）。CreateAsyncScope 的释放对 IDisposable/IAsyncDisposable 均正确。
+            // 超时语义（ADR-038/040）：超时只放弃等待，仍在运行的处理器与作用域由被放弃任务
+            // 持有至其自行完成（框架不强制中断，也不等待其收尾再释放）。
+            await using var scope = _scopeFactory.CreateAsyncScope();
+            var services = scope.ServiceProvider;
+            // ITM-218 修复（三十二轮）：补 ConfigureAwait(false)（见 SendAsync）
+            return await entry.Executor(services, request, ct).ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            activity?.SetStatus(System.Diagnostics.ActivityStatusCode.Error, ex.GetType().Name);
+            throw;
+        }
+        finally
+        {
+            activity?.Dispose();
+        }
     }
 
     /// <summary>执行完整的泛型管道链，供源码生成器或显式注册 API 绑定。</summary>

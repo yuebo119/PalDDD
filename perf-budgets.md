@@ -7,8 +7,8 @@
 
 | 维度 | 现状 | 说明 |
 | --- | --- | --- |
-| 基准覆盖 | **36 类**（2026-12-14 口径：Framework 5 + App 2 + Feature 5 + Infra 7 + Persistence 4 + SagaLane 1 + Concurrency 2 + Remote 5 + Delivery 4 + Stream 1；原 Comparison 2 类随 2026-12-12 外来对比基准移除） | 单一真源 = `bench/PalDDD.Benchmarks/*.cs` 的 `*Benchmarks` 类；入口路由见 `Program.cs`。特性面缺口见 performance.md「未完成项」 |
-| 真库车道 | PG / MySQL（wslc 外部实例）/ SQLite（单写者） | 并发形态分化已知：PG 真并行 ~2.8× / MySQL N≥2 死锁（ADR-024 实证）/ SQLite busy 25× |
+| 基准覆盖 | **22 个本地基准类 / 17 条车道**（2026-12-18 6.0.0 单栈清理后口径：`bench/bench-registry.json` 单一真源；90 方法与 90 case 由 `perf-registry-check.cs` 对账；Dapper/EF Core 基准、持久化探针与旧车道随栈退役移除） | 单一真源 = `bench/PalDDD.Benchmarks/*.cs` 的 `*Benchmarks` 类；入口路由见 `Program.cs`。特性面缺口见 performance.md「未完成项」 |
+| 真库车道 | PG / MySQL（PalORM；CI `palorm-aot-probe` + 基准远程车道）/ SQLite（单写者） | 6.0.0 起仅 PalORM 栈；历史 5.x 三栈对比数字见 performance.md |
 
 ## 2. SLO 预算（分配为判定层，计时只作趋势层——两轮跨 SDK 实证）
 
@@ -30,10 +30,10 @@
 | profile | 内容 | 预算 |
 | --- | --- | ---: |
 | gate | smoke 6 项 + 注册表检查 | ≤10 秒 |
-| standard | app/framework/infra/coverage/concurrency/saga/persist/stream + smoke（9 条；persist-mark 留在 full 与聚焦车道） | ≤10 分钟（2026-10-23 实测 592 秒） |
-| full | 16 条执行车道全部本地 case；persist-medium 保留为聚焦别名，不在 full 重复跑子集 | ≤45 分钟 |
+| standard | app/framework/infra/coverage/concurrency/saga/persist/stream + smoke（9 条） | ≤10 分钟（2026-10-23 历史实测 592 秒；2026-12-18 6.0.0 单栈后本地标准档复跑退出码 0，日志跨度约 471 秒） |
+| full | 11 条本地执行车道（smoke/app/framework/infra/coverage/concurrency/saga/compression/persist/stream/qps）；persist-medium 保留为聚焦别名 | ≤45 分钟 |
 | remote-smoke | 每方言 2 个代表 case | ≤5 分钟 |
-| remote-full | 4 条真库车道 | ≤90 分钟（含本地） |
+| remote-full | 2 条真库车道（persist-pg / persist-mysql） | ≤90 分钟（含本地） |
 | strict | 40 迭代 / 20 预热 / 3 launch 参考档 | 按类 |
 
 | mode | 参数 | 用途 | 计时地位 |
@@ -69,9 +69,9 @@
 | 预算项 | 执行载体 | 触发 |
 | --- | --- | --- |
 | smoke 分配断言 | `-- --smoke`（退出码 1 即红）；CI `build-and-test` 的 `perf-smoke` 步骤 + 本地跑测 | 每提交 / 每次跑测（2026-10-18 从人工 TOOL 转每提交门禁） |
-| EPSL 快速/全量编排 | `scripts/eps-run.cs -- --quick`（检查件 + smoke）/ `-- --full`（预检 + 16 条执行车道 + 汇总；persist-medium 为聚焦别名）/ `-- --profile standard`（≤10 分钟）/ `-- --profile remote-smoke|remote-full`；全量要求独占，失败默认重试 1 次；`--skip-build` 带二进制新鲜度检查；profile 实测超过 targetsSeconds 时打印 WARN 并写入 summary（不阻断，静态门禁仍由 perf-registry-check 执行） | 节点审计 / 常规夜间 / 全量复跑 |
+| EPSL 快速/全量编排 | `scripts/eps-run.cs -- --quick`（检查件 + smoke）/ `-- --full`（预检 + 11 条本地执行车道 + 汇总；persist-medium 为聚焦别名）/ `-- --profile standard`（≤10 分钟）/ `-- --profile remote-smoke|remote-full`；全量要求独占，失败默认重试 1 次；`--skip-build` 带二进制新鲜度检查；profile 实测超过 targetsSeconds 时打印 WARN 并写入 summary（不阻断，静态门禁仍由 perf-registry-check 执行） | 节点审计 / 常规夜间 / 全量复跑 |
 | 流式零分配锁定 | `StreamFrameAllocationTests` + `--stream` 微 lane | 每次测试 / 节点审计 |
-| Medium 水位对照 | `--framework` / `--app` / `--infra` / `--sqlgen` 复跑 | 节点审计 |
+| Medium 水位对照 | `--framework` / `--app` / `--infra` / `--persist` 复跑 | 节点审计 |
 | 回归自动归因 | EPSL perf-bisect（**设计稿，未实现**：~/.zcode/perf-template/audit/bisect-design.md）；当前走人工 commit 区间 + 交替复测 | 门禁红且复测确认非环境态 |
 
 ## 6. 修订触发

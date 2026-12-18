@@ -4,8 +4,10 @@ using Microsoft.AspNetCore.Hosting.Server;
 using Microsoft.AspNetCore.Hosting.Server.Features;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
+using System.Diagnostics;
 using PalDDD.Core;
 using PalDDD.CQRS;
+using PalDDD.Core.Diagnostics;
 
 #pragma warning disable CA1812 // DI 实例化的内部类（AddPalCommandHandler 泛型注册）
 using PalDDD.DependencyInjection;
@@ -31,6 +33,16 @@ var descriptor = catalog.Find("sample-message")
 
 // ── 校验辅助：累计失败，任一失败最终以非零退出码结束进程（ITM-150）──
 var failures = 0;
+
+// ── M1-09：订阅 PalDDD ActivitySource，验证 NativeAOT 产物内命令分发与 Saga 转换 span 真发射 ──
+var observedActivities = new System.Collections.Concurrent.ConcurrentQueue<string>();
+using var activityListener = new ActivityListener
+{
+    ShouldListenTo = static source => source.Name == PalActivitySource.Name,
+    Sample = static (ref ActivityCreationOptions<ActivityContext> _) => ActivitySamplingResult.AllDataAndRecorded,
+    ActivityStopped = activity => observedActivities.Enqueue(activity.OperationName),
+};
+ActivitySource.AddActivityListener(activityListener);
 
 void Check(string name, bool condition)
 {
@@ -115,6 +127,8 @@ await dispatcher.SendAsync(new PipelineCreateCmd("aot-pipeline"));
 await dispatcher.SendAsync(new PipelineCreateCmd("aot-pipeline-2"));
 var count = await dispatcher.QueryAsync(new PipelineCountQry());
 Check("AOT pipeline (Unit command + int query)", count == 2);
+Check("AOT command dispatch activity emitted", observedActivities.Contains("Command Dispatch"));
+Check("AOT saga transition activity emitted", observedActivities.Contains("Saga Transition"));
 
 // ── 7. 流式读端点（SSE，ADR-030）──
 // 背景：agent 场景的核心形态是 LLM 推理的增量产出流式回传客户端（token 流）。

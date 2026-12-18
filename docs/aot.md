@@ -1,15 +1,21 @@
 # AOT 与性能约束
 
-> **方言级 AOT publish 验证状态（v13 落档——三方言包 csproj 注释引用的本声明）**：
-> CI aot-verify 覆盖 PalOrmSample（Sqlite 链路）与 AotSample（Core/Serialization/Transactions 组合链路）。
-> **MySql/PG 方言包的 AOT publish 未经验证**——
-> 技术上继承 PalORM 核心 AOT 能力（源生成零反射），但方言 provider（MySqlConnector/Npgsql）在
-> Native AOT 下的完整链路（连接/SSL/类型映射）无 CI 保障，生产 AOT 部署请以 Sqlite 验证链为参照
-> 并对方言做本地 publish+run 冒烟。
+> **方言级 AOT publish 验证状态（2026-12-18 M1-02 更新）**：
+> `samples/PalDDD.PalOrmAotProbe` 在 CI `palorm-aot-probe` job 中对真实 PostgreSQL 18.6 / MySQL 8.4.11（SQLite 走文件库）执行 `PublishAot=true` 六组件 + UnitOfWork 并实跑；M0-08 win-x64 本地探针亦 7/7 通过。三方言条目状态与理由以 `docs/aot-matrix.json` 为单一事实源。
 
 > **路线 A 元包（T3-09/T3-10）**：`PalDDD.Aot` 聚合 AOT 核心包集，成员与排除项以
 > `docs/aot-matrix.json` 为单一事实源；`scripts/aot-matrix.cs` 在元包引用不支持 AOT 的包时阻断；
 > `samples/PalDDD.AotMetapackageSample` 由 CI aot-verify 发布并实跑。
+
+<!-- doc-truth:begin matrix-summary -->
+| 状态 | 数量 | 项目（按项目名排序） |
+|---|---:|---|
+| `supported` | 16 | `PalDDD.CQRS` · `PalDDD.Compression` · `PalDDD.Core` · `PalDDD.DependencyInjection` · `PalDDD.EventLog` · `PalDDD.Idempotency` · `PalDDD.Messaging` · `PalDDD.PalORM` · `PalDDD.PalORM.MySql` · `PalDDD.PalORM.PostgreSql` · `PalDDD.PalORM.Sqlite` · `PalDDD.Projections` · `PalDDD.Projections.EventLog` · `PalDDD.Serialization` · `PalDDD.Serialization.Evolution` · `PalDDD.Transactions` |
+| `conditional` | 4 | `PalDDD.Compression.Native` · `PalDDD.Hosting.AspNetCore` · `PalDDD.Hosting.AspNetCore.OutboxHealth` · `PalDDD.Serialization.MemoryPack` |
+| `unsupported` | 3 | `PalDDD.Extension` · `PalDDD.Messaging.Kafka` · `PalDDD.Messaging.RabbitMQ` |
+| `tooling` | 4 | `PalDDD.Analyzers` · `PalDDD.Analyzers.CodeFixes` · `PalDDD.Core.SourceGen` · `PalDDD.Prompts` |
+| `metapackage` | 2 | `PalDDD.Aot` · `PalDDD.Base` |
+<!-- doc-truth:end matrix-summary -->
 
 Pal.DDD 的默认设计是 AOT-first。`Directory.Build.props` 对全仓库启用：
 
@@ -131,42 +137,9 @@ Pal.DDD 当前做法：
 - `SagaProcessor<TState>` -> scoped `SagaTimeoutProcessor<TState>`
 - `InboxProcessor` 本身是 scoped processor，不是 hosted service
 
-## EF Core 适配层
+## 已退役的 Dapper / EF Core 适配层
 
-`PalDDD.Repository.EFCore`、`PalDDD.Transactions.EFCore`、`PalDDD.EventLog.EFCore`、`PalDDD.Projections.EFCore` 和 `PalDDD.Idempotency.EFCore` 显式关闭 AOT compatibility metadata：
-
-```xml
-<IsAotCompatible>false</IsAotCompatible>
-<IsTrimmable>false</IsTrimmable>
-<VerifyReferenceAotCompatibility>false</VerifyReferenceAotCompatibility>
-```
-
-这是有意的边界选择。核心抽象保持 AOT-safe，EF Core 的动态模型构建和 provider 限制隔离在可选适配层。
-
-## 性能策略
-
-- `FrozenDictionary` 用于冻结后的 handler、message、smart enum 和事件处理器查找。
-- `ValueTask` 用于高频 async API。
-- source-generated logging 用于热路径日志。
-- `TimeProvider` 用于可测试时间。
-- Outbox 使用租约批处理，Saga timeout 使用有界批量扫描。
-- EventLog 使用显式 stream/version/position，不依赖运行时类型扫描或 serializer 发现。
-- EventLog append ActivitySource instrumentation 使用静态 `PalActivitySource`，不依赖 OpenTelemetry runtime package。
-- EventLog read ActivitySource instrumentation 使用静态 `PalActivitySource`，不依赖 OpenTelemetry runtime package。
-- EventLog projection adapter 使用 `MessageDescriptor` 和 `IMessageSerializer`，不启用反射反序列化 fallback。
-- EventLog EF Core 持久化隔离在 `PalDDD.EventLog.EFCore` 可选适配器；核心事件日志包不引用 EF Core。
-- Projection 和 Idempotency store 使用显式 key，不依赖运行时扫描。
-- Outbox trace propagation 使用显式 `MessagePublishContext`，不依赖 ambient 自定义上下文或运行时扫描。
-- Outbox ActivitySource instrumentation 使用静态 `PalActivitySource`，不依赖 OpenTelemetry runtime package。
-- Outbox EF Core 持久化隔离在 `PalDDD.Transactions.EFCore` 可选适配器；核心 transactions 包不引用 EF Core。
-- Inbox ActivitySource instrumentation 使用静态 `PalActivitySource`，不依赖 OpenTelemetry runtime package。
-- Inbox EF Core 持久化隔离在 `PalDDD.Transactions.EFCore` 可选适配器；核心 transactions 包不引用 EF Core。
-- Saga EF Core 持久化隔离在 `PalDDD.Transactions.EFCore` 可选适配器；Saga 集合字段使用 source-generated JSON converter，不启用反射 fallback。
-- Idempotency ActivitySource instrumentation 使用静态 `PalActivitySource`，不依赖 OpenTelemetry runtime package。
-- Idempotency EF Core 持久化隔离在 `PalDDD.Idempotency.EFCore` 可选适配器；核心幂等包不引用 EF Core。
-- Projection checkpoint EF Core 持久化隔离在 `PalDDD.Projections.EFCore` 可选适配器；Dapper 持久化隔离在 `PalDDD.Dapper` 可选适配器；核心 projection 包不引用 EF Core 或 Dapper。
-- Projection rebuild ActivitySource instrumentation 使用静态 `PalActivitySource`，不依赖 OpenTelemetry runtime package。
-- Schema Evolution 使用已注册 `JsonTypeInfo` 和显式 converter，不启用反射 fallback。
+EF Core 5 包与 Dapper 4 包已随 6.0.0 删除（ADR-043）；旧版本 AOT 实测与边界见 Git 历史 / tag `v5.0.0` 与迁移指南。核心抽象保持不依赖持久化实现。
 
 ## PalORM 适配层 — 推荐 AOT 路径（真 AOT）
 
@@ -176,17 +149,11 @@ PalORM 是面向 Native AOT 的 .NET 11 微 ORM，通过源生成器在编译期
 - **PalDDD.PalORM.Sqlite / PostgreSql / MySql**：方言包，固化 Provider 类型供 DI 注册，`IsAotCompatible=true`。
 - 底层依赖 PalORM 7.8.0（`PalORM.Core` + `PalORM.SourceGen` + 方言 Provider，5.4 含弹性层 configureResilience 回调）。
 
-PalORM 是 AOT 主线（库级源生成零反射）；Dapper 为调用点级 AOT 的平等第三栈（ADR-020 2026-09-13 修订：退役取消、三栈长期共存、无废弃计划）。
+PalORM 是 6.0.0 起唯一持久化栈（库级源生成零反射）；Dapper/EF Core 9 包已按 ADR-043 删除。
 
-## Dapper 适配层 — 调用点级 AOT（2026-09-13 实测通过）
+## Dapper 适配层（5.x 历史，6.0.0 已删除）
 
-Dapper.AOT 1.1.0 全量启用（`[module:DapperAot]` + 34 调用点 `CommandDefinition`→直接重载 + 声明式 TypeHandler 接管运行时注册）。SQLite / PostgreSQL 18.6 / MySQL 8.4.11 真库 NativeAOT 二进制实测各 33/33（Outbox/EventLog/Idempotency/Saga/Checkpoint/Inbox 六组件，含 PG/MySQL 批量 EventLog 路径；2026-10-21 修复批量行类型可访问性与唯一冲突分类器反射后复测）。
-
-**能力边界**：封装 API 面（六接口 × 34 调用点）AOT 实测通过；Dapper.dll 库级非 AOT 干净（上游 46 条警告，全部落在经典反射路径，与拦截器生成代码正交）——绕过封装直用 Dapper 原生 API（`CommandDefinition`/`dynamic`/运行时 `AddTypeHandler`）在 AOT 下不受支持。行为变化：SQL 执行层 ct 不可中断（直接重载无 ct 参数，连接超时兜底）。
-
-详见 `docs/review/dapper-aot-experiment-2026-09-13.md`（实验报告 + 抑制声明审计）。
-
-所有库代码的 await 调用均使用 `ConfigureAwait(false)`（全层显式，机械保证为 PDDD-G12 零违规；计数口径已去裸数字化——该数字随每次提交漂移，锚定裸数字会制造文档振荡，PD34）。所有时间获取通过 `TimeProvider` 而非 `DateTimeOffset.UtcNow`。
+Dapper 4 包已随 6.0.0 退役；5.x 实测记录保留在 tag `v5.0.0` 与历史文档中，当前 AOT 路径为 PalORM 三方言（`PalOrmAotProbe`）与核心主干（`AotSample`）。
 
 ## 检查清单
 
@@ -194,14 +161,14 @@ Dapper.AOT 1.1.0 全量启用（`[module:DapperAot]` + 34 调用点 `CommandDefi
 
 - 没有新增 `JsonSerializer.Serialize(value)` / `Deserialize<T>()` 反射重载。
 - 没有新增 `Assembly.GetTypes()` / `Activator.CreateInstance()` / `MakeGenericType()` 动态路径。
-- 没有把 EF Core、repository、messaging 或 transaction 引用引入 `PalDDD.CQRS`。
-- 没有把 `PalDDD.Core` 引用引入 `PalDDD.Repository.EFCore`、`PalDDD.Dapper`（`IUnitOfWork` 已并入 `PalDDD.Core` 的 `PalDDD.Core.Repository` 命名空间）。
+- 没有把 PalORM、repository、messaging 或 transaction 引用引入 `PalDDD.CQRS`。
+- 没有把 `PalDDD.Core` 引用引入持久化适配层（`IUnitOfWork` 已并入 `PalDDD.Core` 的 `PalDDD.Core.Repository` 命名空间）。
 - 没有新增未接入执行链的 public 抽象。
 - 没有新增通用 repository wrapper 或 service-provider-backed repository cache。
 - 没有新增跨进程消息 payload marker interface 或孤立 upcaster 占位。
 - 没有新增自定义 ambient context carrier 或 HTTP tracing middleware。
-- 新 EventLog API 只保存 bytes + metadata，不引用 EF Core、broker 或具体 serializer。
-- 新 Projection/Idempotency API 不引用 EF Core、broker 或具体 serializer。
+- 新 EventLog API 只保存 bytes + metadata，不引用持久化实现、broker 或具体 serializer。
+- 新 Projection/Idempotency API 不引用持久化实现、broker 或具体 serializer。
 - EventLog 到 Projection 的桥接必须放在 `PalDDD.Projections.EventLog` adapter，不反向污染核心 projection 包。
 - 新 schema evolution step 有真实执行链和测试。
 - 新消息已声明稳定 `[GenerateMessage(Name = "...", SchemaVersion = n)]`，并加入 `JsonSerializerContext` 和 `MessageCatalogBuilder`。
@@ -210,7 +177,6 @@ Dapper.AOT 1.1.0 全量启用（`[module:DapperAot]` + 34 调用点 `CommandDefi
 
 ## 官方参考
 
-- [Dapper.AOT](https://github.com/DapperLib/DapperAOT) — Dapper 源码生成器，替换运行时 IL 发射为编译时拦截器
 - [MemoryPack](https://github.com/Cysharp/MemoryPack) — 零反射二进制序列化器，设计目标 NativeAOT（见 [ADR 002](decisions/002-non-json-serialization.md)）
 
 - [System.Text.Json source generation](https://learn.microsoft.com/dotnet/standard/serialization/system-text-json/source-generation)

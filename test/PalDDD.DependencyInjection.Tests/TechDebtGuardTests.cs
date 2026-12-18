@@ -202,16 +202,6 @@ public sealed class TechDebtGuardTests
     // #13：方言 SQL 守卫对称性（冲突安全家族）
     // ═════════════════════════════════════════════════════════════
 
-    /// <summary>SQL 模板检查源（存在性断言范围，对齐 bash #13 的路径清单）。</summary>
-    private static readonly string[] s_dialectSqlSources =
-    [
-        "src/PalDDD.Dapper/SqlTemplates.cs",
-        "src/PalDDD.Dapper/EventLogSql.cs",
-    ];
-
-    private static readonly Regex s_constStringPattern =
-        new(@"const string (\w+)\s*=\s*""([^""]+)""", RegexOptions.Compiled);
-
     private static readonly Regex s_dialectSuffix =
         new(@"(PG|PostgreSql|MySql|Sqlite)$", RegexOptions.Compiled);
 
@@ -256,29 +246,6 @@ public sealed class TechDebtGuardTests
             }
         }
         return violations;
-    }
-
-    /// <summary>全量判定：SqlTemplates/EventLogSql 的冲突安全家族守卫必须对称。</summary>
-    [Test]
-    public async Task DialectSqlGuardFamilies_RemainSymmetric()
-    {
-        // 存在性断言（元审计脚本#26 同族）：检查源缺失必须 FAIL，不许静默空转
-        var missing = s_dialectSqlSources
-            .Where(p => !File.Exists(Path.Combine(Root, p)))
-            .ToList();
-        await Assert.That(string.Join(", ", missing)).IsEmpty();
-
-        var constants = s_dialectSqlSources
-            .SelectMany(p => s_constStringPattern.Matches(File.ReadAllText(Path.Combine(Root, p)))
-                .Select(m => (Name: m.Groups[1].Value, Sql: m.Groups[2].Value)))
-            .ToList();
-
-        // 守卫活跃性：两个源文件确实提取到常量（0 个说明正则口径漂移，锚空转）
-        await Assert.That(constants.Count).IsGreaterThan(20);
-
-        var violations = DetectDialectGuardViolations(constants);
-        if (violations.Count > 0)
-            Assert.Fail($"方言 SQL 守卫不对称（{violations.Count} 处）:\n{string.Join("\n", violations)}");
     }
 
     /// <summary>
@@ -340,9 +307,9 @@ public sealed class TechDebtGuardTests
     /// </summary>
     private static readonly (string Interface, string[] ImplFiles)[] s_sisterImpls =
     [
-        ("IIdempotencyStore", ["PalOrmIdempotencyStore", "IdempotencyDbContext", "InMemoryIdempotencyStore"]),
-        ("IProjectionCheckpointStore", ["PalOrmProjectionCheckpointStore", "DapperProjectionCheckpointStore", "ProjectionCheckpointDbContext"]),
-        ("IPalOutboxStore", ["PalOrmOutboxStore", "DapperOutboxStore", "OutboxDbContext", "InMemoryOutboxStore"]),
+        ("IIdempotencyStore", ["PalOrmIdempotencyStore", "InMemoryIdempotencyStore"]),
+        ("IProjectionCheckpointStore", ["PalOrmProjectionCheckpointStore", "InMemoryProjectionCheckpointStore"]),
+        ("IPalOutboxStore", ["PalOrmOutboxStore", "InMemoryOutboxStore"]),
     ];
 
     private static readonly Regex s_optimisticLockPredicate =
@@ -464,106 +431,6 @@ public sealed class TechDebtGuardTests
     }
 
     // ─────────────────────────────────────────────────────────────
-    // #15：Dapper 全局状态自足（MatchNamesWithUnderscores 在 ModuleInitializer，PD21）
-    // ─────────────────────────────────────────────────────────────
-
-    // bash 同口径 ^[^/]*：行首到匹配之间不得出现 /——注释掉的赋值（// MatchNames...）不算存在
-    private static readonly Regex s_matchNamesWithUnderscores =
-        new(@"^[^/]*MatchNamesWithUnderscores\s*=\s*true", RegexOptions.Compiled);
-
-    /// <summary>
-    /// #15 全量判定：DapperAotInitializer（ModuleInitializer）中必须存在未注释的
-    /// MatchNamesWithUnderscores = true——只在 DI 路径/测试夹具设置时，
-    /// 直连构造（公共构造签名支持）的 snake_case 列会静默映射为空（PD21）。
-    /// </summary>
-    [Test]
-    public async Task DapperGlobalState_IsSelfSufficientInModuleInitializer()
-    {
-        const string source = "src/PalDDD.Dapper/DapperAotInitializer.cs";
-        AssertFilesExist(source);
-
-        var hit = File.ReadLines(Path.Combine(Root, source)).Any(s_matchNamesWithUnderscores.IsMatch);
-        if (!hit)
-            Assert.Fail(
-                $"{source} 缺未注释的 MatchNamesWithUnderscores = true（PD21）——" +
-                "直连构造时 snake_case 列映射静默失效");
-    }
-
-    // ─────────────────────────────────────────────────────────────
-    // #16：MySQL IN-LIMIT 禁令（JOIN 变体模板 + 消费方分派，PD22）
-    // ─────────────────────────────────────────────────────────────
-
-    /// <summary>
-    /// 三点存在性（对齐 bash #16）：模板常量按名匹配（值不经 SqlTemplates 整体呈现），
-    /// 消费方按分派调用匹配。\b 防前缀改名（如 SagaLeaseActiveMySqlV2）误命中。
-    /// </summary>
-    private static readonly (string Path, Regex Anchor, string Role)[] s_mySqlJoinAnchors =
-    [
-        ("src/PalDDD.Dapper/SqlTemplates.cs",
-            new Regex(@"const string SagaLeaseActiveMySql\b", RegexOptions.Compiled),
-            "JOIN 变体模板常量"),
-        ("src/PalDDD.Dapper/DapperOutboxStore.cs",
-            new Regex(@"SqlTemplates\.OutboxLeaseUpdateMySql\b", RegexOptions.Compiled),
-            "Outbox 消费方 JOIN 分派"),
-        ("src/PalDDD.Dapper/DapperSagaStateStore.cs",
-            new Regex(@"SqlTemplates\.SagaLeaseActiveMySql\b", RegexOptions.Compiled),
-            "Saga 消费方 JOIN 分派"),
-    ];
-
-    [Test]
-    public async Task MySqlInLimitJoinVariants_AllAnchorsPresent()
-    {
-        AssertFilesExist(s_mySqlJoinAnchors.Select(a => a.Path).ToArray());
-
-        var missing = s_mySqlJoinAnchors
-            .Where(a => CountMatchingLines(a.Path, a.Anchor) < 1)
-            .Select(a => $"{a.Path}: {a.Role}（{a.Anchor}）")
-            .ToList();
-        if (missing.Count > 0)
-            Assert.Fail(
-                $"MySQL JOIN 变体锚点缺失（PD22——MySQL 不支持 IN (SELECT ... LIMIT)，会报 1235）:\n{string.Join("\n", missing)}");
-    }
-
-    // ─────────────────────────────────────────────────────────────
-    // #17：PG 严格类型防护（jsonb CAST + 原生时间参数，PD23）
-    // ─────────────────────────────────────────────────────────────
-
-    private static readonly Regex s_pgSagaConstants =
-        new(@"const string Saga(Insert|Update)PG\b", RegexOptions.Compiled);
-
-    /// <summary>
-    /// #17 全量判定（三点，对齐 bash #17）：① SagaInsertPG/SagaUpdatePG 常量按名存在
-    /// （值含 CAST 由其分派+探针验）；② jsonb 写入模板值含 CAST(@data AS jsonb)（≥2 处）；
-    /// ③ ToTimeParam 的 PG 原生参数分派（DapperDbType.PostgreSql =&gt; value）文件 ≥1。
-    /// </summary>
-    [Test]
-    public async Task PgStrictTypeGuards_AllAnchorsPresent()
-    {
-        const string templates = "src/PalDDD.Dapper/SqlTemplates.cs";
-        AssertFilesExist(templates);
-
-        var violations = new List<string>();
-
-        var pgConsts = CountMatchingLines(templates, s_pgSagaConstants);
-        if (pgConsts < 2)
-            violations.Add($"{templates}: Saga(Insert|Update)PG 常量 {pgConsts} 处（需 2——按常量名，值 grep 会被改名残留误判）");
-
-        var pgCast = File.ReadLines(Path.Combine(Root, templates))
-            .Count(l => l.Contains("CAST(@data AS jsonb)", StringComparison.Ordinal));
-        if (pgCast < 2)
-            violations.Add($"{templates}: CAST(@data AS jsonb) {pgCast} 处（需 2）");
-
-        var toTimeFiles = Directory.EnumerateFiles(Path.Combine(Root, "src", "PalDDD.Dapper"), "*.cs", SearchOption.AllDirectories)
-            .Where(IsNotBuildArtifact)
-            .Count(f => File.ReadAllText(f).Contains("DapperDbType.PostgreSql => value", StringComparison.Ordinal));
-        if (toTimeFiles < 1)
-            violations.Add("src/PalDDD.Dapper/*.cs: ToTimeParam PG 原生参数分派（DapperDbType.PostgreSql => value）0 个文件（需 ≥1）");
-
-        if (violations.Count > 0)
-            Assert.Fail($"PG 严格类型防护缺失（PD23——PG 实测报 42804/42883）:\n{string.Join("\n", violations)}");
-    }
-
-    // ─────────────────────────────────────────────────────────────
     // #18：失败原因截断守卫对称性（Inbox↔Outbox 双管线，PD24）
     // ─────────────────────────────────────────────────────────────
 
@@ -653,17 +520,6 @@ public sealed class TechDebtGuardTests
     // ─────────────────────────────────────────────────────────────
 
     /// <summary>
-    /// 已知 gap 白名单（活账本）：两个方言 Outbox 变体暂无关系型用例（bash #20 allow 级口径；
-    /// SqlServerOutboxDbContext 已随 v5.0.0 移除——2026-10-27 发版轮兑现废弃承诺，出账）。
-    /// 任何一个补齐关系型用例后必须同步移除——集合双向相等断言会强制账本与实况一致。
-    /// </summary>
-    private static readonly string[] s_knownRelationalCoverageGaps =
-    [
-        "MySqlOutboxDbContext",
-        "PostgreSqlOutboxDbContext",
-    ];
-
-    /// <summary>
     /// 关系型覆盖账本的显式豁免标记：`RELATIONAL-COVERAGE-NONE:` 后必须跟非空原因。
     /// 只允许“引用上下文但不覆盖其关系型行为”的文件使用（如 provider 错配异常断言）。
     /// </summary>
@@ -672,17 +528,6 @@ public sealed class TechDebtGuardTests
 
     private static readonly Regex s_relationalCoverageOptOut =
         new(@"RELATIONAL-COVERAGE-NONE:\s*\S", RegexOptions.Compiled);
-
-    /// <summary>关系型测试文件标记：任一提供程序/建库调用（bash 同口径，无词边界）。</summary>
-    private static readonly Regex s_relationalProviderHint =
-        new("UseSqlite|UseNpgsql|EnsureCreated|SqliteConnection", RegexOptions.Compiled);
-
-    /// <summary>
-    /// 守卫测试自身路径（自指污染排除）：本文件含 s_knownRelationalCoverageGaps 的三个
-    /// ctx 名与 s_relationalProviderHint 的 "SqliteConnection" 锚串——不排除时会把
-    /// 传感器文件自身伪判成"关系型测试文件"，白名单三项恒 covered（首跑实测）。
-    /// </summary>
-    private const string GuardTestSelfPath = "test/PalDDD.DependencyInjection.Tests/TechDebtGuardTests.cs";
 
     /// <summary>
     /// #20 ctx 名枚举（双腿并集，P3 批 #20-2）：
@@ -747,68 +592,12 @@ public sealed class TechDebtGuardTests
     [Test]
     public async Task DbContextRelationalCoverage_GapLedgerStaysExact()
     {
-        // #20a 存在性：src 下 *DbContext.cs 可发现（目录改名/移动后不许对空集静默通过）
-        var globCtxFiles = Directory.EnumerateFiles(Path.Combine(Root, "src"), "*DbContext.cs", SearchOption.AllDirectories)
+        var legacyDbContextFiles = Directory.EnumerateFiles(Path.Combine(Root, "src"), "*DbContext.cs", SearchOption.AllDirectories)
             .Where(IsNotBuildArtifact)
             .Select(p => Path.GetRelativePath(Root, p).Replace('\\', '/'))
             .ToList();
-        await Assert.That(globCtxFiles.Count).IsGreaterThan(0);
-
-        // 双腿并集：glob 名单 ∪ 内容声明（: DbContext）——防"类名≠文件名"漏检
-        var srcFiles = Directory.EnumerateFiles(Path.Combine(Root, "src"), "*.cs", SearchOption.AllDirectories)
-            .Where(IsNotBuildArtifact)
-            .Select(p => (Path: Path.GetRelativePath(Root, p).Replace('\\', '/'), Text: File.ReadAllText(p)));
-        var ctxNames = EnumerateDbContextNames(srcFiles)
-            .Distinct(StringComparer.Ordinal)
-            .OrderBy(n => n, StringComparer.Ordinal)
-            .ToList();
-
-        // 第一遍：test/ 下含关系型提供程序标记的测试文件（bash 同口径的两遍扫描；
-        // 排除守卫测试自身——传感器文件含锚字符串，不是被测物，见 GuardTestSelfPath）
-        var relationalFiles = new List<(string Path, string Content)>();
-        foreach (var file in Directory.EnumerateFiles(Path.Combine(Root, "test"), "*.cs", SearchOption.AllDirectories)
-                     .Where(IsNotBuildArtifact))
-        {
-            var relative = Path.GetRelativePath(Root, file).Replace('\\', '/');
-            if (relative == GuardTestSelfPath)
-                continue;
-            var content = File.ReadAllText(file);
-            // 显式豁免：仅验证配置错误、不提供关系型行为覆盖的文件可带
-            // `RELATIONAL-COVERAGE-NONE: <原因>` 退出账本；原因必填（防空标记洗白真实缺口）。
-            if (ShouldSkipRelationalFile(content))
-                continue;
-            if (s_relationalProviderHint.IsMatch(content))
-                relationalFiles.Add((relative, content));
-        }
-
-        // 活跃性：关系型测试文件确实存在（0 个说明提供程序标记全部漂移，锚空转）
-        await Assert.That(relationalFiles.Count).IsGreaterThan(0);
-
-        // 第二遍：逐 DbContext 整词匹配（bash grep -qwF 同口径）
-        var actualGaps = new List<string>();
-        var coveredBy = new List<string>();
-        foreach (var ctxName in ctxNames)
-        {
-            var wordPattern = new Regex($@"\b{Regex.Escape(ctxName)}\b");
-            var witness = relationalFiles.FirstOrDefault(f => wordPattern.IsMatch(f.Content));
-            if (witness.Content is null)
-                actualGaps.Add(ctxName);
-            else
-                coveredBy.Add($"{ctxName} ← {witness.Path}");
-        }
-        actualGaps.Sort(StringComparer.Ordinal);
-
-        var expected = s_knownRelationalCoverageGaps.OrderBy(g => g, StringComparer.Ordinal).ToList();
-        if (!expected.SequenceEqual(actualGaps))
-        {
-            var added = actualGaps.Except(expected).ToList();
-            var resolved = expected.Except(actualGaps).ToList();
-            Assert.Fail(
-                "DbContext 关系型覆盖 gap 账本漂移（PD26——InMemory-only 掩盖映射缺陷）:\n" +
-                $"  新增 gap（补关系型用例，或人工核实后入 s_knownRelationalCoverageGaps）: {string.Join(", ", added)}\n" +
-                $"  已补齐（请从 s_knownRelationalCoverageGaps 移除）: {string.Join(", ", resolved)}\n" +
-                $"  诊断（白名单项 covered-by）: {string.Join("; ", coveredBy.Where(c => resolved.Any(r => c.StartsWith(r, StringComparison.Ordinal))))}");
-        }
+        await Assert.That(legacyDbContextFiles).IsEmpty()
+            .Because("6.0.0 单栈收敛：EF Core 适配层与 DbContext 源已按 ADR-043 删除，不得重新引入");
     }
 
     // ─────────────────────────────────────────────────────────────

@@ -21,7 +21,7 @@
 - ~~[AggregateName]~~ 已废弃（v4.0 移除，框架零消费）——不再标注
 
 ## 禁止
-- ❌ 不使用 `IRepository<T>` — `DbContext` 就是 UoW+Repository
+- ❌ 不使用 `IRepository<T>` — 持久化使用 PalORM Session/Store 或业务专用仓储
 - ❌ 不在聚合根中直接注入依赖（DI）— 聚合根构造只接受 ID 和领域数据
 - ❌ 不使用 `List<DomainEvent>` — 框架使用单链表 `RaiseEvent()`
 - ❌ 不使用 `Assembly.GetTypes()` / `MakeGenericType` — 零反射
