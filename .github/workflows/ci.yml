@@ -245,6 +245,9 @@ jobs:
           if ! dotnet run scripts/count-audit.cs 2>&1 | tee ci-count-audit.log; then
             echo "::error ::COUNT AUDIT FAILED：文档计数声明与源码推导不一致"
             rm -f ci-count-audit.log
+            exit 1
+          fi
+          rm -f ci-count-audit.log
           # doc-truth（M1-10 增）：文档 marker 区块单源校验——版本徽章/概览计数/AOT 矩阵摘要/
           # 当前包表由 scripts/doc-truth.cs 从 Directory.Build.props、docs/aot-matrix.json 与
           # src 现场推导；漂移即红，修复用 dotnet run scripts/doc-truth.cs -- --write。
@@ -254,9 +257,6 @@ jobs:
             exit 1
           fi
           rm -f ci-doc-truth.log
-            exit 1
-          fi
-          rm -f ci-count-audit.log
           # T-04（2026-09-22）：三门禁从恒假分支提出，fresh checkout 必跑。前提已核验：
           # 三者对 .ai 的引用均带 Directory.Exists 守卫（encoding-gate.cs:256-260 的
           # EnumerateByNameSuffix、tech-debt.cs:330 的 ShFilesIn、osc-check.cs:281 自建目录），
@@ -417,7 +417,7 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.nuget/packages
-          key: ${{ runner.os }}-nuget-${{ hashFiles(**/Directory.Packages.props, **/Directory.Build.props) }}
+          key: ${{ runner.os }}-nuget-${{ hashFiles('**/Directory.Packages.props', '**/Directory.Build.props') }}
           restore-keys: |
             ${{ runner.os }}-nuget-
 
