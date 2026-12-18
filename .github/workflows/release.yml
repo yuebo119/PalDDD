@@ -239,6 +239,58 @@ jobs:
             exit 1
           fi
 
+      - name: Deprecate legacy Dapper / EF Core packages (ADR-043)
+        # 6.0.0 单栈收敛：9 个已退役包在 nuget.org 标 Deprecated（全部版本、
+        # Legacy 原因、alternate=PalDDD.PalORM、迁移文案），复用上一步 OIDC 临时
+        # API key（需 PackageUnlist scope；若可信发布策略未授予该 scope，另走
+        # nuget.org Manage packages → Deprecation 页面人工补标）。步骤不阻断发布。
+        if: ${{ github.event_name == 'push' && env.HAS_NUGET_USER == 'true' && inputs.skip-nuget != true }}
+        continue-on-error: true
+        env:
+          NUGET_DEPRECATION_API_KEY: ${{ steps.nuget-login.outputs.NUGET_API_KEY }}
+        run: |
+          set -euo pipefail
+          PACKAGES=(
+            PalDDD.Dapper
+            PalDDD.Dapper.Sqlite
+            PalDDD.Dapper.PostgreSql
+            PalDDD.Dapper.MySql
+            PalDDD.Repository.EFCore
+            PalDDD.Transactions.EFCore
+            PalDDD.EventLog.EFCore
+            PalDDD.Idempotency.EFCore
+            PalDDD.Projections.EFCore
+          )
+          MESSAGE="Pal.DDD 6.0.0 起仅保留 PalORM 持久化栈；请迁移至 PalDDD.PalORM.* 并参考 docs/migration/6.0.0-single-stack-palorm.md（ADR-043）"
+          MSG_ENC=$(jq -rn --arg m "$MESSAGE" '$m|@uri')
+          FAILED=0
+          for id in "${PACKAGES[@]}"; do
+            lower=$(echo "$id" | tr '[:upper:]' '[:lower:]')
+            versions=$(curl -fsSL --max-time 30 "https://api.nuget.org/v3-flatcontainer/${lower}/index.json")
+            query=""
+            idx=0
+            while IFS= read -r v; do
+              enc=$(jq -rn --arg v "$v" '$v|@uri')
+              query="${query}versions%5B${idx}%5D=${enc}&"
+              idx=$((idx+1))
+            done < <(printf '%s' "$versions" | jq -r '.versions[]')
+            url="https://www.nuget.org/api/v2/package/${id}/deprecations?${query}isLegacy=true&alternatePackageId=PalDDD.PalORM&message=${MSG_ENC}"
+            status=$(curl -sS --max-time 60 -o deprecation-response.txt -w '%{http_code}' -X PUT "$url" \
+              -H "X-NuGet-ApiKey: ${NUGET_DEPRECATION_API_KEY}" \
+              -H "User-Agent: PalDDD-release-workflow/1.0")
+            echo "$id: HTTP $status (versions=$idx)"
+            if [ "$status" != "200" ]; then
+              cat deprecation-response.txt || true
+              FAILED=$((FAILED+1))
+            fi
+          done
+          rm -f deprecation-response.txt
+          if [ "$FAILED" -ne 0 ]; then
+            echo "::warning::Deprecation API failed for $FAILED package(s); mark them manually on nuget.org."
+            exit 1
+          fi
+          echo "Deprecated 9 legacy packages (all versions)."
+
       - name: NuGet push skipped (credentials missing) — fail
         if: ${{ env.HAS_NUGET_USER != 'true' && inputs.skip-nuget != true }}
         run: |
